@@ -253,10 +253,9 @@ budget for now; these are the free/cheap passes to run first, in order.
     id it has never seen, and the id's later owner cannot pin or unpin until the camera
     checks in. Two accounts registering one id at once, or one account registering past
     its device limit at once, are read-then-write.
-    Also: the CLI's token and account commands write no audit row; the stored capability
-    secret wins over a changed environment value; a scan has no cap on findings and reads
-    one page of OSV results; path and query `product_id`s are unbounded; the audit hash
+    Also: the stored capability secret wins over a changed environment value; the audit hash
     joins fields with `|` unescaped and leaves the account out; `list_products` aggregates
-    the whole account to answer one product; a datalake answer that is not a JSON object is
-    a 500; migrations are not serialised across instances starting together.
+    the whole account to answer one product; migrations are not serialised across instances
+    starting together (one instance runs them on the hosted service; a second needs a
+    session advisory lock that a pooled connection cannot be left holding).
 - **When there is budget** — a targeted pentest of the update + signing chain only.

@@ -450,3 +450,45 @@ def test_a_detail_that_could_not_be_read_is_asked_for_again_and_degrades_nothing
     del client._details["CVE-7"]
     advisor.REAL_OSV_SCAN(client, comps)                               # full: read afresh
     assert list(client._details) == ["CVE-7"]
+
+
+class _Paged(_StubHttp):
+    """OSV handing a query's results out a page at a time: ``pages`` pages of ids, then none."""
+
+    def __init__(self, pages, vulns=None):
+        super().__init__(hits={}, vulns=vulns or {})
+        self.pages = pages
+
+    def post(self, url, json=None):
+        self.posts += 1
+        results = []
+        for q in json["queries"]:
+            self.queries.append(q)
+            n = int(q.get("page_token", "0"))
+            res = {"vulns": [{"id": i} for i in self.pages[n]]}
+            if n + 1 < len(self.pages):
+                res["next_page_token"] = str(n + 1)
+            results.append(res)
+        return _Resp({"results": results})
+
+
+def test_a_query_with_more_than_one_page_is_read_to_its_last():
+    """OSV gives a query's results a page at a time; only the first page was read, and what
+    the rest held read to the reconcile as fixed."""
+    http = _Paged([["CVE-1", "CVE-2"], ["CVE-3"], ["CVE-4"]])
+    found = advisor.REAL_OSV_SCAN(OsvClient(http=http, url="https://osv.test"),
+        [{"name": "mbedtls", "properties": _commit("1" * 40)}])
+    assert sorted(f["vuln_id"] for f in found) == ["CVE-1", "CVE-2", "CVE-3", "CVE-4"]
+    assert [q.get("page_token") for q in http.queries] == [None, "1", "2"]
+
+
+def test_a_scan_past_its_bounds_fails_rather_than_reporting_part():
+    endless = _Paged([["CVE-%d" % i] for i in range(advisor.MAX_PAGES + 1)])
+    with pytest.raises(ValueError, match="still paging after 10 pages"):
+        advisor.REAL_OSV_SCAN(OsvClient(http=endless, url="https://osv.test"),
+            [{"name": "mbedtls", "properties": _commit("1" * 40)}])
+    flood = _Paged([["CVE-%d" % i for i in range(advisor.MAX_FINDINGS + 1)]])
+    with pytest.raises(ValueError, match="more than 2000 advisories"):
+        advisor.REAL_OSV_SCAN(OsvClient(http=flood, url="https://osv.test"),
+            [{"name": "mbedtls", "properties": _commit("1" * 40)}])
+    assert len(flood.gets) == advisor.MAX_FINDINGS          # and asked no further
