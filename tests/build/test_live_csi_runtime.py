@@ -687,3 +687,31 @@ def test_a_head_cut_short_is_an_oserror():
     from openmv_ota.build.device.openmv_cloud import _lib
     with pytest.raises(OSError, match="closed in the response headers"):
         asyncio.run(_lib._read_head(_Bytes(b"HTTP/1.1 200 OK\r\nA: b\r\n")))
+
+
+def test_a_poll_reply_the_heap_cannot_hold_read_is_the_documented_oserror(monkeypatch):
+    """The wake loop catches OSError; a MemoryError out of reading the body ended it."""
+    class _Writer:
+        def write(self, b):
+            pass
+
+        def close(self):
+            pass
+
+        async def wait_closed(self):
+            pass
+
+    async def opened(*a):
+        return _Bytes(b"HTTP/1.0 200 OK\r\n\r\n"), _Writer()
+
+    async def drained(w):
+        pass
+
+    async def no_heap(reader, limit):
+        raise MemoryError
+    monkeypatch.setattr(rt, "_open", opened)
+    monkeypatch.setattr(rt, "_drain", drained)
+    monkeypatch.setattr(rt, "_read_capped", no_heap)
+    grant = {"streams": {"0": {"poll_url": "https://relay.example/poll?t=x"}}}
+    with pytest.raises(OSError, match="too large for the heap"):
+        asyncio.run(rt.poll_watch("0", grant))

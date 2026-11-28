@@ -150,8 +150,7 @@ budget for now; these are the free/cheap passes to run first, in order.
     a 44 KB GC heap) a hostile check-in answer inside the caps (about 455 strings of 16
     characters, some 24 KB parsed) runs the heap out and the runtime reboots, and the
     installer holds three copies of a manifest of up to 8 KB (raw, region, body) before it
-    parses one: give each value a byte budget, and parse from memoryviews. `poll_watch` can
-    still raise `MemoryError` from `_read_capped`. In the app, a TLS failure on a clock NTP
+    parses one: give each value a byte budget, and parse from memoryviews. In the app, a TLS failure on a clock NTP
     set does not end the six-hour hold on NTP (Round 15's "minutes to six hours"): a failed
     check-in does not say whether TLS or the network failed, and dropping the hold on every
     one would put NTP on the wire every five minutes of an outage. The ignored files a build
