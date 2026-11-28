@@ -2075,8 +2075,20 @@ def _quiet_past_commit(lg, keep=None):
 # first time it finds the hold (one small write a boot, and none while nothing is held), so a
 # camera that sleeps and wakes for a minute at a time gets there too, while one made to reboot
 # erases its slot once in that many boots. Under an armed watchdog none of it is written (a record
-# already there still holds): see _hold_write.
+# already there still holds): see _hold_write. On a board with backup memory the record is kept
+# there instead (openmv_backup), which takes no flash write and so is kept under a watchdog too.
 _HOLD = "/flash/openmv-ota-hold.txt"
+
+
+def _backup():
+    """openmv_backup, when this board's backup memory keeps the hold record; None: the record is
+    the file on /flash (firmware without ``machine.mem_backup``, and recovery, which has no romfs
+    to import it from)."""
+    try:
+        import openmv_backup
+    except ImportError:
+        return None
+    return openmv_backup if openmv_backup.hold() is not None else None
 
 
 def _hold(sha, up, cfg, relax, path=_HOLD):
@@ -2085,12 +2097,17 @@ def _hold(sha, up, cfg, relax, path=_HOLD):
     erase until it works; and the record as it stands. A record that does not read as one holds nothing back. The first
     time a boot finds a hold in force it counts that boot in the record (one write, under
     ``relax``), and ``cfg`` (``_ota_config``, which lives as long as the boot) remembers it."""
+    kb = _backup()
     rec = b""
-    try:
-        with open(path, "rb") as f:
-            rec = f.read(128)
-    except OSError:
-        pass
+    if kb is not None:
+        sha = sha[:6]                # the backup record keeps a 24-bit prefix of the image's sha
+        rec = kb.hold()
+    else:
+        try:
+            with open(path, "rb") as f:
+                rec = f.read(128)
+        except OSError:
+            pass
     try:
         s, n, m, b = rec.split()     # the image that failed last, its failures in a row, how
         n, m, b = int(n), int(m), int(b)   # many images in a row have failed, boots held since
@@ -2121,7 +2138,14 @@ def _hold_write(data, relax, path=_HOLD):
     erases and programs sectors inside one call, and relax() cannot feed through a flash erase
     (see openmv_wdt): on the RT1060 and the N6 the 100 ms watchdog bit inside this write, before
     every install's erase, and a bite inside one can leave /flash, where the camera keeps its
-    network settings, half written."""
+    network settings, half written.
+
+    With backup memory (openmv_backup) the record goes there instead: a memory write, no erase,
+    so it is kept whether a watchdog is armed or not."""
+    kb = _backup()
+    if kb is not None:
+        kb.set_hold(data)
+        return
     if relax is None:
         return
     import os
@@ -2936,8 +2960,9 @@ def run(manifest_url, ca_pem, cfg, lockbox=None):  # pragma: no cover
                 progress.reset()  # hil-residual: progress reset (callback unused on the bench)
     if from_file:
         import os  # hil-residual: the file arm past the commit; the classic (file) legs have no coverage UART
+        kb = _backup()  # hil-residual: same arm
         try:  # hil-residual: same arm
-            rec = os.stat(_HOLD)                      # the slot is written: the heap is free again  # hil-residual: same arm
+            rec = kb.hold() if kb is not None else os.stat(_HOLD)   # the heap is free again  # hil-residual: same arm
         except OSError:  # hil-residual: same arm (no record, the usual case)
             rec = None  # hil-residual: same arm
     if rec or not from_file:

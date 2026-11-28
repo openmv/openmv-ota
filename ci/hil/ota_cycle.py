@@ -458,6 +458,7 @@ COVERAGE = {
     "install: reject untrusted key": "install.reject_key",   # key_id not in the trusted allowlist
     "install: reject vetting": "install.reject_vet",         # anti-rollback/board/platform rejected
     "install: reject sha": "install.reject_sha",             # post-erase integrity gate: image sha256 mismatch
+    "run: install held back": "run.held",                    # a failed image waits out its hold
     "install: TLS up": "install.tls",                    # a verified TLS socket to the server
     "install: fetched body": "install.fetched",          # a 2xx download body (manifest/image)
     "install: manifest accepted": "install.manifest_ok",  # sig + board/version/platform vetting passed
@@ -714,7 +715,7 @@ SCENARIOS = {
             # A/B the honest expectation CHANGED: the device keeps the promoted 1.1.0 rather than
             # losing it, because the slot behind it is that release and not the factory build.
             # A sha256 mismatch is not retried (bytes that hashed wrong hash wrong again): the one
-            # attempt ends in the fallback reset, and the failure is kept on /flash.
+            # attempt ends in the fallback reset, and the failure is kept (see watchdog_hold).
             "expect": ["install.start", "install.reject_sha", "install.fallback"],
             "forbid": ["confirm.promoted"],
             # Marker-scored: see the note at the phase-2 call site. The fallback marker comes after
@@ -753,8 +754,8 @@ SCENARIOS = {
         # The sha256 GATE (install.reject_sha) is the point. A mismatch is not retried: bytes that
         # arrived and hashed wrong hash wrong again, so the one attempt (one full slot write) ends
         # in the fallback reset, and the device stays on its provisioned VERSION (it never promotes
-        # 1.1.0), which satisfies end="golden". The failure is kept on /flash, so the check-ins
-        # after the reset are refused before the erase ("install held back").
+        # 1.1.0), which satisfies end="golden". The failure is kept (backup memory, or /flash
+        # without it), so the check-ins after the reset are refused before the erase.
         "desc": "image decompresses but sha256 mismatches -> integrity gate rejects the update",
         "publish": "corrupt_sha", "app": "confirm", "end": "golden",
         "expect": ["install.start", "install.reject_sha", "install.fallback"],
@@ -902,6 +903,22 @@ SCENARIOS["watchdog"] = dict(
 # looping) is itself the proof the bite was single -- a stuck-feeding app would loop forever and
 # never satisfy end="golden". N6-only (WWDG=stm32); wdt.bit firing witnesses reset_cause==3 (the app
 # only logs it under that cause, per section 6.3: machine.reset() clears the WWDG so boot is unwatched).
+# THE HOLD UNDER AN ARMED WATCHDOG. The hold record was a FAT file, and no feed reaches through
+# the flash erase a FAT write can make, so with a watchdog armed nothing was written: an armed
+# camera downloaded, erased and wrote a release that failed it on every boot, about one a minute.
+# On a board with backup memory the record is kept there (openmv_backup) -- a memory write -- so
+# the boot after the fallback must hold the image back, the watchdog armed throughout. Built on
+# corrupt_sha, one full-image attempt that the sha256 gate refuses, not on `corrupt`: its delta
+# demotes to a second attempt, and on the OPENMV4P that attempt's write was bitten (see TODO.md).
+SCENARIOS["watchdog_hold"] = dict(
+    SCENARIOS["corrupt_sha"],
+    desc="watchdog ENABLED: an image fails its sha256 -> its failure kept in backup memory -> the "
+         "next boot holds it back",
+    app="wdt",
+    expect=SCENARIOS["corrupt_sha"]["expect"] + ["wdt.armed", "run.held"],
+    forbid=SCENARIOS["corrupt_sha"]["forbid"] + ["app.wdt_reset"],
+)
+
 SCENARIOS["watchdog_bite"] = dict(
     publish="none", app="wdt_bite", end="golden",
     desc="watchdog ENABLED: the WWDG bites when feeding stops (reset_cause=WDT), then recovers (single bite)",
@@ -1331,7 +1348,8 @@ def regression_scenarios(board, network):
     # bite) is WWDG-specific (reset_cause==3), so watchdog_bite stays N6-only -- like no_slot is
     # block-device-only.
     if board not in WATCHDOG_BROKEN:                   # empty since 2026-09-26 (H7 Plus resolved)
-        scs += ["watchdog", "watchdog_recover"]       # ...and survives run() rebuilding the network
+        scs += ["watchdog", "watchdog_hold",         # ...holds a failed image back, armed...
+                "watchdog_recover"]                  # ...and survives run() rebuilding the network
     if board == "OPENMV_N6":
         scs.append("watchdog_bite")
     if board in FW_CORRUPT_BOARDS:                     # last: their app is the plain confirm one,
@@ -1781,6 +1799,13 @@ def bench_main_py(board, net, app="confirm"):
         "                _os.remove('/flash/openmv-ota-hold.txt')\n"
         "            except OSError:\n"
         "                pass\n"
+        # ...and the record in backup memory, which a flash of the golden does not touch either
+        # (it outlives every reset)
+        "            try:\n"
+        "                import openmv_backup as _kb\n"
+        "                _kb.set_hold(b'')\n"
+        "            except ImportError:\n"
+        "                pass\n"
         "            with open('/flash/.hil-golden', 'w') as _f:\n"
         "                _f.write(" + repr(_GOLDEN_RUN) + ")\n"
         "            _os.sync()\n"
@@ -1948,6 +1973,8 @@ def prepare(board, checkout, network, app="confirm"):
     # (openmv_log/openmv_wdt/openmv_rtc). Refresh both so the run tests the checkout.
     sh("cp -rf %s/openmv_ota/. %s/app/lib/openmv_ota/" % (dev, CFG["project"]))
     sh("cp -rf %s/openmv_cloud/. %s/app/lib/openmv_cloud/ 2>/dev/null || true" % (dev, CFG["project"]))
+    sh("mkdir -p %s/app/lib/openmv_backup && cp -rf %s/openmv_backup/. %s/app/lib/openmv_backup/"
+       % (CFG["project"], dev, CFG["project"]))
     sh("mkdir -p %s/device && cp -f %s/*.py %s/device/" % (CFG["project"], dev, CFG["project"]))
     _enable_stub_uart(CFG["project"], board)     # a boot-stub board logs its stub on the marker UART
     if app in ("wdt", "wdt_bite", "wdt_recover"):
@@ -3989,6 +4016,8 @@ def file_prepare(board, checkout):
     dev = checkout + "/src/openmv_ota/build/device"
     sh("cp -rf %s/openmv_ota/. %s/app/lib/openmv_ota/" % (dev, CFG["project"]))
     sh("cp -rf %s/openmv_cloud/. %s/app/lib/openmv_cloud/ 2>/dev/null || true" % (dev, CFG["project"]))
+    sh("mkdir -p %s/app/lib/openmv_backup && cp -rf %s/openmv_backup/. %s/app/lib/openmv_backup/"
+       % (CFG["project"], dev, CFG["project"]))
     sh("mkdir -p %s/device && cp -f %s/*.py %s/device/" % (CFG["project"], dev, CFG["project"]))
     # ENABLED=True with UART=None -> the log goes to sys.stdout (the USB REPL), so the install's
     # own account ("install: installed + armed", "install: reject bad signature") arrives inside

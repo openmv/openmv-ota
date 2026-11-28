@@ -3010,7 +3010,7 @@ def test_the_failure_is_kept_before_the_erase_and_cleared_after_an_install(tmp_p
     # reads no record before its erase: the M7's inflate window had no room left after it
     assert 'hold_relax = None if getattr(openmv_wdt, "_wdt", None) is not None else relax' in run
     assert "    if not from_file:\n        left, on_fail, rec = _hold(" in run
-    assert run.index("rec = os.stat(_HOLD)") > run.index("_install_stream(source, write")
+    assert run.index("else os.stat(_HOLD)") > run.index("_install_stream(source, write")
     path = str(tmp_path / "hold.txt")
     _w, on_fail, _rec = _hold(_SHA_A, 0, path)
     inst("_hold_write")(on_fail, _Relax(), path)          # what run() writes before the erase
@@ -3046,3 +3046,48 @@ def test_a_full_image_that_hashed_wrong_stops_at_once():
     assert stops(bad, 0, 3, inst("_DELTA_FORMAT"), alt) is False   # demoted to the full image
     assert stops(bad, 0, 3, inst("_DELTA_FORMAT"), None) is True    # nothing to demote to
     assert stops(bad, 2, 3, inst("_DELTA_FORMAT"), alt) is True     # the last attempt
+
+
+# --- the hold record in backup memory (openmv_backup) ------------------------------------------
+
+class _Backup:
+    """openmv_backup on a board with backup memory: the hold record in RAM that outlives a reset."""
+
+    def __init__(self, rec=b""):
+        self.rec, self.writes = rec, []
+
+    def hold(self):
+        return self.rec
+
+    def set_hold(self, rec):
+        self.writes.append(rec)
+        self.rec = rec
+        return True
+
+
+def test_with_backup_memory_the_hold_is_kept_under_an_armed_watchdog(tmp_path, monkeypatch):
+    """The FAT record could not be written with a watchdog armed (no feed reaches through a flash
+    erase), so an armed camera was never held back. Backup memory takes no erase."""
+    import sys
+    store = _Backup()
+    monkeypatch.setitem(sys.modules, "openmv_backup", store)
+    path = str(tmp_path / "hold.txt")
+    wait, line, rec = inst("_hold")(_SHA_A, 0, _boot(), None, path)      # relax None: armed
+    assert (wait, rec) == (0, b"") and line == _SHA_A[:6] + b" 1 1 0"
+    inst("_hold_write")(line, None, path)                                  # the failure, kept
+    assert store.rec == line and not (tmp_path / "hold.txt").exists()     # no flash written
+    cfg = _boot()
+    assert inst("_hold")(_SHA_A, 0, cfg, None, path)[0] == 600            # the next boot waits
+    assert store.rec == _SHA_A[:6] + b" 1 1 1"                             # ...and counts itself
+    assert inst("_hold")(_SHA_B, 0, _boot(), None, path)[0] == 0          # another image does not
+    inst("_hold_write")(b"", None, path)                                   # an install that works
+    assert store.rec == b""
+
+
+def test_without_backup_memory_the_hold_is_the_file_as_before(tmp_path, monkeypatch):
+    import sys
+    monkeypatch.setitem(sys.modules, "openmv_backup", _Backup(rec=None))  # no mem_backup: None
+    path = str(tmp_path / "hold.txt")
+    _fail(path, _SHA_A)
+    assert open(path, "rb").read() == _SHA_A + b" 1 1 0"
+    assert inst("_backup")() is None

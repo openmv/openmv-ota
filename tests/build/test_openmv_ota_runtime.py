@@ -909,3 +909,39 @@ def test_quiet_all_runs_every_hook_and_skips_one_that_raises(monkeypatch):
     rt.register_quiet(lambda: ran.append("a2"), key="a")      # same key: replaces "a"
     assert rt.quiet_all() == 1
     assert sorted(ran) == ["a2", "bad"]
+
+
+# --- the check-in names the image that last failed to install --------------------------------
+
+def test_the_check_in_reports_the_image_that_failed_before_its_commit(tmp_path, monkeypatch):
+    """An install that fails before its commit reboots into the image it came from and reports
+    no fallback: the server saw a camera that had not updated yet, and counted no failure."""
+    import sys
+    import types
+    monkeypatch.setitem(sys.modules, "openmv_backup",
+                        types.SimpleNamespace(hold=lambda: b"abcdef 3 1 0"))
+    assert rt._install_hold() == {"image": "abcdef", "fails": 3}
+    assert rt._collect_body({}, {})["install_hold"] == {"image": "abcdef", "fails": 3}
+    monkeypatch.setitem(sys.modules, "openmv_backup", types.SimpleNamespace(hold=lambda: b""))
+    assert rt._install_hold() is None and "install_hold" not in rt._collect_body({}, {})
+    # no backup memory: the file on /flash, its full sha cut to the prefix the server matches
+    monkeypatch.setitem(sys.modules, "openmv_backup", types.SimpleNamespace(hold=lambda: None))
+    path = tmp_path / "hold.txt"
+    assert rt._install_hold(str(path)) is None                       # no record at all
+    path.write_bytes(b"a" * 64 + b" 2 1 0")
+    assert rt._install_hold(str(path)) == {"image": "aaaaaa", "fails": 2}
+    for junk in (b"garbage", b"abcdef x 1 0", b"abcdef 0 1 0"):
+        path.write_bytes(junk)
+        assert rt._install_hold(str(path)) is None, junk
+    monkeypatch.delitem(sys.modules, "openmv_backup")
+    monkeypatch.setattr("builtins.__import__", _no_backup(__import__))
+    path.write_bytes(b"bbbbbb 1 1 0")
+    assert rt._install_hold(str(path)) == {"image": "bbbbbb", "fails": 1}
+
+
+def _no_backup(real):
+    def imp(name, *a, **k):
+        if name == "openmv_backup":
+            raise ImportError(name)
+        return real(name, *a, **k)
+    return imp

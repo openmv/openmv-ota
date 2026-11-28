@@ -139,18 +139,22 @@ hand it (how that's obtained is out of scope here). It:
 - **A failed image waits before the next erase.** A download that cannot be opened or kept
   going is retried (three attempts), and so is a flash erase or write that does not read back;
   an image that failed to inflate, decrypt or hash is not,
-  since the same bytes fail again (a delta that fails is replaced by the full image, once). The failure is written once, before the first erase, to
-  `/flash/openmv-ota-hold.txt` (so a reset or power cut past the erase counts as one): the
-  image's sha256 from the manifest and how many installs have failed in a row. That image is
+  since the same bytes fail again (a delta that fails is replaced by the full image, once). The failure is written once, before the first erase (so a reset or power cut past the erase counts as one): which image it was and how many installs have failed in a row. On a board with backup memory it goes there,
+  in 8 bytes kept by [`openmv_backup`](#state-that-outlives-a-reset-openmv_backup), which
+  outlive every reset but not a power cut; on firmware without `machine.mem_backup`, and in
+  recovery, it goes to `/flash/openmv-ota-hold.txt`. That image is
   then refused before the erase (`OSError("install held back <n>s")`, which `run()` and
   recovery log and retry) until 10 minutes of uptime or 1 boot have passed, doubling with each
   failure of it, up to a day or 64 boots; each boot that finds the hold is counted once, in the
   file, and `run()` does not reboot for an offer for the rest of a boot that found one. A
   different release is not held back unless releases keep failing one after another.
-  The first install that works empties the file; deleting it lifts the hold. While a
-  watchdog is armed (`openmv_wdt`) nothing is written to the file: a FAT write erases flash
-  inside one call that nothing can feed the watchdog through, so on the RT1060 and the N6 it
-  bit there. A record already in the file still holds. It is there
+  The first install that works empties the record. Kept in backup memory, it is written with a
+  watchdog armed too: it is a memory write. Kept in the file, it is not written while a
+  watchdog is armed (`openmv_wdt`): a FAT write erases flash inside one call that nothing can
+  feed the watchdog through, so on the RT1060 and the N6 it bit there. Every check-in carries
+  the record (`install_hold`: the image and its failures in a row), because an install that
+  fails before its commit boots back into the image it came from and reports nothing else; the
+  server counts it as that camera's failure of the rollout, as it counts a fallback. It is there
   because whoever answers the check-in can offer a real signed release with junk in place of
   its image: with nothing remembered across the reset, the camera erased its slot several
   times every boot, and a single-slot board's internal flash wears out in days. A file install
@@ -265,6 +269,40 @@ Two properties make this safe for sensitive resources (keys, fuses):
 - **Verified + streamed.** Each `apply` reads its write back to confirm it took, and the
   `partition` handler streams the compare and the write a chunk at a time (and reads the
   erase back as all-`0xFF`), so even a ~1 MB image is never held in RAM whole.
+
+## State that outlives a reset (`openmv_backup`)
+
+A few KB of keys and JSON values, kept in the board's backup memory rather than on `/flash`:
+what an app wants back after a watchdog bite, a crash or `machine.reset()`, written without a
+flash erase, so it can be written with a watchdog armed.
+
+```python
+import openmv_backup
+
+openmv_backup.set("boots", openmv_backup.get("boots", 0) + 1)
+openmv_backup.delete("calibration")
+```
+
+`get(key, default=None)`, `set(key, value)` and `delete(key)`; a value is anything JSON can
+encode, and `set` writes only when it changes. `capacity()` is how many bytes of JSON the
+store holds, and `set` raises `ValueError` past it. Keys starting with `_` are the OTA
+runtime's.
+
+| Board | Kept in | `capacity()` | Through a power cut (`persistent()`) |
+|---|---|---|---|
+| STM32 (OpenMV Cam M4 to H7 Plus, Pure Thermal, Arduino), N6, AE3 | backup SRAM | about 2 KB (4 KB on the N6) | no |
+| OpenMV Cam RT1062 v6 and later | the M24C32 EEPROM on the secure element's bus | 2036 bytes | yes |
+| Earlier OpenMV Cam RT1062 | none (its 16 bytes of SNVS registers are the OTA runtime's) | 0, and `set` raises `OSError` | — |
+
+Keep nothing here that cannot be lost: on most boards a power cut clears it. The store is
+two copies, each with a CRC, and a write goes to the older one, so a reset or a power cut in
+the middle of a write leaves the copy before it. An EEPROM page write takes about 5 ms and
+the part is rated for about a million writes: it is for state that changes now and then, not
+a counter bumped every frame. The EEPROM backend has not been run on hardware yet.
+
+The OTA runtime's own install-hold record is the last 8 bytes of the backup memory, outside
+the store, in a fixed binary form: it is written on an install's failure path, under an armed
+watchdog, where encoding JSON could start a collect long enough to bite.
 
 ## Safety properties at a glance
 

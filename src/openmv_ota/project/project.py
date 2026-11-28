@@ -1136,6 +1136,15 @@ def _scaffold_runtime_lib(paths: ProjectPaths, boards: list[str], bundle: bool) 
         if not out.exists():
             out.write_text(src.read_text(encoding="utf-8"), encoding="utf-8")
 
+    # openmv_backup: state that outlives a reset (backup memory), the app's and the installer's
+    # hold record. In the romfs like the SDK: no firmware bytes, and OTA-updatable.
+    backup_dst = paths.app_dir / "lib" / "openmv_backup"
+    backup_dst.mkdir(parents=True, exist_ok=True)
+    for src in sorted((_RUNTIME_LIB_SRC.parent / "openmv_backup").glob("*.py")):
+        out = backup_dst / src.name
+        if not out.exists():
+            out.write_text(src.read_text(encoding="utf-8"), encoding="utf-8")
+
     data = dst / "data"
     data.mkdir(exist_ok=True)
     # The PUBLIC bundle lives at certs/ca.pem -- OUTSIDE app/, so it does NOT ship in the

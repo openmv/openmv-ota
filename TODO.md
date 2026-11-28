@@ -49,17 +49,28 @@ budget for now; these are the free/cheap passes to run first, in order.
 - **Internal red-team passes** — `/security-review`, and `/code-review ultra` on the
   signing/verify/installer/anti-rollback path and the camera-identity path (registration,
   signed check-ins, lockboxes).
+- **`openmv_backup` on the RT1062's EEPROM is untested** — the store on an OpenMV Cam RT1062 v6
+  or later is the M24C32 on the secure element's bus (0x50, 4 KB, 32-byte pages), probed at
+  first use. The HIL RT1062 is an earlier unit (nothing answers at 0x50-0x57), so the backend
+  has run only against a fake bus. Run its set/get/power-cycle round trip on a v6 unit, and put
+  one on the fleet.
+- **The H7 Plus is bitten in the attempt after a demote** — with a 100 ms watchdog armed, a
+  tampered delta failed its integrity at 90%, was demoted to the full image, and the board was
+  bitten about 2 s into that attempt's write (`watchdog_hold` as first built, PR #194's fleet
+  run). The hold caught it: the next boot held the image back. The cause has not been isolated
+  on the bench. The first attempt's socket was closed with its body unread, which can starve the
+  WINC; an automatic collect in an unfed gap is the other candidate.
+- **The N6 resets on byte writes to its backup SRAM** — `machine.mem_backup(0)` there is a byte
+  memoryview, and slice writes through it reset the board within 200 writes, while word stores
+  never did. `openmv_backup` stores words. Report it upstream, with the measurement.
 - **The OpenMV Cam M7's first erase reads back unerased** — on openmv master the first erase of
   its slot reads back unerased at offset 0 (`erase verify failed at 0`), and the attempt after it
   installs. Flash faults are retried now, so the install goes through, but the cause is not
   known; a stale D-cache line over the XIP alias (read just before by the blank probe) is the
   first thing to rule out.
 - **Left from the 2026-11 security review** (low severity, each needs a design call):
-  - The install hold writes nothing while a watchdog is armed: its record is a FAT file, and
-    on the RT1060 and the N6 the 100 ms watchdog bit inside that write (nothing feeds through
-    a flash erase). So an armed camera is not protected from a server that offers junk on
-    every boot. Keep the record in raw flash the installer writes a sector at a time (the
-    target slot's last block, erased first), so it can be written fed.
+  - On firmware without `machine.mem_backup` (and in recovery) the install hold is still the
+    FAT file, which writes nothing while a watchdog is armed.
   - Registration at a desk: the camera signs the desk's challenge and nothing else, so the
     device id and exchange key it reports ride unsigned. A rogue USB device at a desk could
     claim another camera's id. Sign the whole report.

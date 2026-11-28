@@ -1057,8 +1057,40 @@ def _defer_install(st, slot_states):
     return None
 
 
+_HOLD_FILE = "/flash/openmv-ota-hold.txt"   # the installer's _HOLD
+
+
+def _install_hold(path=_HOLD_FILE):
+    """The image that last failed to install here, as the check-in reports it --
+    ``{"image": <sha256 prefix>, "fails": <in a row>}`` -- or None. An install that fails before
+    its commit reboots into the image it came from and says nothing else: without this, the
+    server saw that camera as one that had not updated yet, and no rollout counted the failure.
+    Read from backup memory (openmv_backup) where the board has it, else the file on /flash."""
+    rec = None
+    try:
+        import openmv_backup
+        rec = openmv_backup.hold()
+    except ImportError:
+        pass
+    if rec is None:
+        try:
+            with open(path, "rb") as f:
+                rec = f.read(128)
+        except OSError:
+            return None
+    try:
+        s, n, _m, _b = rec.split()
+        n = int(n)
+    except ValueError:
+        return None
+    return {"image": s.decode()[:6], "fails": n} if n > 0 else None
+
+
 def _collect_body(info, st, slot_states=None):
     body = _checkin_body(info, st, slot_states)
+    hold = _install_hold()
+    if hold:
+        body["install_hold"] = hold
     for contribute in list(_checkin_contributors.values()):
         try:
             extra = contribute()
@@ -1207,6 +1239,7 @@ class _InstallGate:
         after enough boots as well as uptime, so from then on this boot never reboots for an
         offer (see plan): a new release id in every answer would otherwise wear the hold down."""
         if "install held back" in str(err):
+            log.info("run: install held back")     # HIL path witness (the hold, kept and read)
             self._held = True
             return
         if key != self._key:
