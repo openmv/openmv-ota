@@ -1124,12 +1124,21 @@ class OtaDeltaResult:
     target_size: int    # the reconstructed image size
 
 
+def _gunzip(data: bytes, path: Path) -> bytes:
+    """``data``, read from ``path``, inflated to a bound (see :mod:`openmv_ota.ota.gunzip`)."""
+    from openmv_ota.ota.errors import OtaError
+    from openmv_ota.ota.gunzip import gunzip
+    try:
+        return gunzip(data)
+    except OtaError as e:
+        raise BuildError("%s: %s" % (path, e), exit_code=1) from None
+
+
 def _read_maybe_gz(path: Path) -> bytes:
     """Read an image file, transparently gunzipping a ``.gz`` (or gzip-magic) file."""
     data = path.read_bytes()
     if path.suffix == ".gz" or data[:2] == b"\x1f\x8b":
-        import gzip
-        return gzip.decompress(data)
+        return _gunzip(data, path)
     return data
 
 
@@ -1294,8 +1303,6 @@ def build_manifest(
     first (``build ota-romfs`` does that, then calls here). Pass ``deltas`` (a list of
     ``(path, base_version, base_body_sha256)``) to add delta reps -- the base sha names the
     exact bytes the patch applies against, and the device refuses a delta without it."""
-    import gzip
-
     from openmv_ota.ota import bundle
     from openmv_ota.ota.delta import target_size as delta_target_size
     from openmv_ota.ota.errors import OtaError
@@ -1339,7 +1346,7 @@ def build_manifest(
         if not img_path.exists():
             raise BuildError("%s not found - run `openmv-ota build ota-romfs` first"
                              % img_path, exit_code=1)
-        image = gzip.decompress(img_path.read_bytes())
+        image = _gunzip(img_path.read_bytes(), img_path)
 
         try:
             _body, trailer_bytes = bundle.read_bundle(out_dir / (name + "-romfs.zip"))
@@ -1504,7 +1511,7 @@ def build_ota_romfs(
     for t in targets:
         name = _target_name(t)
         img_path = out_dir / (name + "-ota.img.gz")
-        image = gzip.decompress(img_path.read_bytes())
+        image = _gunzip(img_path.read_bytes(), img_path)
 
         last = ledger.last_release(project, name)                   # #6 anti-rollback
         if last and new_pv <= last["payload_version"] and not allow_republish:

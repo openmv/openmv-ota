@@ -479,10 +479,11 @@ def _load_artifact(path: Path):
     if len(data) >= stub_footer.SIZE and data[-stub_footer.SIZE:][:4] == stub_footer.MAGIC:
         return "stub", data                                # a sealed <board>-stub.bin
     if data[:2] == b"\x1f\x8b":                            # gzip -- maybe a gzipped delta
-        import gzip
+        from openmv_ota.ota.errors import OtaError
+        from openmv_ota.ota.gunzip import gunzip
         try:
-            inner = gzip.decompress(data)
-        except (OSError, EOFError):
+            inner = gunzip(data)
+        except OtaError:
             return None, None
         if inner[:4] == b"OCDL":
             return "delta", inner

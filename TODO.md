@@ -194,9 +194,8 @@ budget for now; these are the free/cheap passes to run first, in order.
     the flash key in one call, so a word torn in the first (power cut while it was
     programmed) fails the read of all four; the RT1062 fuse key's plausibility is checked
     on the words drawn, not on the fuses, before the lock; the N6 and RT1062 stubs leave the
-    derived key in RAM when they lock the engine (the H7 and AE3 ports clear it). Host:
-    `gzip.decompress` of an image or a component has no size cap; a ledger entry's `path`
-    is joined without containment.
+    derived key in RAM when they lock the engine (the H7 and AE3 ports clear it). Host: a
+    ledger entry's `path` is joined without containment.
   - Round 9 (device, host): a signed image that ships
     a module named as a firmware one (`openmv_se`, `logging`) is imported ahead of it. The
     connect and the TLS handshake block: a peer that drips its handshake holds the
