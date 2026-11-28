@@ -233,7 +233,5 @@ budget for now; these are the free/cheap passes to run first, in order.
     its device limit at once, are read-then-write.
     Also: the stored capability secret wins over a changed environment value; the audit hash
     joins fields with `|` unescaped and leaves the account out; `list_products` aggregates
-    the whole account to answer one product; migrations are not serialised across instances
-    starting together (one instance runs them on the hosted service; a second needs a
-    session advisory lock that a pooled connection cannot be left holding).
+    the whole account to answer one product.
 - **When there is budget** — a targeted pentest of the update + signing chain only.
