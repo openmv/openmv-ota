@@ -157,9 +157,7 @@ budget for now; these are the free/cheap passes to run first, in order.
     one would put NTP on the wire every five minutes of an outage. The ignored files a build
     leaves in the firmware tree (`build/`, mpy-cross's `build/`, `__pycache__/`) are not looked
     into: a tree handed over with planted objects (`--incremental`) or a byte-code cache whose
-    source's mtime and size it matches runs them, as Round 18's mpy-cross does. Two hosts in
-    separate PID namespaces writing one download name in a shared directory can collide on
-    its temporary name.
+    source's mtime and size it matches runs them, as Round 18's mpy-cross does.
   - Round 19 (host): Windows is not a supported host (CI runs Linux and macOS): there,
     `CreateProcess` and `shutil.which` look in the working directory before `PATH`, so a
     `git.exe` or `dfu-util.exe` at a project's top runs; every tool wants resolving to an

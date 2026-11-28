@@ -1869,3 +1869,17 @@ def test_rollout_create_takes_a_named_ramp(wired, capsys):
     assert main(["client", "rollout", "create", "--release-id", "r1", "--ramp", "quick",
                  "--stage", "5"]) == 2
     assert "--ramp or --stage, not both" in capsys.readouterr().err
+
+
+def test_a_download_leaves_another_hosts_save_alone(tmp_path):
+    """The temporary was named for the process id, which a second host in its own PID namespace
+    (a container) shares: its save in progress was unlinked and the name taken."""
+    import os
+
+    from openmv_ota.client import config as cfg_mod
+    theirs = tmp_path / (".x.bin.%d.tmp" % os.getpid())
+    theirs.write_bytes(b"another host's save, mid-write")
+    cfg_mod.write_private(tmp_path / "x.bin", b"mine")
+    assert (tmp_path / "x.bin").read_bytes() == b"mine"
+    assert theirs.read_bytes() == b"another host's save, mid-write"
+    assert sorted(p.name for p in tmp_path.iterdir()) == [theirs.name, "x.bin"]
