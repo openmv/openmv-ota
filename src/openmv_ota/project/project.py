@@ -1387,6 +1387,16 @@ def setup_project(
     if not gitrepo.is_git_repo(dest):
         dest.parent.mkdir(parents=True, exist_ok=True)
         gitrepo.clone(remote, dest, commit)
+    else:
+        # The cache directory is named for the locked commit, and a checkout moved since (a
+        # `git checkout` in it to try something) was taken as that commit: the build's drift
+        # check caught it, long after setup said it was done.
+        head = gitrepo.head_commit(dest)
+        if head != commit:
+            raise ProjectError(
+                "the cached checkout %s is at %s, not the locked commit %s: check that commit "
+                "out there again (git -C %s checkout %s), or remove the directory"
+                % (dest, (head or "?")[:12], commit[:12], dest, commit), exit_code=1)
     gitrepo.submodule_update(dest)
 
     if install_sdk:

@@ -701,13 +701,29 @@ def test_setup_clones_and_writes_local(tmp_path, make_firmware, make_sdk, monkey
 
 
 def test_setup_cache_hit_skips_clone(tmp_path, make_firmware, make_sdk, monkeypatch):
+    from openmv_ota.project import lock as lock_mod
     root, _ = _create(tmp_path, make_firmware, make_sdk)
+    locked = lock_mod.read(proj.ProjectPaths(root).lock).firmware["commit"]
     clones = []
     monkeypatch.setattr(proj.gitrepo, "is_git_repo", lambda d: True)
+    monkeypatch.setattr(proj.gitrepo, "head_commit", lambda d: locked)
     monkeypatch.setattr(proj.gitrepo, "clone", lambda *a, **k: clones.append(a))
     monkeypatch.setattr(proj.gitrepo, "submodule_update", lambda d: None)
     proj.setup_project(root, cache_override=str(tmp_path / "c"), sdk_home_override=None, install_sdk=False)
     assert clones == []
+
+
+def test_setup_refuses_a_cached_checkout_moved_off_the_locked_commit(tmp_path, make_firmware,
+                                                                    make_sdk, monkeypatch):
+    """Named for the locked commit, a checkout moved since was taken as that commit."""
+    root, _ = _create(tmp_path, make_firmware, make_sdk)
+    monkeypatch.setattr(proj.gitrepo, "is_git_repo", lambda d: True)
+    monkeypatch.setattr(proj.gitrepo, "head_commit", lambda d: "f" * 40)
+    monkeypatch.setattr(proj.gitrepo, "submodule_update",
+                        lambda d: pytest.fail("set up a checkout of another commit"))
+    with pytest.raises(ProjectError, match="is at ffffffffffff, not the locked commit"):
+        proj.setup_project(root, cache_override=str(tmp_path / "c"), sdk_home_override=None,
+                           install_sdk=False)
 
 
 def test_ensure_mpy_cross_skips_when_present(monkeypatch):

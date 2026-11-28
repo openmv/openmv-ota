@@ -184,9 +184,7 @@ budget for now; these are the free/cheap passes to run first, in order.
     the Azure signer talks to whatever host a record's `uri` names (the SDK checks the
     challenge from 4.7, now the floor).
   - Round 14 (host): `flash register --token` sends the
-    token it is given to the server the project names (only the saved one is held back);
-    `project setup` reuses a cached checkout without checking its HEAD is the locked commit (the build's
-    drift check catches it).
+    token it is given to the server the project names (only the saved one is held back).
   - Round 12 (device), each needs a bench: the STM32 stub reads the four places of
     the flash key in one call, so a word torn in the first (power cut while it was
     programmed) fails the read of all four; the RT1062 fuse key's plausibility is checked
