@@ -123,6 +123,20 @@ def cmd_init(args: argparse.Namespace) -> int:
     return 0
 
 
+def _audit(store, action, entity_type, entity_id, owner, **data) -> None:
+    """The audit row the admin API writes for the same act, by this command line: what the
+    operator did at the server's own shell was in no account's history (see admin._mint for
+    why a token's row is its account's)."""
+    import getpass
+    try:
+        user = getpass.getuser()
+    except (KeyError, OSError):             # no user database entry (a container)
+        user = "?"
+    store.append_audit(actor="server cli", action=action, entity_type=entity_type,
+                       entity_id=entity_id, data={**data, "via": "server cli", "os_user": user},
+                       account_id=owner or "")
+
+
 def cmd_token_issue(args: argparse.Namespace) -> int:
     try:
         store = _open()
@@ -135,8 +149,11 @@ def cmd_token_issue(args: argparse.Namespace) -> int:
         print("error: token name already in use: %s" % args.name, file=sys.stderr)
         return 2
     token = secrets.token_urlsafe(32)
-    store.add_token(hash_token(token), args.name, expand(args.scope or SCOPES),
-                    account_id=args.account_id)
+    th = hash_token(token)
+    scopes = expand(args.scope or SCOPES)
+    store.add_token(th, args.name, scopes, account_id=args.account_id)
+    _audit(store, "token.issue", "token", th, args.account_id, account_id=args.account_id or "",
+           name=args.name, scopes=scopes)
     store.close()
     print("token issued (store it now -- it is not recoverable):", file=sys.stderr)
     print(token)
@@ -170,6 +187,9 @@ def cmd_account_create(args: argparse.Namespace) -> int:
     token = secrets.token_urlsafe(32)
     store.add_account(account_id, name)
     store.add_token(hash_token(token), name, list(SCOPES), account_id=account_id)
+    _audit(store, "account.create", "account", account_id, account_id, name=name)
+    _audit(store, "token.issue", "token", hash_token(token), account_id, account_id=account_id,
+           name=name, scopes=list(SCOPES))
     store.close()
     print("account created: %s" % account_id, file=sys.stderr)
     print("working token (store it now -- it is not recoverable):", file=sys.stderr)
@@ -223,6 +243,7 @@ def cmd_account_rename(args: argparse.Namespace) -> int:
         print("error: %s" % err, file=sys.stderr)
         return 1
     store.rename_account(args.account_id, name)
+    _audit(store, "account.rename", "account", args.account_id, args.account_id, name=name)
     store.close()
     print("renamed %s to %s" % (args.account_id, name))
     return 0
@@ -232,6 +253,8 @@ def cmd_account_deactivate(args: argparse.Namespace) -> int:
     def do(s):
         n = s.revoke_account_tokens(args.account_id)
         s.set_account_active(args.account_id, False)
+        _audit(s, "account.deactivate", "account", args.account_id, args.account_id,
+               tokens_revoked=n)
         return "deactivated %s (%d token(s) revoked)" % (args.account_id, n)
     return _account_action(args, do, None)
 
@@ -266,7 +289,7 @@ def cmd_account_delete(args: argparse.Namespace) -> int:
         return 1
     from .storage import build_storage
     storage = build_storage(settings)
-    res = store.delete_account(args.account_id)
+    res = store.delete_account(args.account_id)          # writes its own account.delete row
     store.close()
     removed = 0
     for key in res["keys"]:
@@ -282,8 +305,10 @@ def cmd_account_delete(args: argparse.Namespace) -> int:
 
 
 def cmd_account_activate(args: argparse.Namespace) -> int:
-    return _account_action(args, lambda s: s.set_account_active(args.account_id, True),
-                           "activated %s" % args.account_id)
+    def do(s):
+        s.set_account_active(args.account_id, True)
+        _audit(s, "account.activate", "account", args.account_id, args.account_id)
+    return _account_action(args, do, "activated %s" % args.account_id)
 
 
 def cmd_token_revoke(args: argparse.Namespace) -> int:
@@ -296,7 +321,9 @@ def cmd_token_revoke(args: argparse.Namespace) -> int:
     # used to match the whole hash only, revoke nothing and say "revoked".
     found = store.token_hashes(args.token_hash)
     if len(found) == 1:
-        store.revoke_token(found[0])
+        old = store.get_token(found[0])
+        if store.revoke_token(found[0]):
+            _audit(store, "token.revoke", "token", found[0], old["account_id"], name=old["name"])
     store.close()
     if len(found) != 1:
         print("error: %s" % ("no token's hash starts with %s" % args.token_hash if not found
@@ -343,6 +370,8 @@ def cmd_token_rotate(args: argparse.Namespace) -> int:
     token = secrets.token_urlsafe(32)
     store.add_token(hash_token(token), old["name"], old["scopes"], account_id=old["account_id"],
                     products=list(old.get("products") or ()))   # a limited token stays limited
+    _audit(store, "token.rotate", "token", hash_token(token), old["account_id"],
+           account_id=old["account_id"] or "", name=old["name"], replaced=old["token_hash"])
     store.close()
     print("rotated (old revoked); store the new token now -- not recoverable:", file=sys.stderr)
     print(token)
