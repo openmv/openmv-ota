@@ -242,6 +242,25 @@ def parse_manifest(data: bytes) -> Manifest:
                     signature=bytes(signature), header_version=header_version)
 
 
+def representations(body: dict) -> list[dict]:
+    """``body``'s representations, or ``OtaError`` when the field is not a list of objects. The
+    host reads manifests it did not build (``build inspect`` takes any file), and a field of
+    another type was a traceback."""
+    reps = body.get("representations", [])
+    if not isinstance(reps, list) or not all(isinstance(r, dict) for r in reps):
+        raise OtaError("manifest representations is not a list of objects")
+    return reps
+
+
+def artifact_name(rep: dict) -> str:
+    """The file name a representation's ``url`` ends in, or ``OtaError`` when it has none."""
+    url = rep.get("url")
+    name = url.rsplit("/", 1)[-1] if isinstance(url, str) else ""
+    if not name:
+        raise OtaError("a manifest representation names no file (url %r)" % (url,))
+    return name
+
+
 # --- pure policy (mirrored by the device installer, pinned by tests) ---------
 
 def update_reject_reason(body, product_id, platform_version, rollback_floor, account_id="",

@@ -189,8 +189,8 @@ budget for now; these are the free/cheap passes to run first, in order.
   - Round 14 (host): `flash register --token` sends the
     token it is given to the server the project names (only the saved one is held back);
     `project setup` reuses a cached checkout without checking its HEAD is the locked commit (the build's
-    drift check catches it); a manifest field of the wrong type ends in a traceback.
-  - Round 12 (device, host), each needs a bench: the STM32 stub reads the four places of
+    drift check catches it).
+  - Round 12 (device), each needs a bench: the STM32 stub reads the four places of
     the flash key in one call, so a word torn in the first (power cut while it was
     programmed) fails the read of all four; the RT1062 fuse key's plausibility is checked
     on the words drawn, not on the fuses, before the lock; the N6 and RT1062 stubs leave the

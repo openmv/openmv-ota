@@ -492,9 +492,10 @@ def _load_artifact(path: Path):
 
 def _inspect_manifest(raw: bytes, as_json: bool) -> int:
     from openmv_ota.ota.errors import OtaError
-    from openmv_ota.ota.manifest import parse_manifest
+    from openmv_ota.ota.manifest import parse_manifest, representations
     try:
         m = parse_manifest(raw)
+        reps = representations(m.body)
     except OtaError as e:
         print("error: not a valid manifest: %s" % e, file=sys.stderr)
         return 2
@@ -512,7 +513,7 @@ def _inspect_manifest(raw: bytes, as_json: bool) -> int:
     print("  product_id %s  version %s  (payload_version %s)"
           % (b.get("product_id"), b.get("version"), b.get("payload_version")))
     print("  image %s bytes  sha256 %s" % (b.get("size"), b.get("sha256")))
-    for r in b.get("representations", []):
+    for r in reps:
         base = ("  base_payload_version=%s" % r["base_payload_version"]
                 if "base_payload_version" in r else "")
         print("  - %-5s %s bytes  %s%s"

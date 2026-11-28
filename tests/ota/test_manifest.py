@@ -428,3 +428,20 @@ def test_the_packer_counts_a_u_escape_as_the_camera_parses_it():
     assert json_values(b'["\\u"abc" 1 1 1]') == 5
     assert json_values(b'["\\u00e9\\"" 1]') == 3              # what json.dumps writes
     assert json_values(b'["\\uabc\\" ' + b"1 " * 600 + b"]") > 512
+
+
+@pytest.mark.parametrize("reps", [7, "full", {"format": "full"}, [7], [["full"]]],
+                         ids=["int", "str", "dict", "list-of-int", "list-of-list"])
+def test_representations_of_another_type_are_an_ota_error(reps):
+    from openmv_ota.ota.manifest import representations
+    with pytest.raises(OtaError, match="not a list of objects"):
+        representations({"representations": reps})
+
+
+def test_representations_default_to_none_and_name_their_file():
+    from openmv_ota.ota.manifest import artifact_name, representations
+    assert representations({}) == []
+    assert artifact_name({"url": "https://x/a/n6.img.gz"}) == "n6.img.gz"
+    for rep in ({}, {"url": 7}, {"url": "https://x/"}):
+        with pytest.raises(OtaError, match="names no file"):
+            artifact_name(rep)
