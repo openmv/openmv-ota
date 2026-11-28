@@ -355,10 +355,46 @@ rollout ro_7209dc3c597caec0 named 'Beta wave 1'
 
 The name rides along in `release list` / `rollout list` rows as `display_name`.
 
+## Storage, and deleting a release
+
+Every release keeps its manifest, image, deltas and SBOM in the server's storage until it is
+deleted, and an account may carry a limit on how much it keeps. `client storage` says what
+the account's releases keep, and the limit:
+
+```
+$ openmv-ota client storage
+releases keep 2.4 MiB (no limit)
+```
+
+A publish that would take the account past its limit is refused (a 403 that says what is
+kept, what the limit is, and what the release needs), and nothing of it is stored. Deleting
+a release the fleet no longer needs makes room (by now this account has been given a 1 GiB
+limit):
+
+```
+$ openmv-ota client release delete --release-id rel_2c71e9a05db34f88
+release rel_2c71e9a05db34f88 deleted: 1.1 MiB freed
+$ openmv-ota client storage
+releases keep 1.3 MiB of 1024.0 MiB
+```
+
+Delete is refused (a 409 naming them) while a rollout offers the release or could again
+(active, or paused other than by being superseded), or a camera's or a cohort's pin names it.
+It removes the artifacts and keeps the release's row: its rollouts and installs still read,
+and its version is still the product's anti-rollback floor, so the same version is not
+published again. To offers, pins and downloads a deleted release is gone.
+
+| Command | Flag | Effect |
+|---|---|---|
+| `release delete` | `--release-id ID` | The release whose artifacts to delete. |
+| `storage` | | No flags of its own: the account the token belongs to. |
+
 ## See also
 
 - [Watching the fleet](17-watching-the-fleet.md) — the per-device rows in full.
 - [2 · Projects](02-projects.md) — how `project new` derives each board's product id.
+- [19 · Accounts and tokens](19-accounts-and-tokens.md#storage-limits) — who sets an account's
+  storage limit.
 
 ---
 

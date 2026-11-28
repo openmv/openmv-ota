@@ -169,6 +169,29 @@ way, recorded once per device id. Cameras the account already
 holds are never affected — they keep checking in and updating. This is the hook a hosting
 layer uses to map a plan onto an account.
 
+### Storage limits
+
+An account can carry a storage limit too — the bytes its releases may keep:
+
+```
+$ openmv-ota client account storage-limit --account-id acct_7bd21c50e83a94f1 --mib 1024
+account acct_7bd21c50e83a94f1 storage limit: 1024.0 MiB (2.4 MiB kept)
+```
+
+It is what keeps an account's storage, which is paid for by the month whether anything
+installs it or not, inside what its plan pays for. A publish that would take the account past
+it is refused (a 403), and nothing of it is stored; what is already kept stays. The account
+sees its own use and limit with `client storage`, and deletes releases to make room.
+
+| Command | Flag | Effect |
+|---|---|---|
+| `account limit` | `--account-id ID` | The account. |
+| | `--devices N` | The most devices it may hold. |
+| | `--unlimited` | Lift the limit. |
+| `account storage-limit` | `--account-id ID` | The account. |
+| | `--mib N` | The most its releases may keep, in MiB. |
+| | `--unlimited` | Lift the limit. |
+
 | Flag | Effect |
 |---|---|
 | `--account-id ID` | The account. |
@@ -372,6 +395,8 @@ $ openmv-ota client device registration --device-id OPENMV_N6:30003d000851303436
   does *not* guarantee.
 - [The update server](20-update-server.md) and [Self-hosting](21-self-hosting.md) — `server init`, the bootstrap token, and the server's own shell.
 - [15 · The client](15-the-client.md) — `client login`, where a token is used.
+- [16 · Cohorts and rollouts](16-cohorts-and-rollouts.md#storage-and-deleting-a-release) —
+  `client storage`, and deleting a release to make room.
 
 ---
 

@@ -351,20 +351,20 @@ $ openmv-ota client audit --since 41
   "events": [
     {
       "seq": 42,
-      "ts": "2026-11-28T21:34:29.663517+00:00",
+      "ts": "2026-11-28T23:05:15.844241+00:00",
       "actor": "system",
       "action": "rollout.autopause",
       "entity_type": "rollout",
-      "entity_id": "ro_90ce8240dc281e25",
+      "entity_id": "ro_1c3f88ba90d2e644",
       "data": {
         "attempted": 41,
         "failures": 3
       },
-      "prev_hash": "5246fd361beabd16012de757e999a0207855ca83a4b6407536620af113181ee8",
-      "entry_hash": "785c9cf2c77b714939b78365f9626eb6b350882fff1533c98f744d8e11ea34b7",
-      "account_id": "acct_ed01fbabf84fa453",
-      "product_id": 7,
-      "product_id_str": "7"
+      "prev_hash": "569a2e6aee5632c131ef52852e98f76f395d7c9071a3a9d99ddc346b1e2436eb",
+      "entry_hash": "e1cea208dd622779728d11d643b5cb179192ada2add32c258b813cf8bba5a96f",
+      "account_id": "acct_7bd21c50e83a94f1",
+      "product_id": 2937722637,
+      "product_id_str": "2937722637"
     }
   ],
   "total": 1

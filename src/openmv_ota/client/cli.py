@@ -179,6 +179,12 @@ def register(parser: argparse.ArgumentParser) -> None:
     grn.add_argument("--clear", action="store_true", help="remove the display name")
     _creds(p_rrn)
     p_rrn.set_defaults(func=cmd_release_rename, _command="client release rename")
+    p_rdel = rlsub.add_parser("delete", help="delete a release's artifacts, freeing the account's "
+                                             "storage (refused while a rollout or pin uses it)")
+    p_rdel.add_argument("--release-id", required=True, metavar="RELEASE_ID",
+                        help="release to delete")
+    _creds(p_rdel)
+    p_rdel.set_defaults(func=cmd_release_delete, _command="client release delete")
 
     p_ro = sub.add_parser("rollout", help="create / drive / read rollouts")
     rsub = p_ro.add_subparsers(dest="_ro")
@@ -624,6 +630,15 @@ def register(parser: argparse.ArgumentParser) -> None:
     g.add_argument("--unlimited", action="store_true", help="lift the limit")
     _creds(p_acl2)
     p_acl2.set_defaults(func=cmd_account, _command="client account limit", action="limit")
+    p_acsl = acsub.add_parser("storage-limit", help="set the storage an account's releases may "
+                                                    "keep (operator)")
+    p_acsl.add_argument("--account-id", required=True, metavar="ACCOUNT_ID", help="the account")
+    gs = p_acsl.add_mutually_exclusive_group(required=True)
+    gs.add_argument("--mib", type=int, help="the limit, in MiB")
+    gs.add_argument("--unlimited", action="store_true", help="lift the limit")
+    _creds(p_acsl)
+    p_acsl.set_defaults(func=cmd_account, _command="client account storage-limit",
+                        action="storage-limit")
     p_acr = acsub.add_parser("rename", help="rename an account")
     p_acr.add_argument("--account-id", required=True, metavar="ACCOUNT_ID", help="account to rename")
     p_acr.add_argument("--name", required=True, help="the new name")
@@ -720,6 +735,11 @@ def register(parser: argparse.ArgumentParser) -> None:
     p_in.add_argument("--product-id", type=int, help="only this product")
     _creds(p_in)
     p_in.set_defaults(func=cmd_installs, _command="client installs")
+
+    p_st = sub.add_parser("storage", help="what the account's releases keep in storage, and "
+                                          "its limit")
+    _creds(p_st)
+    p_st.set_defaults(func=cmd_storage, _command="client storage")
 
     p_au = sub.add_parser("audit", help="the append-only audit log (JSON)")
     p_au.add_argument("--entity-id", metavar="ID",
@@ -1302,6 +1322,13 @@ def cmd_account(args: argparse.Namespace) -> int:
             lim = "unlimited" if res["device_limit"] is None else str(res["device_limit"])
             return _emit(args, res, f"account {res['account_id']} device limit: {lim} "
                                     f"({res['devices']} registered)")
+        elif args.action == "storage-limit":
+            res = api.set_account_storage_limit(
+                args.account_id, None if args.unlimited else args.mib << 20)
+            lim = ("no limit" if res["storage_limit"] is None
+                   else "%s" % _mib(res["storage_limit"]))
+            return _emit(args, res, "account %s storage limit: %s (%s kept)"
+                         % (res["account_id"], lim, _mib(res["storage_used"])))
         elif args.action == "rename":
             res = api.rename_account(args.account_id, args.name)
             return _emit(args, res, "account %s renamed to %s" % (args.account_id, args.name))
@@ -1595,6 +1622,32 @@ def cmd_device_rename(args: argparse.Namespace) -> int:
     if name:
         return _emit(args, out, "device %s named %r" % (args.device_id, name))
     return _emit(args, out, "device %s name cleared" % args.device_id)
+
+
+def _mib(n) -> str:
+    return "%.1f MiB" % (n / (1 << 20))
+
+
+def cmd_release_delete(args: argparse.Namespace) -> int:
+    try:
+        out = _make_api(config.resolve(args.server, args.token)).delete_release(args.release_id)
+    except ClientError as e:
+        print("error: %s" % e, file=sys.stderr)
+        return e.exit_code
+    return _emit(args, out, "release %s deleted: %s freed" % (args.release_id,
+                                                              _mib(out.get("freed_bytes", 0))))
+
+
+def cmd_storage(args: argparse.Namespace) -> int:
+    try:
+        out = _make_api(config.resolve(args.server, args.token)).storage()
+    except ClientError as e:
+        print("error: %s" % e, file=sys.stderr)
+        return e.exit_code
+    limit = out.get("limit_bytes")
+    return _emit(args, out, "releases keep %s%s" % (
+        _mib(out.get("used_bytes", 0)), " of %s" % _mib(limit) if limit is not None else
+        " (no limit)"))
 
 
 def cmd_release_rename(args: argparse.Namespace) -> int:
