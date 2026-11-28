@@ -1613,12 +1613,15 @@ def _resolve_bases(project, name, delta_from, delta_files, delta_dirs) -> list[P
     g = ledger.golden_for(project, name)
     if g is not None:
         path = Path(project) / g["path"]
-        if path.exists():
-            out.append((path, False))
-        else:
+        if not path.is_file():
             print("warning: %s's recorded provisioning image is missing at %s - no delta for "
                   "factory-fresh devices (keep your factory images)" % (name, path),
                   file=sys.stderr)
+        elif _ledger_sha(path, gz=False) != g.get("sha256"):
+            print("warning: %s at %s is not the provisioning image the ledger recorded - no "
+                  "delta for factory-fresh devices" % (name, path), file=sys.stderr)
+        else:
+            out.append((path, False))
     # ...and the releases built here before this one. A device patches against the release it
     # is RUNNING, so a default that bases only on the factory image gave every device that had
     # already updated the full image on every release after (measured: an AE3 fleet on 1.3.0 and
@@ -1647,9 +1650,31 @@ def _recent_release_images(project, name) -> list[Path]:
             continue
         seen.add(v)
         p = rel.get("path")
-        if p and (Path(project) / p).exists():
-            out.append(Path(project) / p)
+        if not p or not (Path(project) / p).is_file():
+            continue
+        if _ledger_sha(Path(project) / p, gz=True) != rel.get("sha256"):
+            print("warning: %s is not the %s image the ledger recorded - not a delta base"
+                  % (Path(project) / p, v), file=sys.stderr)
+            continue
+        out.append(Path(project) / p)
     return out
+
+
+def _ledger_sha(path: Path, *, gz: bool) -> str:
+    """The sha256 the ledger keeps for the image at ``path`` (of the inflated image, for a kept
+    release's ``.gz``), or ``""`` for a file that is not one. The ledger is committed, so its
+    paths are whatever was committed; a base is used only when it is the file the ledger names
+    -- not one planted at that path, or rebuilt since, which would make a delta the cameras
+    refuse. Bounded like any image: a path naming something endless reads no further."""
+    from openmv_ota.ota.gunzip import IMAGE_MAX
+    try:
+        with path.open("rb") as f:
+            data = f.read(IMAGE_MAX + 1)
+        if len(data) > IMAGE_MAX:
+            return ""
+        return hashlib.sha256(_gunzip(data, path) if gz else data).hexdigest()
+    except (OSError, BuildError):
+        return ""
 
 
 def _keep_release_image(img_path: Path, out_dir: Path, name: str, version: str) -> Path:

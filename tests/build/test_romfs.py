@@ -2,6 +2,7 @@
 
 from __future__ import annotations
 
+import gzip
 import re
 import shutil
 import types
@@ -1772,6 +1773,33 @@ def test_default_bases_skip_a_missing_copy_and_a_republish(make_project, capsys)
                                     allow_republish=True)
     assert "skipping base OPENMV_N6-ota-1.2.0.img.gz" in capsys.readouterr().err
     assert [d.name for d in r.deltas] == ["OPENMV_N6-ota.delta-1.0.0.gz"]
+
+
+def test_default_bases_are_only_the_files_the_ledger_recorded(make_project, capsys):
+    """The ledger is committed, so a path in it is whatever was committed: a base is used only
+    when it is the file the ledger names, not one planted (or rebuilt) at that path since."""
+    root, repo = _ota_project_with_factory(make_project)
+    _release(root, repo, "1.1.0")
+    kept = root / "build" / "releases" / "OPENMV_N6-ota-1.1.0.img.gz"
+    kept.write_bytes(gzip.compress(b"another image"))
+    capsys.readouterr()
+    r = _release(root, repo, "1.2.0")
+    assert [d.name for d in r.deltas] == ["OPENMV_N6-ota.delta-1.0.0.gz"]
+    assert "is not the 1.1.0 image the ledger recorded" in capsys.readouterr().err
+    (root / "build" / "OPENMV_N6-factory-romfs.img").write_bytes(b"not the factory image")
+    r = _release(root, repo, "1.3.0")
+    assert [d.name for d in r.deltas] == ["OPENMV_N6-ota.delta-1.2.0.gz"]
+    assert "is not the provisioning image the ledger recorded" in capsys.readouterr().err
+
+
+def test_a_ledger_base_reads_no_further_than_an_image(tmp_path, monkeypatch):
+    import openmv_ota.ota.gunzip as gz_mod
+    monkeypatch.setattr(gz_mod, "IMAGE_MAX", 4)
+    big = tmp_path / "big.img"
+    big.write_bytes(b"0123456789")
+    assert build_mod._ledger_sha(big, gz=False) == ""                 # past the bound: no sha
+    (tmp_path / "small.img").write_bytes(b"0123")
+    assert build_mod._ledger_sha(tmp_path / "small.img", gz=True) == ""   # not gzip: no sha
 
 
 def test_default_bases_without_a_factory_image_still_use_releases(make_project):
