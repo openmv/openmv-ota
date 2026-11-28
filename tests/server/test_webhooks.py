@@ -420,3 +420,73 @@ def test_a_test_ping_is_the_account_s_goes_to_one_endpoint_and_waits_its_turn(tm
     assert json.loads(pinged[0].content)["account_id"] == "a1"
     # sent: the next one goes again
     assert c.post(f"/api/v1/admin/webhooks/{wid}/test", headers=AUTH).status_code == 200
+
+
+def test_a_send_still_going_at_its_deadline_has_its_socket_shut():
+    """An endpoint that drips its status line a byte at a time, each inside the read timeout,
+    held the one delivery worker for hours. The deadline shuts the socket under the read."""
+    import socket
+    import threading
+    srv = socket.socket()
+    srv.bind(("127.0.0.1", 0))
+    srv.listen(1)
+    stop = threading.Event()
+
+    def drip():
+        conn, _ = srv.accept()
+        conn.recv(65536)
+        try:
+            while not stop.is_set():
+                conn.sendall(b"H")                                # never a whole status line
+                time.sleep(0.02)
+        except OSError:
+            pass                                                  # the client went away
+        finally:
+            conn.close()
+    t = threading.Thread(target=drip, daemon=True)
+    t.start()
+    dl = wh._Deadline(0.3)
+    t0 = time.monotonic()
+    with pytest.raises(httpx.TransportError), dl, httpx.Client(timeout=5) as client:
+        with client.stream("POST", "http://127.0.0.1:%d/" % srv.getsockname()[1], content=b"{}",
+                           extensions={"trace": dl.trace}):
+            pass                                                  # pragma: no cover - never answers
+    assert dl.expired and time.monotonic() - t0 < 3               # not the 5 s read timeout
+    stop.set()
+    t.join(2)
+    srv.close()
+
+
+def test_a_deadline_that_never_saw_a_connection_or_finds_it_closed_is_quiet():
+    wh._Deadline(1)._expire()                                     # nothing connected yet
+
+    class _Gone:
+        def get_extra_info(self, what):
+            import socket
+            s = socket.socket()
+            s.close()
+            return s
+    dl = wh._Deadline(1)
+    dl.trace("connection.connect_tcp.complete", {"return_value": _Gone()})
+    dl.trace("http11.send_request_headers.started", {})           # other events are not streams
+    dl._expire()
+    assert dl.expired
+
+
+def test_a_delivery_past_its_deadline_says_so(tmp_path, monkeypatch):
+    c, store, rx, deliverer = _app(tmp_path, monkeypatch, webhook_timeout_s=3)
+
+    class _Late(wh._Deadline):
+        def __enter__(self):
+            self.expired = True                                   # as if the timer had fired
+            return self
+    monkeypatch.setattr(wh, "_Deadline", _Late)
+    hook = c.post("/api/v1/admin/webhooks", headers=AUTH,
+                  json={"url": "https://hooks.example/", "events": ["token.*"]}).json()
+    store.append_audit(actor="ci", action="token.issue", entity_type="token", entity_id="t",
+                       account_id="a1")
+    rx.raise_error = True
+    deliverer.run_once(now=time.time() + 1)
+    rows = c.get("/api/v1/admin/webhooks/%s/deliveries" % hook["webhook_id"],
+                 headers=AUTH).json()["deliveries"]
+    assert rows[0]["last_error"] == "no answer within 6 s"
