@@ -114,8 +114,7 @@ budget for now; these are the free/cheap passes to run first, in order.
     id that is learned-bound to another account hides the camera from its owner until it
     registers; a learned binding from an unsigned check-in takes any account string.
   - Round 6 (host): `keys retire` re-certifies every entry of `trusted_keys.json` without
-    checking that its existing certificate verifies under the root; the keykeeper checks a
-    registration's signature but not its freshness, and seals for expired desks;
+    checking that its existing certificate verifies under the root;
     `flash bootloader -b OPENMV_AE3` runs the project's
     `tools/alif/toolkit/*.py`, and a committed `openmv-ota.local.toml` picks the SDK home
     whose `dfu-util` runs; the SDK archive's `.sha256` comes from the same host as the
