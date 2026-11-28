@@ -44,8 +44,8 @@ class DatalakeAdmin:
     def _call(self, method: str, path: str) -> dict:
         """One admin request's JSON body; DatalakeError on any failure."""
         if self._http is None:                     # pragma: no cover - wired in prod only
-            import httpx
-            self._http = httpx.Client(timeout=30)
+            from . import upstream
+            self._http = upstream.client(upstream.SMALL, timeout=30)
         try:
             r = self._http.request(method, self._base + path,
                                    headers={"Authorization": "Bearer " + self._token})

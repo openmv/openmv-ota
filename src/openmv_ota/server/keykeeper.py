@@ -69,11 +69,11 @@ def build_keykeeper(settings) -> KeykeeperClient | None:
     """The configured keykeeper, or None if this server has none."""
     if not settings.keykeeper_url:
         return None
-    import httpx
+    from . import upstream
     url = settings.keykeeper_url
     if "://" not in url:              # a bare host:port, as a PaaS hands out a private service's
         url = "http://" + url         # address: plain HTTP, on the private network only
-    return KeykeeperClient(url, settings.keykeeper_token, httpx.Client())
+    return KeykeeperClient(url, settings.keykeeper_token, upstream.client(upstream.SMALL))
 
 
 def sealed_of(release: dict | None) -> dict | None:

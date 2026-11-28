@@ -145,8 +145,8 @@ class OsvClient:
 
     def __init__(self, http=None, url: str = _OSV_URL):
         if http is None:                       # pragma: no cover - wired in prod only
-            import httpx
-            http = httpx.Client(timeout=30)
+            from . import upstream
+            http = upstream.client(upstream.ADVISORIES, timeout=30)
         self._http = http
         self._url = url
         self._details: dict[str, dict] = {}
