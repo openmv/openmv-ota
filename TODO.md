@@ -181,9 +181,9 @@ budget for now; these are the free/cheap passes to run first, in order.
     path: a spoofed NTP answer, or an unverified `Date` on a board that does not verify
     TLS, makes check-ins stale at the server until NTP or a verified server corrects it
     (minutes to six hours, never where NTP is blocked and the server unreachable).
-    Host: `--keys-from` follows links in the source's key files; the ROMFS reader
-    copies a slice of the image for each record that points into it; the Azure signer talks to whatever host a record's `uri` names (the
-    SDK checks the challenge from 4.7, now the floor).
+    Host: the ROMFS reader copies a slice of the image for each record that points into it;
+    the Azure signer talks to whatever host a record's `uri` names (the SDK checks the
+    challenge from 4.7, now the floor).
   - Round 14 (host): `flash register --token` sends the
     token it is given to the server the project names (only the saved one is held back);
     `project setup` reuses a cached checkout without checking its HEAD is the locked commit (the build's

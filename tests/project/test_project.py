@@ -1287,6 +1287,35 @@ def test_keys_from_rejects_a_source_that_has_nothing_to_share(tmp_path, make_fir
                 ota=True, keys_from=tmp_path / "plain")
 
 
+@pytest.mark.parametrize("planted", ["keys/root_keys.json", "keys/private/ota-pem",
+                                     "keys/private"])
+def test_keys_from_copies_no_link_out_of_the_source(tmp_path, make_firmware, make_sdk, planted):
+    """The copy followed links: a source whose root_keys.json named an SSH key or a cloud
+    credential put that file in this project's keys/, which is committed."""
+    import shutil
+    repo = make_firmware()
+    _create(tmp_path, make_firmware, make_sdk, repo=repo, root=tmp_path / "stock",
+            ota=True, ota_keys=2, factory_keys=1)
+    secret = tmp_path / "credentials"
+    secret.write_text("aws_secret_access_key = hunter2")
+    stock = tmp_path / "stock"
+    if planted == "keys/private/ota-pem":
+        target = sorted((stock / "keys" / "private").glob("ota-*.pem"))[0]
+    else:
+        target = stock / planted
+    if target.is_dir():
+        shutil.move(str(target), str(tmp_path / "moved-private"))
+        target.symlink_to(tmp_path / "moved-private")
+    else:
+        target.unlink()
+        target.symlink_to(secret)
+    with pytest.raises(ProjectError, match="is a link"):
+        _create(tmp_path, make_firmware, make_sdk, repo=repo, root=tmp_path / "acme",
+                ota=True, keys_from=stock)
+    assert not any("hunter2" in p.read_text(errors="replace")
+                   for p in (tmp_path / "acme").rglob("*") if p.is_file())
+
+
 def test_keys_from_rejects_itself(tmp_path, make_firmware, make_sdk):
     repo = make_firmware()
     _create(tmp_path, make_firmware, make_sdk, repo=repo, root=tmp_path / "stock",
