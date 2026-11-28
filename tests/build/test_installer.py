@@ -2448,16 +2448,22 @@ def test_the_lockbox_opens_with_the_frozen_key_code(monkeypatch):
 # --- the WINC's recv blocks: each one runs under relax() ---------------------
 
 def test_recv_blocks_only_on_a_winc_transport():
-    class Winc:
-        WINC = object()
+    nic = object()
 
-    class Both(Winc):
+    class Winc:
+        WINC = nic
+
+    class Aliased(Winc):                                   # what the WINC boards' firmware exports
+        WLAN = nic
+
+    class Cyw43:
         WLAN = object()
 
     class Plain:
         pass
     assert inst("_recv_blocks")(Winc) is True              # the H7 Plus shield: recv waits for data
-    assert inst("_recv_blocks")(Both) is False             # cyw43 boards: non-blocking works
+    assert inst("_recv_blocks")(Aliased) is True           # WLAN aliases the WINC: still the WINC
+    assert inst("_recv_blocks")(Cyw43) is False            # cyw43 boards: non-blocking works
     assert inst("_recv_blocks")(Plain) is False            # LAN-only
     assert inst("_recv_blocks")() is False                 # the host has no `network` module
 
@@ -2482,8 +2488,10 @@ def test_relaxed_wraps_every_recv_in_a_bounded_relax():
         seen.append("recv")
         return 7
     call = inst("_relaxed")(readinto, Wdt())
+    assert seen == [inst("_SOCK_TIMEOUT") * 1000]          # looked up once, before any recv
     assert call(memoryview(bytearray(8))) == 7
-    assert seen == [inst("_SOCK_TIMEOUT") * 1000, "enter", "recv", "exit"]
+    assert call(memoryview(bytearray(8))) == 7
+    assert seen == [inst("_SOCK_TIMEOUT") * 1000, "enter", "recv", "exit", "enter", "recv", "exit"]
 
 
 def test_collect_fed_feeds_on_both_sides_of_a_relaxed_collect(monkeypatch):
