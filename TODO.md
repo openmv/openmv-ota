@@ -231,7 +231,6 @@ budget for now; these are the free/cheap passes to run first, in order.
     id it has never seen, and the id's later owner cannot pin or unpin until the camera
     checks in. Two accounts registering one id at once, or one account registering past
     its device limit at once, are read-then-write.
-    Also: the stored capability secret wins over a changed environment value; the audit hash
-    joins fields with `|` unescaped and leaves the account out; `list_products` aggregates
+    Also: the stored capability secret wins over a changed environment value; `list_products` aggregates
     the whole account to answer one product.
 - **When there is budget** — a targeted pentest of the update + signing chain only.

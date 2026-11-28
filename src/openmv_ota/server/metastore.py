@@ -125,10 +125,15 @@ def _scope(account_id=None, product_id=None, products=None) -> tuple[str, tuple]
 
 
 def _audit_hash(prev: str, ts: str, actor: str, action: str, etype: str, eid: str,
-                payload: str) -> str:
-    return hashlib.sha256(
-        "|".join((prev, ts, actor or "", action, etype or "", eid or "", payload)).encode()
-    ).hexdigest()
+                payload: str, account_id, product_id) -> str:
+    """An audit entry's link in the chain: SHA-256 over its fields as one JSON array. The
+    fields were joined with an unescaped ``|``, so a ``|`` inside one made two different
+    entries hash alike, and the account and product were left out -- an entry could be moved
+    to another account without the chain noticing. JSON keeps each field whole and says
+    which is which."""
+    return hashlib.sha256(json.dumps(
+        [prev, ts, actor or "", action, etype or "", eid or "", payload, account_id or "",
+         product_id], separators=(",", ":")).encode()).hexdigest()
 
 
 # Each entry is a list of DDL statements; its 1-based index is the schema version it defines.
@@ -2600,7 +2605,8 @@ class SqlMetadataStore:
             last = cur.fetchone()
             seq = (last["seq"] + 1) if last else 1
             prev = last["entry_hash"] if last else ""
-            entry = _audit_hash(prev, ts, actor, action, entity_type, entity_id, payload)
+            entry = _audit_hash(prev, ts, actor, action, entity_type, entity_id, payload,
+                                account_id, pid)
             self._run(cur,
                       "INSERT INTO audit (seq, ts, actor, action, entity_type, entity_id, data, "
                       "prev_hash, entry_hash, account_id, product_id) VALUES (?,?,?,?,?,?,?,?,?,?,?)",
@@ -2867,7 +2873,7 @@ class SqlMetadataStore:
         prev = ""
         for r in self.query_all("SELECT * FROM audit ORDER BY seq"):
             expect = _audit_hash(prev, r["ts"], r["actor"], r["action"], r["entity_type"],
-                                 r["entity_id"], r["data"])
+                                 r["entity_id"], r["data"], r["account_id"], r["product_id"])
             if r["prev_hash"] != prev or r["entry_hash"] != expect:
                 return False
             prev = r["entry_hash"]
