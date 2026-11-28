@@ -98,8 +98,6 @@ budget for now; these are the free/cheap passes to run first, in order.
     restart, a capture replays once inside its five-minute window.
   - A publisher's upload is held in memory whole: about 1.7 GiB a request at the default
     caps, with no cap on how many run at once.
-  - The cloud SDK's `poll_watch` and `_ws_connect` read header lines with an unbounded
-    asyncio `readline()`.
   - A `manage` token can admin-bind a camera id nobody registered; the owner's registration
     is then a 404 and no API call undoes it.
   - One sequential webhook worker over a global queue: a tenant with many endpoints that

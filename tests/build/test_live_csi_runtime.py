@@ -647,3 +647,43 @@ def test_stream_buffer_keeps_header_room_in_front_of_the_frame():
     assert s.flush(b"JPEG") is True
     assert bytes(s._buf[rt._HDR:rt._HDR + 4]) == b"JPEG"
     assert bytes(s._take_frame()) == b"JPEG"
+
+
+# --- the response head is read to a bound, and no further ------------------------------
+
+class _Bytes:
+    """An asyncio stream reader over ``data`` (only ``read`` is used)."""
+
+    def __init__(self, data):
+        self.data = data
+        self.reads = 0
+
+    async def read(self, n):
+        self.reads += 1
+        chunk, self.data = self.data[:n], self.data[n:]
+        return chunk
+
+
+def test_a_response_head_gives_its_status_and_leaves_what_follows():
+    from openmv_ota.build.device.openmv_cloud import _lib
+    r = _Bytes(b"HTTP/1.1 101 Switching\r\nUpgrade: websocket\r\n\r\n\x81\x02hi")
+    assert asyncio.run(_lib._read_head(r)) == b"HTTP/1.1 101 Switching\r\n"
+    assert r.data == b"\x81\x02hi"                       # the first frame is still there
+    r = _Bytes(b"HTTP/1.0 200 OK\nA: b\n\n{}")            # bare newlines, as some proxies send
+    assert asyncio.run(_lib._read_head(r)) == b"HTTP/1.0 200 OK\n" and r.data == b"{}"
+
+
+def test_an_endless_header_line_ends_at_the_bound_not_the_heap():
+    from openmv_ota.build.device.openmv_cloud import _lib
+
+    class _Endless:
+        async def read(self, n):
+            return b"x"
+    with pytest.raises(OSError, match="over 64 bytes"):
+        asyncio.run(_lib._read_head(_Endless(), limit=64))
+
+
+def test_a_head_cut_short_is_an_oserror():
+    from openmv_ota.build.device.openmv_cloud import _lib
+    with pytest.raises(OSError, match="closed in the response headers"):
+        asyncio.run(_lib._read_head(_Bytes(b"HTTP/1.1 200 OK\r\nA: b\r\n")))
