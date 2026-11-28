@@ -9,6 +9,7 @@ publish to it, and ending an install.
 
 from __future__ import annotations
 
+import pytest
 from fastapi.testclient import TestClient
 
 from openmv_ota.server.app import create_app
@@ -547,6 +548,30 @@ def test_the_datalake_admin_client_reads_an_account_s_usage():
     import pytest
     with pytest.raises(DatalakeError, match="HTTP 503"):
         lake.account_usage("down")
+
+
+@pytest.mark.parametrize("answer, said, purge_too", [
+    (b"[1, 2]", "not a JSON object", True),
+    (b"<html>maintenance</html>", "not JSON", True),
+    (b'{"bytes": "lots"}', "bytes is not a number", True),
+    (b'{"bytes": 7, "defaults": []}', "default limits are not a JSON object", False),
+    (b'{"bytes": 7, "retention_days": 1.5}', "not a whole number", False),
+])
+def test_a_datalake_answer_of_another_shape_is_a_datalake_error(answer, said, purge_too):
+    """An answer that was not a JSON object (a proxy's HTML page, a list) or held a field of
+    another kind was this server's 500; it is a DatalakeError, which the caller answers 502."""
+    import httpx
+    from openmv_ota.server.datalake import DatalakeAdmin, DatalakeError
+    lake = DatalakeAdmin(ServerSettings(base_url="https://ota.test", swd_ids_verify_url="u",
+                                        swd_ids_verify_token="t", datalake_url="https://lake.test",
+                                        datalake_admin_token="lake-admin"),
+                         http=httpx.Client(transport=httpx.MockTransport(
+                             lambda request: httpx.Response(200, content=answer))))
+    with pytest.raises(DatalakeError, match=said):
+        lake.account_usage("a1")
+    if purge_too:
+        with pytest.raises(DatalakeError, match=said):
+            lake.purge_device("a1", 7, "dev")
 
 
 def test_an_operator_cannot_make_itself_or_anyone_an_operator(tmp_path):

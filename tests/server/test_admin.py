@@ -1903,7 +1903,9 @@ def test_out_of_range_numbers_are_a_422_not_a_500(tmp_path):
     assert c.get("/api/v1/admin/devices?seen_since=1e300", headers=AUTH).json()["total"] == 0
     assert c.get("/api/v1/admin/devices?not_seen_since=1e300", headers=AUTH).json()["total"] == 1
     r = c.get("/api/v1/admin/devices?product_id=%d" % (2 ** 70), headers=AUTH)
-    assert r.status_code == 422
+    assert r.status_code == 422                          # bounded where it is declared now
+    r = c.get("/api/v1/admin/devices?offset=%d" % (2 ** 70), headers=AUTH)
+    assert r.status_code == 422                          # ...and anything else, at the store
     assert r.json()["detail"][0]["msg"] == "a number in the request is out of range"
 
 
@@ -2077,3 +2079,16 @@ def test_a_scan_already_running_is_a_409(tmp_path, monkeypatch):
     monkeypatch.setattr(advisor, "scan_account", busy)
     r = TestClient(app).post("/api/v1/admin/advisories/scan", headers=AUTH, json={})
     assert r.status_code == 409 and "already running" in r.json()["detail"]
+
+
+def test_a_product_id_past_a_64_bit_column_is_refused_not_a_500(tmp_path):
+    """A product id in a path or a query reached the database as given, and a number past a
+    signed 64-bit column was a 500 there; it is a 422 now, as in a body."""
+    app, _store = _app(tmp_path)
+    c = TestClient(app)
+    huge = str(1 << 64)
+    for path in ("/api/v1/admin/products/%s" % huge, "/api/v1/admin/fleet?product_id=%s" % huge,
+                 "/api/v1/admin/releases?product_id=-1", "/api/v1/admin/devices?product_id=%s" % huge,
+                 "/api/v1/admin/fleet/installs?product_id=%s" % huge):
+        assert c.get(path, headers=AUTH).status_code == 422, path
+    assert c.get("/api/v1/admin/fleet?product_id=%d" % ((1 << 63) - 1), headers=AUTH).status_code == 200
