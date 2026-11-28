@@ -96,6 +96,12 @@ def _load(blob: bytes, passphrase: str) -> dict[str, dict[int, bytes]]:
             for board, per in json.loads(body).items()}
 
 
+def check(blob: bytes, passphrase: str) -> None:
+    """Raise ``ProjectError`` unless ``blob`` is a payload key file that opens with
+    ``passphrase``."""
+    _load(blob, passphrase)
+
+
 def write(private_keys_dir: str | Path, keys: dict[str, dict[int, bytes]],
           passphrase: str) -> Path:
     """Write the whole set. Callers mint or rotate through the helpers below rather

@@ -110,8 +110,6 @@ budget for now; these are the free/cheap passes to run first, in order.
     extend one (not un-revoke it).
   - An anonymous client naming an account can push real boards out of that account's
     capped unclaimed list with made-up ids.
-  - `project keys restore` overwrites the keys in place with whatever a well-named archive
-    holds, without checking that they open.
   - Stub: `verify.c` never reads the certificate's `kind`; nothing calls `port_wdt_start`
     although the design says the stub arms the trailer's watchdog; a failed install runs
     one boot on the RAM copy of an erased record; a signed trailer with `comp_count == 0`

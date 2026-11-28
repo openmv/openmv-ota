@@ -69,7 +69,7 @@ def test_a_backup_names_key_files_and_nothing_else(name, tmp_path):
     with pytest.raises(ProjectError, match="not a key backup this tool wrote"):
         keybackup.unpack_keys(blob)
     with pytest.raises(ProjectError):
-        proj.restore_private_keys(tmp_path / "proj", blob)
+        proj.restore_private_keys(tmp_path / "proj", blob, lambda: "pw")
     assert not list(tmp_path.rglob("*"))                      # refused before a single write
 
 
@@ -87,8 +87,16 @@ def test_every_name_a_project_backs_up_is_one_restore_takes():
 
 
 def test_a_restore_that_cannot_write_says_so_without_a_traceback(tmp_path):
+    from openmv_ota.ota.algorithms import ES256, algorithm_for
+    from openmv_ota.ota.keys import (TrustedKey, generate_private_key, private_key_pem,
+                                     public_point_hex, write_trusted_keys)
     from openmv_ota.project import project as proj
-    private = proj.ProjectPaths(tmp_path / "proj").private_keys_dir
-    (private / "ota-0100.pem").mkdir(parents=True)             # a directory where the key goes
+    paths = proj.ProjectPaths(tmp_path / "proj")
+    key = generate_private_key(algorithm_for(ES256))
+    paths.trusted_keys.parent.mkdir(parents=True)
+    write_trusted_keys(paths.trusted_keys, [TrustedKey(0x100, ES256, "ota",
+                                                       public_point_hex(key.public_key()))])
+    (paths.private_keys_dir / "ota-0100.pem").mkdir(parents=True)  # a directory where it goes
+    blob = keybackup.pack_keys({"ota-0100.pem": private_key_pem(key, "pw")})
     with pytest.raises(ProjectError, match="could not restore"):
-        proj.restore_private_keys(tmp_path / "proj", keybackup.pack_keys({"ota-0100.pem": b"x"}))
+        proj.restore_private_keys(tmp_path / "proj", blob, lambda: "pw")

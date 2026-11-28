@@ -3,10 +3,11 @@
 Losing ``keys/private/`` means you can never sign an update for the fielded fleet again, so
 the tool keeps a one-file archive you stash off-machine. The PEMs inside are archived **as
 they sit on disk** -- already passphrase-encrypted at rest -- so the archive adds no second
-encryption layer (a wrap over encrypted bytes protected nothing) and restore needs no
-passphrase. What it does add is integrity: a magic tag plus a SHA-256 over the payload, so a
-bit-rotted or truncated archive fails loudly at restore rather than surfacing at your next
-signing. A ``--dev`` project is refused a backup outright -- its cached throwaway passphrase
+encryption layer (a wrap over encrypted bytes protected nothing). What it does add is
+integrity: a magic tag plus a SHA-256 over the payload, so a bit-rotted or truncated archive
+fails loudly at restore rather than surfacing at your next signing. Restore then opens every
+key with the project passphrase and checks it against the project's public keys before it
+writes any (``project.restore_private_keys``). A ``--dev`` project is refused a backup outright -- its cached throwaway passphrase
 lives beside the keys, making any copy effectively plaintext, and dev keys are disposable.
 """
 
