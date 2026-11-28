@@ -32,7 +32,8 @@ from pathlib import Path
 from fastapi import APIRouter, Depends, FastAPI, HTTPException, Request, Response
 from fastapi.exceptions import RequestValidationError
 from fastapi.openapi.utils import get_openapi
-from fastapi.responses import FileResponse, HTMLResponse, JSONResponse, RedirectResponse
+from fastapi.responses import (FileResponse, HTMLResponse, JSONResponse, RedirectResponse,
+                               StreamingResponse)
 from pydantic import BaseModel, Field, field_validator
 
 from openmv_ota import __version__
@@ -1316,10 +1317,10 @@ def artifact(token: str, filename: str, request: Request):
     if url is not None:
         return RedirectResponse(url, status_code=302)           # offload to object storage
     try:
-        data = st.storage.get(key)
+        f = st.storage.open(key)
     except ServerError:
         raise HTTPException(status_code=404) from None
-    return _ranged(data, _media_type(filename), request.headers.get("range"))
+    return _ranged(f, _media_type(filename), request.headers.get("range"))
 
 
 # A single open byte range ("bytes=START-" / "bytes=START-END"); a device resuming an interrupted
@@ -1328,8 +1329,14 @@ def artifact(token: str, filename: str, request: Request):
 _RANGE_RE = re.compile(r"^bytes=(\d+)-(\d*)$")
 
 
-def _ranged(data: bytes, media_type: str, header: str | None) -> Response:
-    """Serve ``data``, honouring a single ``Range`` request with a 206.
+_SEND_CHUNK = 64 * 1024          # an artifact is sent from its file this much at a time
+
+
+def _ranged(f, media_type: str, header: str | None) -> Response:
+    """Serve the open artifact ``f`` (closed once sent), honouring a single ``Range`` request
+    with a 206. It is streamed from the file, never read whole: an image is up to 512 MiB, and
+    every camera of a fleet downloading one would otherwise hold its own copy in this process.
+    The length is sent up front -- the device reads a ``Content-Length`` body, not chunks.
 
     A device on a poor link cannot finish a long download in one connection (the WINC1500 aborts
     at ~50 s regardless of progress), so the installer resumes from the compressed byte offset it
@@ -1339,18 +1346,37 @@ def _ranged(data: bytes, media_type: str, header: str | None) -> Response:
     local path, could not exercise resume at all.
     """
     headers = {"Accept-Ranges": "bytes"}          # advertise it even on a full response
+    size = f.seek(0, 2)
     m = _RANGE_RE.match((header or "").strip()) if header else None
-    if m is None:
-        return Response(content=data, media_type=media_type, headers=headers)
-    start = int(m.group(1))
-    end = int(m.group(2)) if m.group(2) else len(data) - 1
-    if start >= len(data) or end < start:         # unsatisfiable -> 416 with the true length
-        return Response(status_code=416, headers={**headers,
-                                                  "Content-Range": "bytes */%d" % len(data)})
-    end = min(end, len(data) - 1)
-    return Response(content=data[start:end + 1], status_code=206, media_type=media_type,
-                    headers={**headers,
-                             "Content-Range": "bytes %d-%d/%d" % (start, end, len(data))})
+    start, end, status = 0, size - 1, 200
+    if m is not None:
+        start = int(m.group(1))
+        end = int(m.group(2)) if m.group(2) else size - 1
+        if start >= size or end < start:          # unsatisfiable -> 416 with the true length
+            f.close()
+            return Response(status_code=416, headers={**headers,
+                                                      "Content-Range": "bytes */%d" % size})
+        end = min(end, size - 1)
+        status = 206
+        headers["Content-Range"] = "bytes %d-%d/%d" % (start, end, size)
+    headers["Content-Length"] = str(end + 1 - start)
+    return StreamingResponse(_sent(f, start, end + 1 - start), status_code=status,
+                             media_type=media_type, headers=headers)
+
+
+def _sent(f, start: int, n: int):
+    """``n`` bytes of ``f`` from ``start``, a chunk at a time; ``f`` is closed however it ends
+    (a client that drops mid-download included)."""
+    try:
+        f.seek(start)
+        while n > 0:
+            chunk = f.read(min(_SEND_CHUNK, n))
+            if not chunk:                         # shorter than it was a moment ago: stop; the
+                break                             # client's length check fails the download
+            n -= len(chunk)
+            yield chunk
+    finally:
+        f.close()
 
 
 _DEVICE_BODY_MAX = 64 * 1024       # a check-in is a few hundred bytes; slots and streams, a few KiB
