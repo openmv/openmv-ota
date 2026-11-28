@@ -68,9 +68,6 @@ budget for now; these are the free/cheap passes to run first, in order.
   - `keys/keykeeper.json` is its own anchor once written: the configured pin is not read
     again, so whoever can rewrite that file can seal later releases to a key of theirs.
     Verify the kept chain from the configured pin every time.
-  - The hosted server runs with `OPENMV_OTA_TRUSTED_PROXY_IPS=*`, which takes the leftmost
-    `X-Forwarded-For` entry. `OPENMV_OTA_TRUSTED_PROXY_HOPS` takes the entry the outermost
-    proxy wrote; the hosted deployment's hop count has to be measured before it is set.
   - A refused check-in signature is audited when its reason changes, so alternating two bad
     signatures for a known camera id writes one audit row a request.
   - A camera names its own `product_id` on every check-in, and the fleet row follows it. On
@@ -226,9 +223,7 @@ budget for now; these are the free/cheap passes to run first, in order.
     read as behind or ahead on the dashboard (display only; the offer and the auto-pause
     order it by the publish counter). Datalake objects filed before the catalog knew their
     product (before 2026-09-14) are read by no route and wait for retention.
-  - Round 17 (server): the hosted server still takes the leftmost `X-Forwarded-For` entry
-    (`OPENMV_OTA_TRUSTED_PROXY_HOPS` unset until the platform's hop count is measured), so a
-    client names the address it is rate-limited as. The datalake's arrival indexes do not
+  - Round 17 (server): the datalake's arrival indexes do not
     lead with the account: a new owner reading back past a camera's transfer scans the old
     owner's rows for that topic (slow, not a leak).
   - Rounds 13-16 (server): a product a camera was sent to by a pin, and never went to,

@@ -168,6 +168,12 @@ class ServerSettings(BaseSettings):
     # setting for a platform whose proxy addresses cannot be named (use it with
     # trusted_proxy_ips="*"). 0 leaves the choice to trusted_proxy_ips.
     trusted_proxy_hops: int = Field(0, ge=0, le=16)
+    # A header the proxy in front SETS and a client cannot: the client is that header's address,
+    # and a request without it shares one ("-"). Cloudflare's `cf-connecting-ip` is one -- its
+    # edge refuses a request that brings its own (error 1000), measured on the hosted service,
+    # where rotating X-Forwarded-For did not move the website's limiter off the real address.
+    # Wins over trusted_proxy_hops. Empty: not used.
+    client_ip_header: str = Field("", pattern=r"^[A-Za-z0-9-]{0,64}$")
 
     def missing(self) -> list[str]:
         """Settings required before the server can serve devices (used by ``server check``)."""

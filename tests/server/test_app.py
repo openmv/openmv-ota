@@ -1405,6 +1405,45 @@ def test_the_client_is_the_address_the_outermost_proxy_wrote(tmp_path):
     assert codes[:2] == [codes[0]] * 2 and codes[0] != 429 and codes[2:] == [429, 429]
 
 
+def test_the_client_can_be_the_address_a_header_only_the_edge_sets_names(tmp_path):
+    """Cloudflare refuses a request that brings its own CF-Connecting-IP (error 1000), so behind
+    it that header is the edge's word: X-Forwarded-For, whatever its entries, is not read."""
+    import asyncio
+
+    from openmv_ota.server.app import _ClientAddress
+    seen = []
+
+    async def inner(scope, receive, send):
+        seen.append(scope.get("client"))
+
+    def client(headers):
+        scope = {"type": "http", "headers": headers, "client": ("10.0.0.9", 1)}
+        asyncio.run(_ClientAddress(inner, hops=2, header="CF-Connecting-IP")(scope, None, None))
+        return seen[-1]
+
+    cf, xff = b"cf-connecting-ip", b"x-forwarded-for"
+    assert client([(xff, b"6.6.6.6, 1.1.1.1, 10.0.0.1"), (cf, b" 2.2.2.2 ")]) == ("2.2.2.2", 0)
+    assert client([(xff, b"6.6.6.6, 1.1.1.1, 10.0.0.1")]) == ("-", 0)   # not through the edge
+    assert client([(cf, b"[2001:DB8::1]:443")]) == ("2001:db8::1", 0)
+    # ...the rate limit keys on it
+    store = SqliteMetadataStore(str(tmp_path / "ota.db"))
+    store.migrate()
+    store.set_meta("capability_secret", SECRET)
+    app = create_app(ServerSettings(base_url="https://ota.test", checkin_rate_per_min=2,
+                                    client_ip_header="cf-connecting-ip", poll_jitter=0,
+                                    swd_ids_verify_url="u", swd_ids_verify_token="t"),
+                     storage=LocalArtifactStorage(str(tmp_path / "blobs")),
+                     metastore=store, verifier=_Verifier(True))
+    c = TestClient(app)
+    codes = [c.post("/api/v1/check", json=_checkin(dev="d%d" % n),
+                    headers={"CF-Connecting-IP": "2.2.2.2",
+                             "X-Forwarded-For": "6.6.6.%d" % n}).status_code
+             for n in range(4)]
+    assert codes[0] != 429 and codes[2:] == [429, 429]
+    with pytest.raises(ValueError):
+        ServerSettings(client_ip_header="cf-connecting-ip\r\nx: y")
+
+
 def test_one_client_is_one_address_however_it_writes_it(tmp_path):
     """An IPv6 zone is any text the sender likes, and an IPv4 client can write its address
     as IPv6. Both were kept, so one client had as many rate-limit keys as spellings (one of

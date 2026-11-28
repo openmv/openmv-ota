@@ -1420,12 +1420,16 @@ class _ClientAddress:
     sent, and is not read. A request with fewer entries did not come through them all: it
     has no address anyone vouches for, and shares one ("-")."""
 
-    def __init__(self, app, hops: int = 0):
+    def __init__(self, app, hops: int = 0, header: str = ""):
         self.app, self.hops = app, hops
+        self.header = header.lower().encode("latin-1")
 
     async def __call__(self, scope, receive, send):
         if scope["type"] in ("http", "websocket"):
-            if self.hops:
+            if self.header:                           # set by the edge alone: nothing else read
+                raw = next((v.decode("latin-1").strip() for k, v in scope.get("headers") or ()
+                            if k == self.header), None)
+            elif self.hops:
                 seen = b",".join(v for k, v in scope.get("headers") or ()
                                  if k == b"x-forwarded-for")
                 hop = [e.strip() for e in seen.decode("latin-1").split(",") if e.strip()]
@@ -1544,7 +1548,8 @@ def create_app(settings, *, storage=None, metastore=None, verifier=None, admin_a
                   description=_API_DESCRIPTION, openapi_tags=_OPENAPI_TAGS,
                   docs_url=None, redoc_url=None)  # /docs is our self-hosted ReDoc page
     app.add_middleware(_BodyLimit)
-    app.add_middleware(_ClientAddress, hops=settings.trusted_proxy_hops)
+    app.add_middleware(_ClientAddress, hops=settings.trusted_proxy_hops,
+                       header=settings.client_ip_header)
     app.state.settings = settings
     app.state.keykeeper = (keykeeper if keykeeper is not None
                            else keykeeper_mod.build_keykeeper(settings))
