@@ -132,9 +132,9 @@ budget for now; these are the free/cheap passes to run first, in order.
     an unverified one there, but a signed image that is retired or below the rollback floor
     and ships its own `os.py` still runs that file early; closing it needs an OTA-owned
     `_boot` prelude. On the WINC the download's receive blocks, so neither the 30-second
-    timeout nor the rate floor counts there. `certs/ca.pem` as a link to the system
-    bundle, or `[ota].ca` outside the project, is refused; a `device/<module>` that is a
-    directory is a bare error.
+    timeout nor the rate floor counts there (with a watchdog armed, a receive held past 30 s
+    bites it; without one, nothing ends it). `certs/ca.pem` as a link to the system
+    bundle, or `[ota].ca` outside the project, is refused.
   - Round 22 (host): a bench board that fails three
     different releases in a row (`corrupt_sha` dispatched alone, again and again) holds the next
     one for 10 minutes; the regression order puts an install after every corrupt leg, and no
