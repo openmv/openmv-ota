@@ -474,6 +474,17 @@ def test_inspect_manifest_json(tmp_path, capsys):
     assert out["certificate"] == {"kind": 0, "root_id": 0, "epoch": 0}
 
 
+def test_inspect_manifest_whose_representations_are_not_objects(tmp_path, capsys):
+    from openmv_ota.ota.manifest import Manifest, pack_manifest, parse_manifest
+    _write_manifest_and_keys(tmp_path)
+    m = parse_manifest((tmp_path / "m.bin").read_bytes())
+    m.body["representations"] = 7                         # a traceback, before
+    (tmp_path / "m.bin").write_bytes(pack_manifest(Manifest(
+        body=m.body, certificate=m.certificate, sig_alg=m.sig_alg, signature=m.signature)))
+    assert main(["build", "inspect", str(tmp_path / "m.bin")]) == 2
+    assert "not a list of objects" in capsys.readouterr().err
+
+
 def test_inspect_manifest_corrupt(tmp_path, capsys):
     (tmp_path / "bad.bin").write_bytes(b"OMVM" + b"\x00" * 40)   # OMVM magic, junk body
     assert main(["build", "inspect", str(tmp_path / "bad.bin")]) == 2

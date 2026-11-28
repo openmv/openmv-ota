@@ -1566,25 +1566,33 @@ def _connect(host, port, ca_pem, socket, ssl):  # pragma: no cover
 
 def _recv_blocks(network=None):
     """True on a transport whose ``recv`` BLOCKS even after ``setblocking(False)``: the WINC
-    (the H7 Plus's ATWINC1500 shield; ``network.WINC``, no ``network.WLAN``). It takes
-    non-blocking as a 0 timeout, which the WINC API reads as "wait forever", so each recv waits
-    for data and the progress feed between recvs never runs meanwhile -- usually a few ms, but
-    the H7 Plus `watchdog` leg bit its 100 ms WWDG right after `install: TLS up`. Its waits DO
-    service relax()'s timer (the check-in runs under relax() and never bites), so there each
-    recv runs under relax(). ``network`` is injectable for tests."""
+    (the H7 Plus's ATWINC1500 shield, ``network.WINC``). It takes non-blocking as a 0 timeout,
+    which the WINC API reads as "wait forever", so each recv waits for data and the progress
+    feed between recvs never runs meanwhile -- usually a few ms, but a server slow to send its
+    first byte bites the 100 ms WWDG between `install: request sent` and `install: status line`.
+    Its waits DO service relax()'s timer (the check-in runs under relax() and never bites), so
+    there each recv runs under relax(). ``network`` is injectable for tests.
+
+    Keyed on ``WINC`` ALONE. The WINC boards also export ``network.WLAN`` -- the same type,
+    aliased -- so "WINC and no WLAN" matched no board at all. No board has the WINC and a
+    second Wi-Fi radio (the cyw43 boards have no ``WINC``), so ``WINC`` names the transport."""
     if network is None:
         try:
             import network
         except ImportError:
             return False
-    return hasattr(network, "WINC") and not hasattr(network, "WLAN")
+    return hasattr(network, "WINC")
 
 
 def _relaxed(readinto, wdt):
     """``readinto`` with each call under ``wdt.relax()`` -- see :func:`_recv_blocks`. Bounded by
-    the socket timeout, so a dead link still ends in a bite and a reboot, as everywhere else."""
+    the socket timeout, so a dead link still ends in a bite and a reboot, as everywhere else.
+    The region is looked up ONCE, here: relax()'s first use of a budget allocates it, and an
+    allocation inside the read loop can start a collect in the gap between a feed and a recv."""
+    region = wdt.relax(_SOCK_TIMEOUT * 1000)
+
     def call(mv):
-        with wdt.relax(_SOCK_TIMEOUT * 1000):
+        with region:
             return readinto(mv)
     return call
 

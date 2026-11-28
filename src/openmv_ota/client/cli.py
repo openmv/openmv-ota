@@ -788,10 +788,21 @@ def _make_api(cfg):
 def _manifest_body(manifest: Path) -> dict:
     """The signed body of a built manifest, or a ClientError naming the file."""
     from openmv_ota.ota.errors import OtaError
-    from openmv_ota.ota.manifest import parse_manifest
+    from openmv_ota.ota.manifest import parse_manifest, representations
 
     try:
-        return parse_manifest(manifest.read_bytes()).body
+        body = parse_manifest(manifest.read_bytes()).body
+        representations(body)                     # what the callers below walk
+        return body
+    except OtaError as e:
+        raise ClientError("unreadable manifest %s: %s" % (manifest, e)) from None
+
+
+def _artifact_name(manifest: Path, rep: dict) -> str:
+    from openmv_ota.ota.errors import OtaError
+    from openmv_ota.ota.manifest import artifact_name
+    try:
+        return artifact_name(rep)
     except OtaError as e:
         raise ClientError("unreadable manifest %s: %s" % (manifest, e)) from None
 
@@ -806,7 +817,7 @@ def _declared_image(manifest: Path, out: Path) -> bytes:
     rep = next((r for r in body.get("representations", []) if r.get("format") == "full"), None)
     if rep is None:
         raise ClientError("%s declares no full image to publish" % manifest.name)
-    path = out / rep["url"].rsplit("/", 1)[-1]
+    path = out / _artifact_name(manifest, rep)
     if not path.exists():
         raise ClientError("%s declares image %s but %s is missing -- rebuild with "
                           "`build ota-romfs`" % (manifest.name, path.name, path))
@@ -827,7 +838,7 @@ def _declared_deltas(manifest: Path, out: Path) -> dict:
     for rep in body.get("representations", []):
         if rep.get("format") != DELTA_FORMAT:
             continue
-        name = rep["url"].rsplit("/", 1)[-1]
+        name = _artifact_name(manifest, rep)
         path = out / name
         if not path.exists():
             raise ClientError("%s declares delta %s but %s is missing -- rebuild with "
@@ -873,11 +884,11 @@ class _BaseDecryptor:
         return self._keys
 
     def __call__(self, data: bytes, rel: dict) -> bytes:
-        import gzip
         import hashlib
 
         from openmv_ota.ota import payload
         from openmv_ota.ota.errors import OtaError
+        from openmv_ota.ota.gunzip import gunzip
 
         reps = rel.get("representations") or []
         rep = next((r for r in reps if isinstance(r, dict) and r.get("format") == "full"), None)
@@ -896,8 +907,8 @@ class _BaseDecryptor:
         want = rel.get("image_sha256")
         if want:
             try:
-                got = hashlib.sha256(gzip.decompress(plain)).hexdigest()
-            except (OSError, EOFError):
+                got = hashlib.sha256(gunzip(plain)).hexdigest()
+            except OtaError:
                 got = ""
             if got != want:
                 raise ClientError(
@@ -966,10 +977,9 @@ def _fleet_bases(args: argparse.Namespace, api, out: Path, plain) -> int:
     no stored release (never published through the server), and a republish whose stored
     bytes differ from what devices run. Both are safe -- those devices take the full
     image -- but silence would read as covered."""
-    import gzip
-
     from openmv_ota.ota import geometry
     from openmv_ota.ota.errors import OtaError
+    from openmv_ota.ota.gunzip import gunzip
     from openmv_ota.ota.trailer import parse_trailer
 
     if args.product_id is None:
@@ -990,7 +1000,7 @@ def _fleet_bases(args: argparse.Namespace, api, out: Path, plain) -> int:
         data = plain(api.release_image(rel["release_id"]), rel)
         try:
             stored_sha = parse_trailer(
-                gzip.decompress(data)[-geometry.control_block():]).body_sha256.hex()
+                gunzip(data)[-geometry.control_block():]).body_sha256.hex()
         except OtaError:
             stored_sha = ""                      # unverifiable bytes can't cover anyone
         if stored_sha != row["body_sha256"]:

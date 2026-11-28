@@ -96,7 +96,7 @@ import json
 import os
 import struct
 
-from ._lib import _UA, _json_values, _level, _open, _read_capped, _split_url, limits
+from ._lib import _UA, _json_values, _level, _open, _read_capped, _read_head, _split_url, limits
 
 # The relay's own messages are a handful of values ({"type": "start"}, {"watch": true,
 # "viewers": 3}); a frame or /poll body of more is not one, and is refused before the parser
@@ -799,13 +799,9 @@ async def poll_watch(stream=_DEFAULT_STREAM, grant=None):  # pragma: no cover  (
         writer.write(("GET %s HTTP/1.0\r\nHost: %s\r\nUser-Agent: %s\r\n"
                       "Connection: close\r\n\r\n" % (path, host, _UA)).encode())
         await _drain(writer)
-        status = await reader.readline()
+        status = await _read_head(reader)       # the headers read and skipped, bounded
         if b" 200 " not in status and not status.rstrip().endswith(b" 200"):
             raise OSError("poll: HTTP %s" % status)
-        while True:                              # skip headers
-            line = await reader.readline()
-            if line in (b"\r\n", b"\n", b""):
-                break
         return parse_poll_response(await _read_capped(reader, limits.resp_max))
     finally:
         writer.close()
@@ -826,13 +822,9 @@ async def _ws_connect(url):  # pragma: no cover
     async def upgrade():
         writer.write(_handshake_request(host, path, _handshake_key(os.urandom(16))))
         await writer.drain()
-        status = await reader.readline()
+        status = await _read_head(reader)       # the headers drained, bounded, frames left
         if not _handshake_ok(status):
             raise OSError("relay refused upgrade: %s" % status)
-        while True:                              # drain response headers
-            line = await reader.readline()
-            if line in (b"\r\n", b"\n", b""):
-                break
     try:
         await asyncio.wait_for_ms(upgrade(), _SEND_STALL_MS)
     except asyncio.TimeoutError:

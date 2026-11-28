@@ -223,10 +223,14 @@ openmv-ota project keys restore keys-backup.bin
 **`backup` / `restore`** — the off-machine copy, and the way back. `backup`
 writes every private key file into one integrity-checked file, `keys-backup.bin` —
 the same file `new` already wrote, since the key set never changes. `restore`
-rebuilds `keys/private/` from it on a replacement machine. Neither takes a
-passphrase: the files are archived exactly as they sit on disk, already
-encrypted. A `--dev` project is refused — its passphrase is cached beside the
-keys, so a copy would be plaintext in effect.
+rebuilds `keys/private/` from it on a replacement machine. The files are
+archived exactly as they sit on disk, already encrypted, so `backup` takes no
+passphrase. `restore` does (`--key-passphrase-file FILE`, or it asks): it opens
+every key with it and checks each against the public keys the project commits,
+and writes none of them unless all pass. A key the project no longer records (an
+issuer since replaced) is left out, and named. A `--dev` project is refused a
+backup — its passphrase is cached beside the keys, so a copy would be plaintext
+in effect.
 A backup never replaces one of other keys: after `project new --force
 --new-keys`, the backup of the old keys (the only way left to update the fleet
 that trusts them) moves to `keys/private/keys-backup-<time>.bin`, and the

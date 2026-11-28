@@ -923,6 +923,53 @@ def test_gateway_serves_byte_ranges(tmp_path):
     assert r.status_code == 200 and r.content == b"0123456789"
 
 
+class _Tracked:
+    """A file whose close is seen, standing in for an artifact the route opened."""
+
+    def __init__(self, data):
+        import io
+        self._f = io.BytesIO(data)
+        self.closed = False
+
+    def seek(self, *a):
+        return self._f.seek(*a)
+
+    def read(self, n):
+        return self._f.read(n)
+
+    def close(self):
+        self.closed = True
+
+
+def test_gateway_streams_with_a_length_and_closes_the_file(tmp_path, monkeypatch):
+    # The artifact streams from its file (never read whole), with its length up front: the
+    # device's reader takes a Content-Length body, not chunked encoding.
+    from openmv_ota.server import app as app_mod
+    monkeypatch.setattr(app_mod, "_SEND_CHUNK", 3)                  # several chunks per body
+    app, store, storage, v = _app(tmp_path)
+    _seed(store, storage=storage, manifest=b"MANIFEST", image=b"0123456789")
+    opened = []
+    real = storage.open
+    monkeypatch.setattr(storage, "open", lambda key: opened.append(_Tracked(real(key).read()))
+                        or opened[-1])
+    c = TestClient(app)
+    url = "/d/%s/OPENMV_N6-ota.img.gz" % capability.mint(SECRET, "rel1")
+    r = c.get(url)
+    assert r.content == b"0123456789" and r.headers["content-length"] == "10"
+    assert "transfer-encoding" not in r.headers
+    r = c.get(url, headers={"Range": "bytes=3-7"})
+    assert r.content == b"34567" and r.headers["content-length"] == "5"
+    assert c.get(url, headers={"Range": "bytes=10-"}).status_code == 416
+    assert [f.closed for f in opened] == [True, True, True]          # the 416's too
+
+
+def test_gateway_send_stops_at_a_file_shorter_than_it_was():
+    from openmv_ota.server import app as app_mod
+    f = _Tracked(b"0123")
+    assert b"".join(app_mod._sent(f, 1, 10)) == b"123"              # stops; does not spin
+    assert f.closed
+
+
 def test_gateway_bad_token_404(tmp_path):
     app, *_ = _app(tmp_path)
     assert TestClient(app).get("/d/not-a-token/manifest.bin").status_code == 404

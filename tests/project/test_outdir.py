@@ -98,7 +98,7 @@ def test_commands_that_do_not_load_a_project_check_it_too(tmp_path, make_firmwar
     with pytest.raises(ProjectError, match="keys is a link"):
         proj.backup_private_keys(root)
     with pytest.raises(ProjectError, match="keys is a link"):
-        proj.restore_private_keys(root, b"")
+        proj.restore_private_keys(root, b"", lambda: "pw")
     assert (victim / "trusted_keys.json").read_text() == "theirs"
     assert sorted(p.name for p in root.iterdir()) == ["keys"]          # and nothing written
 

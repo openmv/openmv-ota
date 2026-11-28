@@ -238,6 +238,9 @@ def register(project_parser: argparse.ArgumentParser):
 
     p_krs = keys_sub.add_parser("restore", help="restore private keys from a backup archive")
     p_krs.add_argument("backup", help="the keys-backup.bin file")
+    p_krs.add_argument("--key-passphrase-file", metavar="FILE",
+                       help="file holding the project passphrase (every key is opened with it "
+                            "before any is written)")
     p_krs.add_argument("dir", nargs="?", default=".", help="project directory (default: .)")
     p_krs.set_defaults(func=cmd_keys_restore, _command="project keys restore")
 
@@ -321,12 +324,18 @@ def cmd_keys_restore(args: argparse.Namespace) -> int:
             blob = Path(args.backup).read_bytes()
         except OSError as e:
             raise ProjectError("can't read backup %s: %s" % (args.backup, e)) from None
-        names = proj.restore_private_keys(args.dir, blob)
+        from .passphrase import resolve_passphrase
+        names, skipped = proj.restore_private_keys(
+            args.dir, blob, lambda: resolve_passphrase(
+                args.dir, passphrase_file=args.key_passphrase_file)[0])
     except ProjectError as e:
         print("error: %s" % e, file=sys.stderr)
         return e.exit_code
     history.record(args.dir, "keys-restore", count=len(names))
-    print("Restored %d private key(s): %s" % (len(names), ", ".join(names)))
+    print("Restored %d private key(s), each opened and checked against this project's public "
+          "keys: %s" % (len(names), ", ".join(names)))
+    if skipped:
+        print("Not restored (this project records no such key): %s" % ", ".join(skipped))
     return 0
 
 

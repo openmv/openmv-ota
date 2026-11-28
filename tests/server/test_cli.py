@@ -514,3 +514,56 @@ def test_the_scheduled_scan_covers_the_unnamed_account(tmp_path):
     s.add_account("acct_b", "B")
     assert server_cli._scan_accounts(s) == ["", "acct_b"]
     s.close()
+
+
+def test_every_token_and_account_command_writes_the_audit_row_the_api_would(tmp_path, monkeypatch,
+                                                                             capsys):
+    """What an operator did at the server's shell was in no account's history: each command
+    now writes the row the admin API writes for the same act, under the account acted on."""
+    monkeypatch.setenv("OPENMV_OTA_DATABASE_URL", _db(tmp_path))
+    assert main(["server", "account", "create", "--name", "DroneCo"]) == 0
+    account_id = capsys.readouterr().out.strip().split()[0]
+    assert main(["server", "account", "rename", "--account-id", account_id, "--name", "New"]) == 0
+    assert main(["server", "token", "issue", "--name", "ci", "--account-id", account_id]) == 0
+    capsys.readouterr()
+    s = _store(tmp_path)
+    issued = [t for t in s.list_tokens() if t["name"] == "ci"][0]["token_hash"]
+    s.close()
+    assert main(["server", "token", "rotate", issued[:16]]) == 0
+    s = _store(tmp_path)
+    rotated = [t for t in s.list_tokens() if t["name"] == "ci" and not t["revoked"]][0]["token_hash"]
+    s.close()
+    assert main(["server", "token", "revoke", rotated[:16]]) == 0
+    assert main(["server", "account", "deactivate", "--account-id", account_id]) == 0
+    assert main(["server", "account", "activate", "--account-id", account_id]) == 0
+    assert main(["server", "account", "deactivate", "--account-id", account_id]) == 0
+    assert main(["server", "account", "delete", "--account-id", account_id, "--yes"]) == 0
+    s = _store(tmp_path)
+    rows = s.query_all("SELECT actor, action, entity_id, account_id, data FROM audit ORDER BY seq")
+    s.close()
+    mine = [(r["action"], r["entity_id"]) for r in rows if r["account_id"] == account_id]
+    assert [a for a, _ in mine] == ["account.create", "token.issue", "account.rename",
+                                    "token.issue", "token.rotate", "token.revoke",
+                                    "account.deactivate", "account.activate",
+                                    "account.deactivate", "account.delete"]
+    assert ("token.revoke", rotated) in mine
+    import json
+    for r in rows:
+        if r["account_id"] == account_id and r["action"] != "account.delete":
+            assert r["actor"] == "server cli" and json.loads(r["data"])["via"] == "server cli", r
+
+
+def test_the_audit_row_names_no_user_where_the_shell_has_none(tmp_path, monkeypatch, capsys):
+    """A container's user may have no entry in the user database: the row says so."""
+    import getpass
+    import json
+
+    def nobody():
+        raise OSError("no such user")
+    monkeypatch.setattr(getpass, "getuser", nobody)
+    monkeypatch.setenv("OPENMV_OTA_DATABASE_URL", _db(tmp_path))
+    assert main(["server", "account", "create", "--name", "Solo"]) == 0
+    s = _store(tmp_path)
+    (row,) = s.query_all("SELECT data FROM audit WHERE action = 'account.create'")
+    s.close()
+    assert json.loads(row["data"])["os_user"] == "?"

@@ -51,6 +51,11 @@ _scan_locks_guard = threading.Lock()
 
 MAX_DETAILS = 4096              # advisories remembered between scans, then read afresh
 MAX_COMPONENTS = 5000           # a firmware's SBOM has tens; each one is queries to OSV
+# OSV hands a query's results out a page at a time (next_page_token), and each finding is one
+# more read (its detail). A scan that would go past either bound fails, rather than stop short:
+# a finding left out reads to the reconcile as fixed, and clears a standing advisory.
+MAX_PAGES = 10
+MAX_FINDINGS = 2000
 
 
 def _account_lock(account_id: str) -> threading.Lock:
@@ -140,8 +145,8 @@ class OsvClient:
 
     def __init__(self, http=None, url: str = _OSV_URL):
         if http is None:                       # pragma: no cover - wired in prod only
-            import httpx
-            http = httpx.Client(timeout=30)
+            from . import upstream
+            http = upstream.client(upstream.ADVISORIES, timeout=30)
         self._http = http
         self._url = url
         self._details: dict[str, dict] = {}
@@ -154,28 +159,43 @@ class OsvClient:
         seen: set = set()                    # one finding per (component, vuln), however many
         for i in range(0, len(pairs), _BATCH):   # of its queries report it
             window = pairs[i:i + _BATCH]
-            r = self._http.post(self._url + "/v1/querybatch",
-                                json={"queries": [q for _c, q in window]})
-            r.raise_for_status()
-            results = r.json().get("results", [])
-            if len(results) != len(window):
-                # one result per query, in order; a short or padded reply would pin vulns on
-                # the wrong component, or report none -- which the reconcile then reads as
-                # "fixed" and clears standing advisories. Fail the scan instead.
-                raise ValueError("OSV answered %d results for %d queries"
-                                 % (len(results), len(window)))
-            for (comp, _q), res in zip(window, results, strict=True):
-                for hit in res.get("vulns") or []:
-                    if (comp["name"], hit["id"]) in seen:
-                        continue
-                    seen.add((comp["name"], hit["id"]))
-                    vuln = self._detail(hit["id"])
-                    findings.append({
-                        "component": comp["name"], "version": comp.get("version") or "",
-                        "vuln_id": vuln.get("id", hit["id"]),
-                        "severity": _severity(vuln),
-                        "summary": vuln.get("summary", "")})
+            for _page in range(MAX_PAGES):
+                more = []
+                for (comp, q), res in zip(window, self._batch(window), strict=True):
+                    for hit in res.get("vulns") or []:
+                        if (comp["name"], hit["id"]) in seen:
+                            continue
+                        if len(findings) >= MAX_FINDINGS:
+                            raise ValueError("OSV reported more than %d advisories" % MAX_FINDINGS)
+                        seen.add((comp["name"], hit["id"]))
+                        vuln = self._detail(hit["id"])
+                        findings.append({
+                            "component": comp["name"], "version": comp.get("version") or "",
+                            "vuln_id": vuln.get("id", hit["id"]),
+                            "severity": _severity(vuln),
+                            "summary": vuln.get("summary", "")})
+                    if res.get("next_page_token"):
+                        more.append((comp, {**q, "page_token": res["next_page_token"]}))
+                if not more:
+                    break
+                window = more                # the queries with another page, asked for it
+            else:
+                raise ValueError("OSV was still paging after %d pages" % MAX_PAGES)
         return findings
+
+    def _batch(self, window: list) -> list:
+        """OSV's results for ``window``'s queries: one per query, in order."""
+        r = self._http.post(self._url + "/v1/querybatch",
+                            json={"queries": [q for _c, q in window]})
+        r.raise_for_status()
+        results = r.json().get("results", [])
+        if len(results) != len(window):
+            # one result per query, in order; a short or padded reply would pin vulns on
+            # the wrong component, or report none -- which the reconcile then reads as
+            # "fixed" and clears standing advisories. Fail the scan instead.
+            raise ValueError("OSV answered %d results for %d queries"
+                             % (len(results), len(window)))
+        return results
 
     def _detail(self, vuln_id: str) -> dict:
         got = self._details.get(vuln_id)     # (read once: another account's scan may clear it)

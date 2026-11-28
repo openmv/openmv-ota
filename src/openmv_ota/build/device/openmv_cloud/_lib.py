@@ -23,6 +23,7 @@ _UA = "openmv-cam/1.0"            # Cloudflare edge rejects default library UAs
 _CHUNK = 4096                     # the universal bounded read/copy window
 _SKIP_MAX = 64 * 1024             # give up framing a record after this much
 _CA_MAX = 256 * 1024              # the shipped PEM trust bundle
+_HEAD_MAX = 8192                  # a response's status line and headers, proxies' additions included
 _ca_pem = None                    # cached PEM text (False = looked, absent)
 _rtc = None                       # cached openmv_rtc (False = looked, absent)
 
@@ -320,6 +321,33 @@ async def _open(host, port, tls):  # pragma: no cover
         import ssl
         return await asyncio.open_connection(host, port, ssl=_tls_ctx(ssl))
     return await asyncio.open_connection(host, port)
+
+
+async def _read_head(reader, limit=_HEAD_MAX):
+    """An HTTP response's status line, once its headers have been read to the blank line that
+    ends them -- never past it (after a WebSocket upgrade the frames follow) and never more than
+    ``limit`` bytes in all. asyncio's ``readline()`` has no limit: one endless header line from
+    a relay, or anything posing as one, grew a buffer until the heap ran out. A byte a read; a
+    head is a few hundred bytes, read once a connection, and only the status line is kept."""
+    status = bytearray()
+    total = line = 0
+    first = True
+    while True:
+        c = await reader.read(1)
+        if not c:
+            raise OSError("connection closed in the response headers")
+        total += 1
+        if total > limit:
+            raise OSError("response headers over %d bytes" % limit)
+        if first:
+            status.extend(c)
+        if c == b"\n":
+            if not first and line == 0:
+                return bytes(status)
+            first = False
+            line = 0
+        elif c != b"\r":
+            line += 1
 
 
 async def _read_capped(reader, limit):  # pragma: no cover  (device network)

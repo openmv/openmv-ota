@@ -14,6 +14,23 @@ class DatalakeError(Exception):
     """The datalake refused or could not be reached; the caller decides what that means."""
 
 
+def _count(body: dict, key: str) -> int:
+    """``body[key]`` as a count (absent: 0); a DatalakeError when it is no number."""
+    value = body.get(key) or 0
+    if isinstance(value, bool) or not isinstance(value, (int, float)):
+        raise DatalakeError("its %s is not a number" % key)
+    return int(value)
+
+
+def _lever(value):
+    """A limit as the datalake gives it: a whole number, or None for none."""
+    if value is None:
+        return None
+    if isinstance(value, bool) or not isinstance(value, int):
+        raise DatalakeError("a limit it gave is not a whole number")
+    return value
+
+
 class DatalakeAdmin:
     def __init__(self, settings, http=None):
         self._base = (settings.datalake_url or "").rstrip("/")
@@ -27,8 +44,8 @@ class DatalakeAdmin:
     def _call(self, method: str, path: str) -> dict:
         """One admin request's JSON body; DatalakeError on any failure."""
         if self._http is None:                     # pragma: no cover - wired in prod only
-            import httpx
-            self._http = httpx.Client(timeout=30)
+            from . import upstream
+            self._http = upstream.client(upstream.SMALL, timeout=30)
         try:
             r = self._http.request(method, self._base + path,
                                    headers={"Authorization": "Bearer " + self._token})
@@ -36,7 +53,15 @@ class DatalakeAdmin:
             raise DatalakeError(str(e)[:120]) from e
         if r.status_code != 200:
             raise DatalakeError(f"HTTP {r.status_code}")
-        return r.json()
+        # an answer of another shape is the datalake failing, as a refusal is (a 502 to the
+        # caller), not this server's 500
+        try:
+            body = r.json()
+        except ValueError:
+            raise DatalakeError("its answer is not JSON") from None
+        if not isinstance(body, dict):
+            raise DatalakeError("its answer is not a JSON object")
+        return body
 
     def purge_device(self, account_id: str, product, device_id: str) -> dict:
         """``{"deleted": n, "bytes": b}`` once the datalake has removed what the device stored
@@ -48,7 +73,7 @@ class DatalakeAdmin:
         product = "*" if product == "*" else "%d" % int(product)
         body = self._call("DELETE", f"/api/v1/admin/accounts/{account_key(account_id)}"
                                     f"/products/{product}/devices/{device_id}")
-        return {"deleted": int(body.get("deleted") or 0), "bytes": int(body.get("bytes") or 0)}
+        return {"deleted": _count(body, "deleted"), "bytes": _count(body, "bytes")}
 
     def account_usage(self, account: str) -> dict:
         """The account's datalake reading: bytes stored, bytes uploaded today against the
@@ -57,13 +82,17 @@ class DatalakeAdmin:
         one, else the deployment's default. Raises DatalakeError on any failure."""
         usage = self._call("GET", f"/api/v1/admin/accounts/{account}/usage")
         limits = self._call("GET", f"/api/v1/admin/accounts/{account}/limits")
-        defaults = limits.get("defaults") or {}
+        defaults = limits.get("defaults")
+        if defaults is None:
+            defaults = {}
+        if not isinstance(defaults, dict):
+            raise DatalakeError("its default limits are not a JSON object")
 
         def lever(name):
             own = limits.get(name)
-            return own if own is not None else defaults.get(name)
-        return {"stored_bytes": int(usage.get("bytes") or 0),
-                "ingested_today": int(usage.get("ingested_today") or 0),
+            return _lever(own if own is not None else defaults.get(name))
+        return {"stored_bytes": _count(usage, "bytes"),
+                "ingested_today": _count(usage, "ingested_today"),
                 "quota_bytes_per_day": lever("bytes_per_day"),
-                "rejected_today": int(usage.get("rejected_today") or 0),
+                "rejected_today": _count(usage, "rejected_today"),
                 "retention_days": lever("retention_days")}

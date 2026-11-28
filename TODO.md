@@ -96,15 +96,8 @@ budget for now; these are the free/cheap passes to run first, in order.
     `keys rewrap`.
   - The signed check-in replay cache is per process: with several workers, or across a
     restart, a capture replays once inside its five-minute window.
-  - The server reads what its own upstreams send without a size cap (the advisory service,
-    the registrar, keykeeper, the datalake), and on local storage a download reads the
-    whole artifact into memory per request.
   - A publisher's upload is held in memory whole: about 1.7 GiB a request at the default
     caps, with no cap on how many run at once.
-  - A webhook endpoint that sends its status line a byte at a time holds the one delivery
-    worker for as long as it keeps sending.
-  - The cloud SDK's `poll_watch` and `_ws_connect` read header lines with an unbounded
-    asyncio `readline()`.
   - A `manage` token can admin-bind a camera id nobody registered; the owner's registration
     is then a 404 and no API call undoes it.
   - One sequential webhook worker over a global queue: a tenant with many endpoints that
@@ -115,8 +108,6 @@ budget for now; these are the free/cheap passes to run first, in order.
     extend one (not un-revoke it).
   - An anonymous client naming an account can push real boards out of that account's
     capped unclaimed list with made-up ids.
-  - `project keys restore` overwrites the keys in place with whatever a well-named archive
-    holds, without checking that they open.
   - Stub: `verify.c` never reads the certificate's `kind`; nothing calls `port_wdt_start`
     although the design says the stub arms the trailer's watchdog; a failed install runs
     one boot on the RAM copy of an erased record; a signed trailer with `comp_count == 0`
@@ -198,14 +189,12 @@ budget for now; these are the free/cheap passes to run first, in order.
   - Round 14 (host): `flash register --token` sends the
     token it is given to the server the project names (only the saved one is held back);
     `project setup` reuses a cached checkout without checking its HEAD is the locked commit (the build's
-    drift check catches it); a manifest field of the wrong type ends in a traceback.
-  - Round 12 (device, host), each needs a bench: the STM32 stub reads the four places of
+    drift check catches it).
+  - Round 12 (device), each needs a bench: the STM32 stub reads the four places of
     the flash key in one call, so a word torn in the first (power cut while it was
     programmed) fails the read of all four; the RT1062 fuse key's plausibility is checked
     on the words drawn, not on the fuses, before the lock; the N6 and RT1062 stubs leave the
-    derived key in RAM when they lock the engine (the H7 and AE3 ports clear it). Host:
-    `gzip.decompress` of an image or a component has no size cap; a ledger entry's `path`
-    is joined without containment.
+    derived key in RAM when they lock the engine (the H7 and AE3 ports clear it).
   - Round 9 (device, host): a signed image that ships
     a module named as a firmware one (`openmv_se`, `logging`) is imported ahead of it. The
     connect and the TLS handshake block: a peer that drips its handshake holds the
@@ -253,10 +242,9 @@ budget for now; these are the free/cheap passes to run first, in order.
     id it has never seen, and the id's later owner cannot pin or unpin until the camera
     checks in. Two accounts registering one id at once, or one account registering past
     its device limit at once, are read-then-write.
-    Also: the CLI's token and account commands write no audit row; the stored capability
-    secret wins over a changed environment value; a scan has no cap on findings and reads
-    one page of OSV results; path and query `product_id`s are unbounded; the audit hash
+    Also: the stored capability secret wins over a changed environment value; the audit hash
     joins fields with `|` unescaped and leaves the account out; `list_products` aggregates
-    the whole account to answer one product; a datalake answer that is not a JSON object is
-    a 500; migrations are not serialised across instances starting together.
+    the whole account to answer one product; migrations are not serialised across instances
+    starting together (one instance runs them on the hosted service; a second needs a
+    session advisory lock that a pooled connection cannot be left holding).
 - **When there is budget** — a targeted pentest of the update + signing chain only.

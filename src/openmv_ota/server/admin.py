@@ -10,8 +10,9 @@ import json
 import logging
 import secrets
 from datetime import datetime, timezone
+from typing import Annotated
 
-from fastapi import APIRouter, Depends, HTTPException, Request, Response, Query
+from fastapi import APIRouter, Depends, HTTPException, Path, Query, Request, Response
 from pydantic import BaseModel, Field
 
 from . import datalog as datalog_mod
@@ -89,6 +90,11 @@ _PAGE = 100
 _MAX_PAGE = 1000
 _INT63_MAX = (1 << 63) - 1   # the largest product id (signed 64-bit columns)
 _LIMIT_Q = Query(_PAGE, ge=1, le=_MAX_PAGE, description="rows per page (max %d)" % _MAX_PAGE)
+# A product id in a path or a query, in the range a product id takes (as the bodies' are),
+# checked where it is declared so the API's schema says so; past it the store's OverflowError
+# made the same request a 422 only once it had reached a query.
+_PID = Annotated[int, Path(ge=0, le=_INT63_MAX)]
+_PID_Q = Annotated[int | None, Query(ge=0, le=_INT63_MAX)]
 
 # The list contract every collection endpoint follows (documented on the API page via
 # these Query descriptions): ?sort=<column>&dir=asc|desc&limit&offset plus the list's
@@ -820,7 +826,7 @@ def _ramp_brief(r: dict) -> dict | None:
 
 
 @admin.get("/rollouts", responses={200: {"model": RolloutList}})
-def list_rollouts(request: Request, product_id: int | None = None, limit: int = _LIMIT_Q,
+def list_rollouts(request: Request, product_id: _PID_Q = None, limit: int = _LIMIT_Q,
                   offset: int = Query(0, ge=0), state: str | None = None, cohort: str | None = None,
                   release_id: str | None = Query(None, description="only rollouts of this release"),
                   pause_reason: str | None = Query(
@@ -929,7 +935,7 @@ def rollout_devices(rollout_id: str, request: Request,
 
 
 @admin.get("/cohorts", responses={200: {"model": CohortList}})
-def list_cohorts(request: Request, product_id: int | None = None,
+def list_cohorts(request: Request, product_id: _PID_Q = None,
                  limit: int | None = Query(None, ge=1, le=_MAX_PAGE),
                  offset: int = Query(0, ge=0),
                  sort: str | None = _sort_q("cohort, devices, products, pins"),
@@ -1555,7 +1561,7 @@ def pin_cohort(body: CohortPin, request: Request,
 
 
 @admin.get("/fleet", responses={200: {"model": FleetSummary}})
-def fleet(request: Request, product_id: int | None = None, cohort: str | None = None,
+def fleet(request: Request, product_id: _PID_Q = None, cohort: str | None = None,
           totals: bool = Query(False, description="the account-wide counters alone, with an "
                                                   "empty `products` -- an overview need not "
                                                   "receive every product's breakdown"),
@@ -1659,7 +1665,7 @@ def activity(request: Request, limit: int = Query(6, ge=1, le=50),
 
 @admin.get("/fleet/installs", responses={200: {"model": InstallDays}})
 def fleet_installs(request: Request, days: int = Query(14, ge=1, le=90),
-                   product_id: int | None = None,
+                   product_id: _PID_Q = None,
                    principal: Principal = Depends(require_scope("observe"))):
     """Installs and failures per UTC day over the last `days` -- whether updates are
     actually landing, which no other read answers: `/fleet` is the fleet as it stands
@@ -1671,7 +1677,7 @@ def fleet_installs(request: Request, days: int = Query(14, ge=1, le=90),
 
 
 @admin.get("/fleet/bases", responses={200: {"model": FleetBases}})
-def fleet_bases(request: Request, product_id: int | None = None,
+def fleet_bases(request: Request, product_id: _PID_Q = None,
                 principal: Principal = Depends(require_scope("observe"))):
     """The distinct (version, body_sha256) bases the fleet is RUNNING, with device counts --
     the release-planning answer to "which delta bases must this release cover?". Grouped by
@@ -1714,7 +1720,7 @@ def release_coverage(release_id: str, request: Request,
 
 
 @admin.get("/releases", responses={200: {"model": ReleaseList}})
-def releases(request: Request, product_id: int | None = None, limit: int = _LIMIT_Q,
+def releases(request: Request, product_id: _PID_Q = None, limit: int = _LIMIT_Q,
              offset: int = Query(0, ge=0),
              sort: str | None = _sort_q("version, product, size, uploaded, name, release"),
              dir: str = _DIR_Q,
@@ -1947,7 +1953,7 @@ def release_sbom(release_id: str, request: Request,
 
 
 @admin.get("/devices", responses={200: {"model": DeviceList}})
-def devices(request: Request, product_id: int | None = None,
+def devices(request: Request, product_id: _PID_Q = None,
             limit: int = Query(100, ge=1, le=_MAX_PAGE),
             cohort: str | None = None, offset: int = Query(0, ge=0),
             q: str | None = Query(None, description="name-or-id substring, case-insensitive"),
@@ -2020,7 +2026,7 @@ def products(request: Request, limit: int | None = Query(None, ge=1, le=_MAX_PAG
 
 
 @admin.get("/products/{product_id}", responses={200: {"model": Product}})
-def get_product(product_id: int, request: Request,
+def get_product(product_id: _PID, request: Request,
                 principal: Principal = Depends(require_scope("observe"))):
     """One product's directory row (label, newest version, counts). 404 for a product
     the account has never seen, or one outside a product-scoped token."""
@@ -2069,7 +2075,7 @@ def declare_product(body: ProductDeclare, request: Request,
 
 
 @admin.patch("/products/{product_id}/name", responses={200: {"model": ProductRenamed}})
-def rename_product(product_id: int, body: DeviceName, request: Request,
+def rename_product(product_id: _PID, body: DeviceName, request: Request,
                    principal: Principal = Depends(require_scope("manage"))):
     """Set a product's display name -- a label for dashboards and lists; the product
     id stays the identity and the manifest's own name shows again when cleared ('').
@@ -2088,7 +2094,7 @@ def rename_product(product_id: int, body: DeviceName, request: Request,
 
 
 @admin.post("/products/{product_id}/viewer-grant", responses={200: {"model": ProductViewerGrant}})
-def product_viewer_grant(product_id: int, request: Request,
+def product_viewer_grant(product_id: _PID, request: Request,
                          principal: Principal = Depends(require_scope("observe"))):
     """Mint a short-lived read credential for a product's data across ALL its devices:
     the datalake's product viewer token and the URLs it opens (topics, series). The

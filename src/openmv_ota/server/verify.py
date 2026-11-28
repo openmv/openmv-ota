@@ -84,6 +84,6 @@ class RegistrationVerifier:
 
 
 def build_verifier(settings) -> RegistrationVerifier:
-    import httpx
+    from . import upstream
     return RegistrationVerifier(settings.swd_ids_verify_url, settings.swd_ids_verify_token,
-                                httpx.Client())
+                                upstream.client(upstream.SMALL))

@@ -1124,12 +1124,21 @@ class OtaDeltaResult:
     target_size: int    # the reconstructed image size
 
 
+def _gunzip(data: bytes, path: Path) -> bytes:
+    """``data``, read from ``path``, inflated to a bound (see :mod:`openmv_ota.ota.gunzip`)."""
+    from openmv_ota.ota.errors import OtaError
+    from openmv_ota.ota.gunzip import gunzip
+    try:
+        return gunzip(data)
+    except OtaError as e:
+        raise BuildError("%s: %s" % (path, e), exit_code=1) from None
+
+
 def _read_maybe_gz(path: Path) -> bytes:
     """Read an image file, transparently gunzipping a ``.gz`` (or gzip-magic) file."""
     data = path.read_bytes()
     if path.suffix == ".gz" or data[:2] == b"\x1f\x8b":
-        import gzip
-        return gzip.decompress(data)
+        return _gunzip(data, path)
     return data
 
 
@@ -1294,8 +1303,6 @@ def build_manifest(
     first (``build ota-romfs`` does that, then calls here). Pass ``deltas`` (a list of
     ``(path, base_version, base_body_sha256)``) to add delta reps -- the base sha names the
     exact bytes the patch applies against, and the device refuses a delta without it."""
-    import gzip
-
     from openmv_ota.ota import bundle
     from openmv_ota.ota.delta import target_size as delta_target_size
     from openmv_ota.ota.errors import OtaError
@@ -1339,7 +1346,7 @@ def build_manifest(
         if not img_path.exists():
             raise BuildError("%s not found - run `openmv-ota build ota-romfs` first"
                              % img_path, exit_code=1)
-        image = gzip.decompress(img_path.read_bytes())
+        image = _gunzip(img_path.read_bytes(), img_path)
 
         try:
             _body, trailer_bytes = bundle.read_bundle(out_dir / (name + "-romfs.zip"))
@@ -1504,7 +1511,7 @@ def build_ota_romfs(
     for t in targets:
         name = _target_name(t)
         img_path = out_dir / (name + "-ota.img.gz")
-        image = gzip.decompress(img_path.read_bytes())
+        image = _gunzip(img_path.read_bytes(), img_path)
 
         last = ledger.last_release(project, name)                   # #6 anti-rollback
         if last and new_pv <= last["payload_version"] and not allow_republish:
@@ -1606,12 +1613,15 @@ def _resolve_bases(project, name, delta_from, delta_files, delta_dirs) -> list[P
     g = ledger.golden_for(project, name)
     if g is not None:
         path = Path(project) / g["path"]
-        if path.exists():
-            out.append((path, False))
-        else:
+        if not path.is_file():
             print("warning: %s's recorded provisioning image is missing at %s - no delta for "
                   "factory-fresh devices (keep your factory images)" % (name, path),
                   file=sys.stderr)
+        elif _ledger_sha(path, gz=False) != g.get("sha256"):
+            print("warning: %s at %s is not the provisioning image the ledger recorded - no "
+                  "delta for factory-fresh devices" % (name, path), file=sys.stderr)
+        else:
+            out.append((path, False))
     # ...and the releases built here before this one. A device patches against the release it
     # is RUNNING, so a default that bases only on the factory image gave every device that had
     # already updated the full image on every release after (measured: an AE3 fleet on 1.3.0 and
@@ -1640,9 +1650,31 @@ def _recent_release_images(project, name) -> list[Path]:
             continue
         seen.add(v)
         p = rel.get("path")
-        if p and (Path(project) / p).exists():
-            out.append(Path(project) / p)
+        if not p or not (Path(project) / p).is_file():
+            continue
+        if _ledger_sha(Path(project) / p, gz=True) != rel.get("sha256"):
+            print("warning: %s is not the %s image the ledger recorded - not a delta base"
+                  % (Path(project) / p, v), file=sys.stderr)
+            continue
+        out.append(Path(project) / p)
     return out
+
+
+def _ledger_sha(path: Path, *, gz: bool) -> str:
+    """The sha256 the ledger keeps for the image at ``path`` (of the inflated image, for a kept
+    release's ``.gz``), or ``""`` for a file that is not one. The ledger is committed, so its
+    paths are whatever was committed; a base is used only when it is the file the ledger names
+    -- not one planted at that path, or rebuilt since, which would make a delta the cameras
+    refuse. Bounded like any image: a path naming something endless reads no further."""
+    from openmv_ota.ota.gunzip import IMAGE_MAX
+    try:
+        with path.open("rb") as f:
+            data = f.read(IMAGE_MAX + 1)
+        if len(data) > IMAGE_MAX:
+            return ""
+        return hashlib.sha256(_gunzip(data, path) if gz else data).hexdigest()
+    except (OSError, BuildError):
+        return ""
 
 
 def _keep_release_image(img_path: Path, out_dir: Path, name: str, version: str) -> Path:

@@ -224,15 +224,81 @@ def test_keys_backup_and_restore_roundtrip(tmp_path, make_firmware, make_sdk, ca
     backup = root / "keys-backup.bin"
     assert backup.exists()
 
-    # wipe the private keys, then restore them from the backup -- no passphrase involved:
-    # the PEMs inside are archived exactly as they sit on disk, already encrypted at rest.
+    # wipe the private keys, then restore them from the backup: the PEMs inside are archived
+    # exactly as they sit on disk, already encrypted at rest, and each is opened with the
+    # passphrase and checked against the project's public keys before any is written.
     private = proj.ProjectPaths(root).private_keys_dir
     saved = {p.name: p.read_bytes() for p in private.glob("*.pem")}
     for p in private.glob("*.pem"):
         p.unlink()
-    rc = main(["project", "keys", "restore", str(backup), str(root)])
-    assert rc == 0 and "Restored" in capsys.readouterr().out
+    rc = main(["project", "keys", "restore", "--key-passphrase-file", str(tmp_path / "kp.txt"),
+               str(backup), str(root)])
+    out = capsys.readouterr().out
+    assert rc == 0 and "checked against this project's public keys" in out
+    assert "Not restored" not in out
     assert {p.name: p.read_bytes() for p in private.glob("*.pem")} == saved
+
+
+def test_keys_restore_writes_nothing_unless_every_key_opens(tmp_path, make_firmware, make_sdk,
+                                                            capsys):
+    root = _new_real_keys(tmp_path, make_firmware, make_sdk)
+    main(["project", "keys", "backup", str(root)])
+    private = proj.ProjectPaths(root).private_keys_dir
+    for p in private.glob("*.pem"):
+        p.unlink()
+    wrong = tmp_path / "wrong.txt"
+    wrong.write_text("not the passphrase")
+    capsys.readouterr()
+    rc = main(["project", "keys", "restore", "--key-passphrase-file", str(wrong),
+               str(root / "keys-backup.bin"), str(root)])
+    err = capsys.readouterr().err
+    assert rc == 1 and "does not open with this project's passphrase; nothing restored" in err
+    assert list(private.glob("*.pem")) == []
+
+
+def test_keys_restore_refuses_another_projects_keys(tmp_path, make_firmware, make_sdk, capsys):
+    """A well-named archive of other keys overwrote this project's in place."""
+    from openmv_ota.ota.algorithms import ES256, algorithm_for
+    from openmv_ota.ota.keys import generate_private_key, private_key_pem
+    from openmv_ota.project import keybackup
+    root = _new_real_keys(tmp_path, make_firmware, make_sdk)
+    private = proj.ProjectPaths(root).private_keys_dir
+    files = {p.name: p.read_bytes() for p in private.glob("*.pem")}
+    name = sorted(n for n in files if n.startswith("ota-"))[0]
+    files[name] = private_key_pem(generate_private_key(algorithm_for(ES256)), "vault passphrase")
+    (tmp_path / "theirs.bin").write_bytes(keybackup.pack_keys(files))  # opens, but not ours
+    before = {p.name: p.read_bytes() for p in private.iterdir()}
+    capsys.readouterr()
+    rc = main(["project", "keys", "restore", "--key-passphrase-file", str(tmp_path / "kp.txt"),
+               str(tmp_path / "theirs.bin"), str(root)])
+    assert rc == 1 and "%s in the backup is not the key this project records" % name \
+        in capsys.readouterr().err
+    assert {p.name: p.read_bytes() for p in private.iterdir()} == before
+
+
+def test_keys_restore_skips_a_key_the_project_records_nothing_for(tmp_path, make_firmware,
+                                                                  make_sdk, capsys):
+    from openmv_ota.project import keybackup
+    root = _new_real_keys(tmp_path, make_firmware, make_sdk)
+    private = proj.ProjectPaths(root).private_keys_dir
+    files = {p.name: p.read_bytes() for p in private.glob("*.pem")}
+    files["issuer-beef.pem"] = b"an issuer since replaced"
+    (tmp_path / "old.bin").write_bytes(keybackup.pack_keys(files))
+    capsys.readouterr()
+    rc = main(["project", "keys", "restore", "--key-passphrase-file", str(tmp_path / "kp.txt"),
+               str(tmp_path / "old.bin"), str(root)])
+    out = capsys.readouterr().out
+    assert rc == 0 and "Not restored (this project records no such key): issuer-beef.pem" in out
+    assert not (private / "issuer-beef.pem").exists()
+
+
+def test_keys_restore_checks_the_payload_keys_open(tmp_path, make_firmware, make_sdk, capsys):
+    from openmv_ota.project import keybackup
+    root = _new_real_keys(tmp_path, make_firmware, make_sdk)
+    (tmp_path / "bad.bin").write_bytes(keybackup.pack_keys({"payload-keys.bin": b"junk"}))
+    rc = main(["project", "keys", "restore", "--key-passphrase-file", str(tmp_path / "kp.txt"),
+               str(tmp_path / "bad.bin"), str(root)])
+    assert rc != 0 and "payload key file" in capsys.readouterr().err
 
 
 def test_keys_backup_refuses_dev_projects(tmp_path, make_firmware, make_sdk, capsys):
@@ -463,3 +529,18 @@ def test_help_never_mentions_the_retired_golden_image(capsys):
     with pytest.raises(SystemExit):
         main(["project", "new", "--help"])
     assert "A/B slots" in " ".join(capsys.readouterr().out.split())   # however it wraps
+
+
+def test_keys_restore_takes_a_desk_key_back(tmp_path, make_firmware, make_sdk, capsys):
+    from openmv_ota.project import desk_keys
+    root = _new_real_keys(tmp_path, make_firmware, make_sdk)
+    entry = desk_keys.create(root, "bench", "vault passphrase")
+    main(["project", "keys", "backup", str(root)])
+    pem = proj.ProjectPaths(root).private_keys_dir / ("desk-%04x.pem" % entry.key_id)
+    saved = pem.read_bytes()
+    pem.unlink()
+    capsys.readouterr()
+    rc = main(["project", "keys", "restore", "--key-passphrase-file", str(tmp_path / "kp.txt"),
+               str(root / "keys-backup.bin"), str(root)])
+    assert rc == 0 and pem.name in capsys.readouterr().out
+    assert pem.read_bytes() == saved

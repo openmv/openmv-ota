@@ -148,6 +148,18 @@ def test_publish_errors_when_a_declared_delta_is_missing(wired, tmp_path, capsys
     assert "declares delta" in capsys.readouterr().err
 
 
+@pytest.mark.parametrize("reps", [{"format": "full"}, [{"format": "full", "url": 7}],
+                                  [{"format": "full", "url": "OPENMV_N6-ota.img.gz", "size": 10},
+                                   {"format": "ocdl", "url": None}]],
+                         ids=["not-a-list", "url-not-text", "delta-without-url"])
+def test_publish_says_a_manifest_of_the_wrong_shape_is_unreadable(wired, tmp_path, capsys, reps):
+    project = tmp_path / "proj"
+    build = _build_release(project)
+    _rewrite_manifest(build, "OPENMV_N6", reps)
+    assert main(["client", "release", "publish", str(project), "-b", "OPENMV_N6"]) == 2
+    assert "unreadable manifest" in capsys.readouterr().err
+
+
 def test_publish_rejects_an_unreadable_manifest(wired, tmp_path, capsys):
     store, _ = wired
     project = tmp_path / "proj"

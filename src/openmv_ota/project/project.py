@@ -749,22 +749,76 @@ def backup_private_keys(root: str | Path, on_kept=None) -> Path:
     return out
 
 
-def restore_private_keys(root: str | Path, blob: bytes) -> list[str]:
+def _recorded_publics(root: str | Path) -> dict[str, str]:
+    """The public half the project records for each private key file it can hold, by file
+    name: the signing keys and the roots (committed), the issuer and the desk keys."""
+    from openmv_ota.ota.keys import read_root_keys, read_trusted_keys, root_pem_name
+
+    from . import desk_keys, issuer
+
+    paths = ProjectPaths(Path(root))
+    out = {}
+    if paths.trusted_keys.is_file():
+        for k in read_trusted_keys(paths.trusted_keys):
+            out["%s-%04x.pem" % (k.role, k.key_id)] = k.pubkey
+    if paths.root_keys.is_file():
+        for r in read_root_keys(paths.root_keys):
+            out[root_pem_name(r.root_id)] = r.pubkey
+    entry = issuer.read(root)
+    if entry is not None:
+        out["%s-%04x.pem" % (issuer.ROLE, entry.key_id)] = entry.pubkey
+    for d in desk_keys.read(root):
+        out["%s-%04x.pem" % (desk_keys.ROLE, d.key_id)] = d.pubkey
+    return out
+
+
+def restore_private_keys(root: str | Path, blob: bytes, passphrase) -> tuple[list[str], list[str]]:
     """Unpack a backup ``blob`` and write its files (still encrypted at rest, exactly as
-    archived) into the project's private-key dir, returning the restored filenames. Raises
-    ``ProjectError`` on a corrupt backup (recovery fails loudly)."""
+    archived) into the project's private-key dir. Returns ``(restored, skipped)`` file names.
+    Raises ``ProjectError`` on a corrupt backup (recovery fails loudly).
+
+    NOTHING IS WRITTEN until every file has been checked: each key opens with the project's
+    passphrase (``passphrase()``, asked only once the archive itself has unpacked) and is the
+    key the project records under its name -- a well-named archive of other keys used to
+    overwrite this project's in place. The payload keys are symmetric, so for them opening is
+    the check. A key the project records nothing for (an issuer since replaced) is skipped."""
+    from openmv_ota.ota.errors import OtaError
+    from openmv_ota.ota.keys import load_private_key_pem, public_point_hex
+
     from . import keybackup
 
     check_project(root)              # a linked keys/ is another project's keys, replaced
     pem_dir = ProjectPaths(Path(root)).private_keys_dir
     pems = keybackup.unpack_keys(blob)
+    phrase = passphrase()
+    publics = _recorded_publics(root)
+    payload_name = payload_keys.path_for(pem_dir).name
+    keep, skipped = {}, []
+    for name, data in sorted(pems.items()):
+        if name == payload_name:
+            payload_keys.check(data, phrase)
+            keep[name] = data
+            continue
+        want = publics.get(name)
+        if want is None:
+            skipped.append(name)
+            continue
+        try:
+            key = load_private_key_pem(data, phrase)
+        except OtaError:
+            raise ProjectError("%s in the backup does not open with this project's passphrase; "
+                               "nothing restored" % name, exit_code=1) from None
+        if public_point_hex(key.public_key()) != want:
+            raise ProjectError("%s in the backup is not the key this project records under that "
+                               "name; nothing restored" % name, exit_code=1)
+        keep[name] = data
     pem_dir.mkdir(parents=True, exist_ok=True)
     try:
-        for name, pem in pems.items():
+        for name, pem in keep.items():
             write_private(pem_dir / name, pem)
     except OSError as e:
         raise ProjectError("could not restore into %s: %s" % (pem_dir, e), exit_code=1) from None
-    return sorted(pems)
+    return sorted(keep), skipped
 
 
 _APP_MAIN = """\

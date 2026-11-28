@@ -20,6 +20,7 @@ import hmac
 import ipaddress
 import json
 import socket
+import threading
 import time
 from datetime import datetime, timezone
 from urllib.parse import urlsplit
@@ -182,6 +183,47 @@ def payload_for(hook: dict, entry: dict, delivery: dict) -> dict:
     }
 
 
+class _Deadline:
+    """Ends a send still going after ``seconds``. The client's timeout is per read, so an endpoint
+    that sends its status line a byte at a time, each inside it, held the one delivery worker for
+    hours -- every account's deliveries waiting behind it. At the deadline the socket under the
+    send is shut, and the blocked read fails like any transport failure. ``trace`` is the
+    httpcore trace extension that hands over the connection as it is made."""
+
+    def __init__(self, seconds: float):
+        self._timer = threading.Timer(seconds, self._expire)
+        self._timer.daemon = True
+        self._stream = None
+        self.expired = False
+
+    def trace(self, event: str, info: dict) -> None:
+        if event in ("connection.connect_tcp.complete", "connection.start_tls.complete"):
+            self._stream = info.get("return_value")      # TLS wraps (detaches) the plain one
+
+    def __enter__(self):
+        self._timer.start()
+        return self
+
+    def __exit__(self, *exc):
+        self._timer.cancel()
+        return False
+
+    def _expire(self) -> None:
+        self.expired = True
+        sock = self._stream.get_extra_info("socket") if self._stream is not None else None
+        if sock is not None:
+            try:
+                # the plain socket's shutdown: an SSLSocket's own drops its TLS state under
+                # the thread still reading it
+                socket.socket.shutdown(sock, socket.SHUT_RDWR)
+            except OSError:
+                pass                               # already closed: the send has ended
+
+
+DEADLINE_FACTOR = 2                # a whole send (connect, TLS, request, status) gets this many
+#                                    of the per-read timeouts before its socket is shut
+
+
 class Deliverer:
     """Sends what the store has queued. ``run_once`` is what the worker thread and the
     tests call; ``http`` is any object with ``post(url, content=, headers=, timeout=)``."""
@@ -233,7 +275,7 @@ class Deliverer:
                        "X-OpenMV-Delivery": d["delivery_id"],
                        "X-OpenMV-Attempt": str(d["attempt"] + 1),
                        "X-OpenMV-Signature": sign(hook["secret"], ts, body)}
-            code, error = None, ""
+            code, error, deadline = None, "", None
             try:
                 # Resolved and checked at every send, not only when the endpoint was saved (a
                 # name that pointed somewhere public then can point inside the network now),
@@ -243,12 +285,13 @@ class Deliverer:
                 # The STATUS and nothing after it: the endpoint's answer is never read. Read
                 # whole (and inflated: the client asks for gzip unless told otherwise) it was
                 # as much memory as the endpoint cared to send, in the server's own process.
-                with self._client().stream(
+                deadline = _Deadline(self._settings.webhook_timeout_s * DEADLINE_FACTOR)
+                with deadline, self._client().stream(
                         "POST", url, content=body,
                         headers=dict(headers, Host=host, Connection="close",
                                      **{"Accept-Encoding": "identity"}),
                         timeout=self._settings.webhook_timeout_s,
-                        extensions={"sni_hostname": name}) as r:
+                        extensions={"sni_hostname": name, "trace": deadline.trace}) as r:
                     code = r.status_code
                 if not 200 <= code < 300:
                     error = f"HTTP {code}"
@@ -258,6 +301,9 @@ class Deliverer:
                 # The kind of failure and no more: the transport's own message names hosts
                 # and ports, and the account that owns the endpoint reads this back.
                 error = type(e).__name__
+                if deadline is not None and deadline.expired:
+                    error = "no answer within %d s" % (self._settings.webhook_timeout_s
+                                                       * DEADLINE_FACTOR)
             attempt = d["attempt"] + 1
             if not error:
                 self._ms.finish_delivery(d["delivery_id"], status="delivered", attempt=attempt,
