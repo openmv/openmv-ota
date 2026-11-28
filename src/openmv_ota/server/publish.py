@@ -350,6 +350,20 @@ async def publish_release(request: Request, background: BackgroundTasks,
         except (ValueError, RecursionError):              # RecursionError: deep nesting
             raise HTTPException(status_code=400, detail="sbom is not JSON") from None
 
+    # THE ACCOUNT'S STORAGE, BOUNDED. What a release keeps is paid for by the month whether
+    # anything installs it or not, and a publish token could otherwise keep any amount. Checked
+    # before anything is stored; two publishes at once can each pass, which overruns the limit
+    # by at most one release.
+    stored = (len(manifest_bytes) + len(image_bytes) + sum(len(d) for d in deltas.values())
+              + len(sbom_bytes or b""))
+    limit = ms.storage_limit(account_id)
+    used = ms.storage_used(account_id) if limit is not None else 0
+    if limit is not None and used + stored > limit:
+        raise HTTPException(status_code=403, detail=(
+            "storage limit: the account keeps %d of its %d bytes, and this release needs %d -- "
+            "delete releases it no longer needs (openmv-ota client release delete), or raise "
+            "the limit" % (used, limit, stored)))
+
     release_id = new_id("rel")
     reps = body["representations"]
     manifest_key = "manifests/%s/manifest.bin" % release_id
@@ -375,7 +389,7 @@ async def publish_release(request: Request, background: BackgroundTasks,
                    key_id=parsed.key_id,   # which signing key vouches for these bytes
                    uploaded_by=principal.name, account_id=account_id,
                    dev=1 if body.get("dev") else 0,   # dev-signed provenance (visibility only)
-                   sbom_key=sbom_key, display_name=display_name)
+                   sbom_key=sbom_key, display_name=display_name, stored_bytes=stored)
     ms.append_audit(actor=principal.name, action="release.publish", entity_type="release",
                     entity_id=release_id, data={"product_id": product_id, "version": body.get("version"),
                                                 "payload_version": payload_version},

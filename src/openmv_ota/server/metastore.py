@@ -98,6 +98,11 @@ def _and(where: str, clause: str) -> str:
     return (where + " AND " + clause) if where else "WHERE " + clause
 
 
+def _live(where: str, params: tuple) -> tuple[str, tuple]:
+    """``where`` (from :func:`_scope`) narrowed to releases not deleted."""
+    return (where + " AND " if where else "WHERE ") + "deleted_at IS NULL", params
+
+
 def _scope(account_id=None, product_id=None, products=None) -> tuple[str, tuple]:
     """A ``WHERE`` clause + params for the optional (account_id, product_id) filters -- the
     building block for account-scoped admin reads. Either/both may be None (no filter).
@@ -626,6 +631,13 @@ _MIGRATIONS: list[list[str]] = [
         "CREATE UNIQUE INDEX IF NOT EXISTS idx_rollouts_one_active "
         "ON rollouts (account_id, product_id, cohort) WHERE state = 'active'",
     ],
+    [   # v47 -- what an account keeps in storage, bounded. A release records the bytes it put
+        # there; a deleted one keeps its row (the history, the anti-rollback floor) but not its
+        # artifacts, and counts no more. An account's storage_limit is NULL for no limit.
+        "ALTER TABLE releases ADD COLUMN stored_bytes BIGINT NOT NULL DEFAULT 0",
+        "ALTER TABLE releases ADD COLUMN deleted_at TEXT",
+        "ALTER TABLE accounts ADD COLUMN storage_limit BIGINT",
+    ],
 ]
 
 # How long after one refused check-in is audited the next one from the same camera is (see
@@ -894,36 +906,78 @@ class SqlMetadataStore:
                     min_platform_version, image_sha256, image_size, representations,
                     manifest_key, image_key, delta_key=None, key_id=None, uploaded_by=None,
                     account_id="", dev=0, sbom_key=None, publish_seq=0,
-                    display_name="", min_stub=0) -> None:
+                    display_name="", min_stub=0, stored_bytes=0) -> None:
         self.execute(
             "INSERT INTO releases (release_id, product_id, product, version, payload_version, "
             "publish_seq, "
             "min_platform_version, image_sha256, image_size, representations, manifest_key, "
             "image_key, delta_key, key_id, uploaded_by, uploaded_at, account_id, dev, sbom_key, "
-            "display_name, download_size, min_stub) "
-            "VALUES (?,?,?,?,?,?,?,?,?,?,?,?,?,?,?,?,?,?,?,?,?,?)",
+            "display_name, download_size, min_stub, stored_bytes) "
+            "VALUES (?,?,?,?,?,?,?,?,?,?,?,?,?,?,?,?,?,?,?,?,?,?,?)",
             (release_id, product_id, product, version, payload_version, publish_seq,
              min_platform_version,
              image_sha256, image_size, json.dumps(representations), manifest_key, image_key,
              delta_key, key_id, uploaded_by, _now_iso(), account_id, dev, sbom_key,
-             display_name, _download_size(representations), int(min_stub or 0)))
+             display_name, _download_size(representations), int(min_stub or 0),
+             int(stored_bytes or 0)))
 
-    def get_release(self, release_id: str) -> dict | None:
+    def get_release(self, release_id: str, include_deleted: bool = False) -> dict | None:
+        """The release, or None -- for a deleted one too, unless ``include_deleted``: its
+        artifacts are gone, so to everything that offers, pins or serves it, it is not there.
+        A view of history (a rollout's devices) asks for it all the same."""
         r = _d(self.query_one("SELECT * FROM releases WHERE release_id = ?", (release_id,)))
+        if r is not None and r.get("deleted_at") and not include_deleted:
+            return None
         if r is not None:
             r["representations"] = json.loads(r["representations"])
         return r
+
+    def delete_release(self, release_id: str) -> None:
+        """Mark a release deleted (its artifacts are the caller's to remove): its row stays,
+        for the history and the anti-rollback floor, and its bytes stop counting."""
+        self.execute("UPDATE releases SET deleted_at = ? WHERE release_id = ?",
+                     (_now_iso(), release_id))
+
+    def storage_used(self, account_id: str) -> int:
+        """The bytes an account's releases keep in storage (deleted ones keep none)."""
+        return int(self.query_one(
+            "SELECT COALESCE(SUM(stored_bytes), 0) AS n FROM releases "
+            "WHERE account_id = ? AND deleted_at IS NULL", (account_id,))["n"])
+
+    def storage_limit(self, account_id: str) -> int | None:
+        row = self.query_one("SELECT storage_limit FROM accounts WHERE account_id = ?",
+                             (account_id,))
+        return None if row is None or row["storage_limit"] is None else int(row["storage_limit"])
+
+    def set_storage_limit(self, account_id: str, limit: int | None) -> None:
+        self.execute("UPDATE accounts SET storage_limit = ? WHERE account_id = ?",
+                     (limit, account_id))
+
+    def release_holds(self, release_id: str) -> list[str]:
+        """What keeps a release from being deleted: a rollout that offers it now or can again
+        (active, or paused for any reason but being superseded), or a pin -- a camera's or a
+        cohort's -- that names it. Empty: nothing does."""
+        held = ["rollout %s (%s)" % (r["rollout_id"], r["state"]) for r in self.query_all(
+            "SELECT rollout_id, state FROM rollouts WHERE release_id = ? AND (state = 'active' "
+            "OR (state = 'paused' AND COALESCE(pause_reason, '') <> 'superseded')) "
+            "ORDER BY rollout_id", (release_id,))]
+        held += ["the pin of camera %s" % r["device_id"] for r in self.query_all(
+            "SELECT device_id FROM device_pins WHERE release_id = ? ORDER BY device_id",
+            (release_id,))]
+        held += ["the pin of cohort %s" % r["cohort"] for r in self.query_all(
+            "SELECT cohort FROM cohort_pins WHERE release_id = ? ORDER BY cohort", (release_id,))]
+        return held
 
     RELEASE_SORTS = {"version": "payload_version", "product": "product", "size": "download_size",
                      "uploaded": "uploaded_at", "name": "LOWER(display_name)", "release": "release_id"}
 
     def count_releases(self, product_id=None, account_id=None, products=None) -> int:
-        where, params = _scope(account_id, product_id, products)
+        where, params = _live(*_scope(account_id, product_id, products))
         return self.query_one("SELECT COUNT(*) AS n FROM releases " + where, params)["n"]
 
     def list_releases(self, product_id=None, account_id=None, limit=None, offset=0,
                       sort=None, direction=None, products=None) -> list[dict]:
-        where, params = _scope(account_id, product_id, products)
+        where, params = _live(*_scope(account_id, product_id, products))
         sql = ("SELECT * FROM releases " + where
                + _order(sort, direction, self.RELEASE_SORTS, "payload_version DESC", "release_id"))
         sql, params = _limit(sql, params, limit, offset)

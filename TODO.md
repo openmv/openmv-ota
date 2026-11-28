@@ -220,8 +220,7 @@ budget for now; these are the free/cheap passes to run first, in order.
     the offer's `settled` reads.
   - Round 20 (server): after a limited token's forget, the whole-account token's forget of
     the same id answers 404 (the fleet row is gone), so what the camera stored under its other
-    products waits for retention unless it checks in again. A publish token's storage has no
-    per-account cap (an image and 32 deltas of up to 512 MiB each per publish, any count). A
+    products waits for retention unless it checks in again. A
     create that loses the cohort twice (409) has already audited and webhooked `superseded`
     naming a rollout that never existed; a PATCH has no stage guard beside an auto-raise; an
     old instance's create landing between v46's supersede and its index fails that deploy's
