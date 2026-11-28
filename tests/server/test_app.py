@@ -858,6 +858,40 @@ def test_one_camera_does_not_pause_a_rollout_by_itself(tmp_path):
     assert (ro["attempted"], ro["failures"], ro["state"]) == (5, 1, "paused")
 
 
+def test_an_install_that_failed_before_its_commit_counts_as_a_failure(tmp_path):
+    """Such a camera reboots into the image it came from and reports no fallback: no rollout
+    counted it, so one whose every camera failed that way never paused. Its hold record names
+    the image; once a camera, like a fallback."""
+    app, store, storage, v = _app(tmp_path)
+    _seed(store, pv=0x02000000, percent=100)
+    store.update_rollout("ro1", failure_threshold=0.4)
+    c = TestClient(app)
+    for d in ("d1", "d2", "d3"):
+        camera.check(c, _checkin(dev=d, pv=0x01000000))
+    hold = {"image": "ababab", "fails": 1}                    # the release's image_sha256 prefix
+    camera.check(c, _checkin(dev="d1", pv=0x01000000, install_hold=hold))
+    camera.check(c, _checkin(dev="d1", pv=0x01000000, install_hold={**hold, "fails": 2}))
+    ro = store.get_rollout("ro1")
+    assert ro["failures"] == 1 and ro["state"] == "active"    # one camera, counted once
+    camera.check(c, _checkin(dev="d2", pv=0x01000000,
+                             install_hold={"image": "cdcdcd", "fails": 4}))   # another image's
+    assert store.get_rollout("ro1")["failures"] == 1
+    camera.check(c, _checkin(dev="d2", pv=0x01000000, install_hold=hold))
+    ro = store.get_rollout("ro1")
+    assert ro["failures"] == 2 and ro["state"] == "paused"    # 2/3 past 0.4
+    assert store.installs_by_day(days=1)["failed"] == 2
+
+
+@pytest.mark.parametrize("hold", [None, "ababab", {"image": "ABABAB", "fails": 1},
+                                  {"image": "abab", "fails": 1}, {"image": "ababab", "fails": 0},
+                                  {"image": "ababab", "fails": True},
+                                  {"image": "ababab", "fails": 256}, {"image": 7, "fails": 1}],
+                         ids=["none", "text", "upper", "short", "zero", "bool", "big", "int"])
+def test_a_hold_report_that_is_not_one_reads_as_none(hold):
+    from openmv_ota.server.app import _hold_fields
+    assert _hold_fields(hold) is None
+
+
 def test_autopause_on_fallback_threshold(tmp_path):
     app, store, storage, v = _app(tmp_path)
     _seed(store, pv=0x02000000, percent=100)

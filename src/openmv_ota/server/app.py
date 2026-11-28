@@ -520,6 +520,11 @@ class CheckIn(BaseModel):
     # with every check-in; each one new to the server becomes a ``device.boot`` audit event.
     # (any JSON: one that is not a report reads as "did not say", see _stub_fields)
     stub: object = None
+    # The image that last failed to install on this camera: ``{"image": <sha256 prefix, 6 hex>,
+    # "fails": <in a row>}`` (the camera's hold record). An install that fails before its commit
+    # reboots into the image it came from and reports no fallback, so this is the one word of
+    # it the server gets. (any JSON: see _hold_fields)
+    install_hold: object = None
 
     @field_validator("product", "app_version", "slot", "representation", "fallback_reason")
     @classmethod
@@ -551,6 +556,21 @@ def _stub_fields(stub) -> tuple[int | None, str | None]:
     if isinstance(reason, bool) or not isinstance(reason, int):
         return version, "unknown"
     return version, boot_journal.name(STUB_REASONS, reason)
+
+
+_HOLD_IMAGE = re.compile(r"[0-9a-f]{6}")
+
+
+def _hold_fields(hold) -> tuple[str, int] | None:
+    """``(image prefix, failures in a row)`` from a check-in's ``install_hold``, or None for
+    anything that is not a well-formed report (read as "did not say", never a refusal)."""
+    if not isinstance(hold, dict):
+        return None
+    image, fails = hold.get("image"), hold.get("fails")
+    if not isinstance(image, str) or not _HOLD_IMAGE.fullmatch(image) \
+            or isinstance(fails, bool) or not isinstance(fails, int) or not 1 <= fails <= 255:
+        return None
+    return image, fails
 
 
 def _journal_entries(stub) -> list:
@@ -706,6 +726,17 @@ def _account(ms, ro, rel, checkin, existing, offered):
         ms.record_deployment(device_id=checkin.device_id, release_id=rel["release_id"],
                              product_id=checkin.product_id, status="failed",
                              reason=checkin.fallback_reason, account_id=ro.get("account_id", ""))
+    # ...or one whose install of it failed before its commit: the camera is back on what it
+    # ran, with no fallback to report, and names the image in its hold record. Counted once a
+    # camera, like a fallback, so a rollout that fails this way pauses too.
+    held = _hold_fields(checkin.install_hold)
+    if (prev_offered == rel["release_id"] and held is not None
+            and str(rel.get("image_sha256") or "").startswith(held[0])
+            and ms.count_once(rid, checkin.device_id, "failures")):
+        ms.record_deployment(device_id=checkin.device_id, release_id=rel["release_id"],
+                             product_id=checkin.product_id, status="failed",
+                             reason="install failed (%d in a row)" % held[1],
+                             account_id=ro.get("account_id", ""))
     # Lazily advance or pause the rollout on this check-in's numbers. A ramp (declared stages)
     # raises itself once the current stage has soaked + reached enough devices, and pauses if that
     # stage's failure rate crosses its ceiling (pause beats raise). A manual rollout keeps the
