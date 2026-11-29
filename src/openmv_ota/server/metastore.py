@@ -641,6 +641,9 @@ _MIGRATIONS: list[list[str]] = [
     [   # v48 -- when a camera's refused check-in was last audited: the day's slot, apart from
         # when it was last refused (which a stale signature moves and an operator reads)
         "ALTER TABLE device_registrations ADD COLUMN refusal_audited_at TEXT",
+        # the newest time the camera signed a check-in / a feedback report (note_signed_time)
+        "ALTER TABLE device_registrations ADD COLUMN checkin_signed_ts BIGINT",
+        "ALTER TABLE device_registrations ADD COLUMN feedback_signed_ts BIGINT",
     ],
 ]
 
@@ -2107,6 +2110,21 @@ class SqlMetadataStore:
         out = _d(row)
         out["record"] = out["record"].encode("utf-8")
         return out
+
+    _SIGNED_TS = {"checkin": "checkin_signed_ts", "feedback": "feedback_signed_ts"}
+
+    def note_signed_time(self, device_id: str, kind: str, ts: int) -> bool:
+        """Whether a request the camera signed at ``ts`` is new -- signed LATER than every one of
+        this ``kind`` ("checkin", "feedback") it signed before -- and, when it is, kept as the
+        newest. The time, and not the header's text: one signed request has many spellings that
+        verify (field order, hex case, a second valid ``s``), and a camera signs once a poll.
+        One statement on the registration, so every worker and every restart reads the same
+        newest time, and two of one request at once are one new and one replay: kept in each
+        process, a capture replayed to another worker, or after a restart, was new there."""
+        col = self._SIGNED_TS[kind]
+        return self.execute(
+            "UPDATE device_registrations SET %s = ? WHERE device_id = ? AND (%s IS NULL OR %s < ?)"
+            % (col, col, col), (int(ts), device_id, int(ts))).rowcount == 1
 
     def note_signed_checkin(self, device_id: str) -> None:
         """A registered camera's check-in carried a good signature: note when."""

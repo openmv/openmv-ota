@@ -958,31 +958,13 @@ def _signature(ms, device_id: str, header: str | None, body: bytes,
         ts = checkin_sig.verify(header, body, reg["identity"], time.time(), context)
     except checkin_sig.CheckinSignatureError as e:
         return "refused", str(e)
-    if not _fresh((device_id, context), ts):
+    kind = "feedback" if context == checkin_sig.FEEDBACK_CONTEXT else "checkin"
+    if not ms.note_signed_time(device_id, kind, ts):
         # The signature is good and the request is not new: its time is not past the last
         # one this camera signed. A capture replayed inside the window, so it proves what a
         # stale one proves and gets what a stale one gets (offers, no fleet row, no grants).
         return "refused", "stale"
     return "signed", None
-
-
-_LAST_SIGNED: dict = {}                # (device id, context) -> the newest time it signed
-_LAST_SIGNED_MAX = 200_000
-
-
-def _fresh(who, ts: int) -> bool:
-    """Whether a signed request is new: signed LATER than every one that camera signed
-    before. The time, and not the header's text: one signed request has many spellings that
-    verify (field order, hex case, a second valid ``s``), and a camera signs once a poll.
-    Kept in this process: with several workers a replay has to reach the one that saw the
-    original, and a restart forgets, both inside ``checkin_sig.WINDOW_S`` either way."""
-    last = _LAST_SIGNED.get(who)
-    if last is not None and ts <= last:
-        return False
-    if last is None and len(_LAST_SIGNED) >= _LAST_SIGNED_MAX:
-        _LAST_SIGNED.clear()                # bounded; forgetting only re-opens the window
-    _LAST_SIGNED[who] = ts
-    return True
 
 
 def _lockbox(st, rel, device_id: str):
