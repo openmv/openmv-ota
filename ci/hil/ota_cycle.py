@@ -459,6 +459,8 @@ COVERAGE = {
     "install: reject vetting": "install.reject_vet",         # anti-rollback/board/platform rejected
     "install: reject sha": "install.reject_sha",             # post-erase integrity gate: image sha256 mismatch
     "run: install held back": "run.held",                    # a failed image waits out its hold
+    "wifi: kept the network for recovery": "wifi.kept",      # armed: it waits in backup memory...
+    "boot: saved the network for recovery": "boot.net_saved",  # ...and the next boot writes it
     "install: TLS up": "install.tls",                    # a verified TLS socket to the server
     "install: fetched body": "install.fetched",          # a 2xx download body (manifest/image)
     "install: manifest accepted": "install.manifest_ok",  # sig + board/version/platform vetting passed
@@ -891,7 +893,10 @@ SCENARIOS["watchdog"] = dict(
     # watchdog never outran its window IF one was running at all; on a port with no machine.WDT
     # (the Alif AE3) nothing arms and the leg would pass having watched nothing. openmv_wdt logs
     # `wdt: armed <window>` the moment it has a real WDT, so require that marker too.
-    expect=SCENARIOS["delta"]["expect"] + ["wdt.armed"],
+    # On Wi-Fi the armed app also starts with no recovery file (bench_main_py), so its first
+    # check-in saves the network with the watchdog armed: kept in backup memory, and written by
+    # the boot after it ({net_kept}). That write, made in the check-in, bit the N6 every boot.
+    expect=SCENARIOS["delta"]["expect"] + ["wdt.armed", "{net_kept}"],
     forbid=SCENARIOS["delta"]["forbid"] + ["app.wdt_reset"],
 )
 
@@ -1226,6 +1231,9 @@ def scenario_markers(board, key, then=False):
                 out.update(_trial_mark(board))
             elif n == "{sync_idle}":
                 out.add("sync.skip" if "coproc_boot" in BOARDS[board] else "sync.none")
+            elif n == "{net_kept}":
+                if BOARDS[board]["network"] == "wifi":
+                    out.update(("wifi.kept", "boot.net_saved"))
             elif n == "boot.read" and not xip:
                 continue
             else:
@@ -1793,6 +1801,18 @@ def bench_main_py(board, net, app="confirm"):
             "            openmv_ota.confirm()\n"
             "        await asyncio.sleep(2)\n"
         )
+    # AN ARMED APP ON WI-FI STARTS WITH NO RECOVERY FILE, so its first check-in has to save the
+    # network with the watchdog armed (see SCENARIOS["watchdog"]). The file a previous leg saved
+    # matches, and nothing would be written: that is how the write that bit the N6 went unseen.
+    forget_net = ""
+    if net == "wifi" and app in ("wdt", "wdt_bite", "wdt_recover"):
+        forget_net = (
+            "            for _p in ('/flash/openmv-recovery.txt', '/flash/openmv-recovery.bak'):\n"
+            "                try:\n"
+            "                    _os.remove(_p)\n"
+            "                except OSError:\n"
+            "                    pass\n"
+        )
     # A FRESH GOLDEN STARTS WITH NO HOLD. The hold record is the camera's own, on /flash, and a
     # flash of the golden keeps /flash: the corrupt leg's failure held the next leg's install back
     # ("install held back 594s", the Nicla's and the Portenta's watchdog legs). The first boot of
@@ -1815,8 +1835,13 @@ def bench_main_py(board, net, app="confirm"):
         "            try:\n"
         "                import openmv_backup as _kb\n"
         "                _kb.set_hold(b'')\n"
+        "                try:\n"
+        "                    _kb.set_network(None)\n"       # ...and a network a leg kept there
+        "                except Exception:\n"
+        "                    pass\n"
         "            except ImportError:\n"
         "                pass\n"
+        + forget_net +
         "            with open('/flash/.hil-golden', 'w') as _f:\n"
         "                _f.write(" + repr(_GOLDEN_RUN) + ")\n"
         "            _os.sync()\n"
