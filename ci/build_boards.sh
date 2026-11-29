@@ -289,18 +289,10 @@ do_classic() {  # board  work
   # the A/B ones (a signed bundle + a factory image that fills the partition); what differs is
   # that there is one slot inside, which `build inspect` reports.
   if [ "$LAST_RC" -eq 0 ]; then
-    # THE OTA FIRMWARE DOES NOT LINK ON THE H7 CLASSIC YET. Its FLASH_TEXT region is 1664 KB and
-    # the OTA firmware -- frozen boot.py + the recovery installer + mbedtls PEM parsing +
-    # ecdsa_verify -- comes to 1,736,128 bytes: 101.89%, over by 32,192. That is a firmware-size
-    # problem (being solved by trimming imlib features), not an OTA-tool one, so this ONE board
-    # skips the OTA firmware build rather than blocking every PR on it. The M4 and M7 do link it
-    # and keep asserting so -- skipping all three would quietly drop that coverage.
-    case "$board" in
-      OPENMV4)
-        echo "  [skip] build firmware (OTA) -- FLASH_TEXT overflows by ~32 KB on this board" ;;
-      *)
-        build_firmware "$ota" "$board" ;;
-    esac
+    # Every classic board links its OTA firmware here, the H7 included: its FLASH_TEXT (1664 KB)
+    # holds the OTA firmware only with the imlib features boards.json drops, so this is where
+    # openmv master growing past it shows first.
+    build_firmware "$ota" "$board"
     # The supplied root -- not the public bundle, not the cloud roots -- is the trust store
     # `build firmware` freezes ([ota].ca -> _ota_config.CA_PEM).
     if cmp -s "$work/root.pem" "$ota/certs/root.pem" \

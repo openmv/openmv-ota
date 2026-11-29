@@ -143,6 +143,12 @@ def test_the_stm32h7_boards_share_one_stub_layout():
     # the AE3's main core, 9 KB over once openmv master took ml_ops and a ulab update (2026-11-28)
     assert B.get_board("OPENMV_AE3").ota_firmware_drops == {
         "IMLIB_ENABLE_DATAMATRICES": "find_datamatrices"}
+    # the H7, 24 bytes over once the frozen installer's byte reads stopped allocating (2026-11-29):
+    # AGAST goes, and find_keypoints() with it, and the descriptors (kept alone, without
+    # keypoints, they do not compile)
+    drops = B.get_board("OPENMV4").ota_firmware_drops
+    assert drops["IMLIB_ENABLE_AGAST"] == "find_keypoints"
+    assert drops["IMLIB_ENABLE_DESCRIPTOR"] == "match_descriptor load_descriptor save_descriptor"
     assert B.get_board("OPENMV_N6").stub.text2_dest is None            # one window is plenty there
 
 

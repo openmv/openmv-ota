@@ -1696,6 +1696,21 @@ def test_dropped_method_scan_catches_a_method_taken_without_a_call(tmp_path):
     assert "# openmv-ota: allow" in msg
 
 
+def test_a_define_that_carries_several_methods_refuses_each(tmp_path):
+    """The H7 drops its descriptor functions under one define: each of them is refused."""
+    app = tmp_path / "app"
+    app.mkdir()
+    (app / "main.py").write_text("d = image.load_descriptor('/d.orb')\n"
+                                 "image.match_descriptor(d, d)\n"
+                                 "kp = img.find_keypoints()\n")
+    with pytest.raises(BuildError) as ei:
+        build_mod._refuse_dropped_calls(app, "OPENMV4")
+    msg = str(ei.value)
+    for line, name in ((1, "load_descriptor"), (2, "match_descriptor"), (3, "find_keypoints")):
+        assert "main.py:%d: %s()" % (line, name) in msg
+    assert "save_descriptor()" in msg                            # named among what is not carried
+
+
 def test_dropped_method_scan_skips_what_it_cannot_tokenize(tmp_path):
     app = tmp_path / "app"
     app.mkdir()

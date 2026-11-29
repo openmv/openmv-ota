@@ -570,6 +570,62 @@ def test_resuming_body_reconnects_at_the_consumed_offset(monkeypatch):
     assert calls == [0, 500, 1200]                   # resumed exactly where it left off
 
 
+class _ByteBuf:
+    """A one-byte read buffer that takes only an index store, as DeflateIO's is used. A slice
+    store is refused: on MicroPython every slice is a new object, and DeflateIO reads its
+    source once per compressed byte."""
+
+    def __init__(self):
+        self.b = None
+
+    def __len__(self):
+        return 1
+
+    def __setitem__(self, i, v):
+        assert isinstance(i, int), "a one-byte read must not slice"
+        self.b = v
+
+
+def _drain_bytes(stream):
+    out, buf = bytearray(), _ByteBuf()
+    while stream.readinto(buf):
+        out.append(buf.b)
+    return bytes(out)
+
+
+def test_resuming_body_reads_a_byte_without_slicing_and_resumes_where_it_left_off(monkeypatch):
+    # DeflateIO's own read pattern, across two reconnects: the bytes come out whole and in order,
+    # and the Range offsets count what was RECEIVED (into the buffer), not what was handed up
+    data = bytes(range(256)) * 8
+    body, calls = _resuming(monkeypatch, data, [500, 700, None])
+    assert _drain_bytes(body) == data
+    assert calls == [0, 500, 1200]
+
+
+def test_each_refill_of_the_body_feeds_the_watchdog():
+    # One DeflateIO.readinto() is ONE C call that makes a Python read per compressed byte; only
+    # this layer sees those reads go by, so it feeds once per refill. The N6 spent 102 ms unfed
+    # in one 4 KB call without it, past its 100 ms window.
+    data = bytes(range(256)) * 16
+    fed = []
+    body = inst("_ResumingBody")("u", None, None, None, lambda: fed.append(1), _DropSock(),
+                                 _DropBody(data))
+    assert _drain_bytes(body) == data
+    assert len(fed) >= len(data) // inst("_BODY_BUF")
+
+
+def test_a_read_as_big_as_the_buffer_skips_it(monkeypatch):
+    data = bytes(range(256)) * 4
+    body, _ = _resuming(monkeypatch, data, [None])
+    n = inst("_BODY_BUF")
+    buf = bytearray(n)
+    assert body.readinto(buf) == n and bytes(buf) == data[:n]
+    assert body._hi == 0                             # straight into the caller's buffer
+    assert body.readinto(bytearray(3)) == 3          # a small one fills the buffer...
+    assert body._hi == n
+    assert _drain(body) == data[n + 3:]              # ...and the rest follows it in order
+
+
 def test_resuming_body_is_unbounded_while_progressing(monkeypatch):
     # many drops, but each delivers bytes -> must keep going, NOT hit a retry cap. An attempt cap
     # would abandon a slow-but-working link for being slow rather than for being broken.
@@ -2055,6 +2111,33 @@ def test_the_artifact_comes_back_out_of_the_stream_byte_for_byte():
     assert gzip.decompress(out) == b"slot image bytes" * 61
 
 
+def test_a_one_byte_read_of_the_artifact_does_not_slice():
+    """DeflateIO's read pattern: one byte per call, over the whole artifact."""
+    import gzip
+
+    from openmv_ota.ota import payload
+
+    artifact = gzip.compress(b"slot image bytes" * 61, mtime=0)
+    keys = {1: payload.new_key()}
+    ciphertext, enc = payload.encrypt_artifact(artifact, keys)
+    stream = inst("_decrypting")(_Dribble(ciphertext, 100), enc, keys, _HostAes)
+    assert _drain_bytes(stream) == artifact
+
+
+def test_each_ciphertext_refill_feeds_the_watchdog():
+    """The same feed for an image read from a file, where no body sits under the decrypt."""
+    from openmv_ota.ota import payload
+
+    artifact = bytes(range(256)) * 16
+    keys = {1: payload.new_key()}
+    ciphertext, enc = payload.encrypt_artifact(artifact, keys)
+    fed = []
+    stream = inst("_decrypting")(_Dribble(ciphertext, 100), enc, keys, _HostAes, None,
+                                 lambda: fed.append(1))
+    assert _drain_bytes(stream) == artifact
+    assert len(fed) >= len(artifact) // inst("_DEC_CHUNK")
+
+
 def test_decryption_costs_the_same_memory_whatever_the_image_is():
     """The RAM rule, at the layer that would be easiest to break it in: the buffers are
     fixed, not sized by the image, the response, or a length field in the manifest."""
@@ -3010,7 +3093,7 @@ def test_the_failure_is_kept_before_the_erase_and_cleared_after_an_install(tmp_p
     # reads no record before its erase: the M7's inflate window had no room left after it
     assert 'hold_relax = None if getattr(openmv_wdt, "_wdt", None) is not None else relax' in run
     assert "    if not from_file:\n        left, on_fail, rec = _hold(" in run
-    assert run.index("rec = os.stat(_HOLD)") > run.index("_install_stream(source, write")
+    assert run.index("else os.stat(_HOLD)") > run.index("_install_stream(source, write")
     path = str(tmp_path / "hold.txt")
     _w, on_fail, _rec = _hold(_SHA_A, 0, path)
     inst("_hold_write")(on_fail, _Relax(), path)          # what run() writes before the erase
@@ -3046,3 +3129,48 @@ def test_a_full_image_that_hashed_wrong_stops_at_once():
     assert stops(bad, 0, 3, inst("_DELTA_FORMAT"), alt) is False   # demoted to the full image
     assert stops(bad, 0, 3, inst("_DELTA_FORMAT"), None) is True    # nothing to demote to
     assert stops(bad, 2, 3, inst("_DELTA_FORMAT"), alt) is True     # the last attempt
+
+
+# --- the hold record in backup memory (openmv_backup) ------------------------------------------
+
+class _Backup:
+    """openmv_backup on a board with backup memory: the hold record in RAM that outlives a reset."""
+
+    def __init__(self, rec=b""):
+        self.rec, self.writes = rec, []
+
+    def hold(self):
+        return self.rec
+
+    def set_hold(self, rec):
+        self.writes.append(rec)
+        self.rec = rec
+        return True
+
+
+def test_with_backup_memory_the_hold_is_kept_under_an_armed_watchdog(tmp_path, monkeypatch):
+    """The FAT record could not be written with a watchdog armed (no feed reaches through a flash
+    erase), so an armed camera was never held back. Backup memory takes no erase."""
+    import sys
+    store = _Backup()
+    monkeypatch.setitem(sys.modules, "openmv_backup", store)
+    path = str(tmp_path / "hold.txt")
+    wait, line, rec = inst("_hold")(_SHA_A, 0, _boot(), None, path)      # relax None: armed
+    assert (wait, rec) == (0, b"") and line == _SHA_A[:6] + b" 1 1 0"
+    inst("_hold_write")(line, None, path)                                  # the failure, kept
+    assert store.rec == line and not (tmp_path / "hold.txt").exists()     # no flash written
+    cfg = _boot()
+    assert inst("_hold")(_SHA_A, 0, cfg, None, path)[0] == 600            # the next boot waits
+    assert store.rec == _SHA_A[:6] + b" 1 1 1"                             # ...and counts itself
+    assert inst("_hold")(_SHA_B, 0, _boot(), None, path)[0] == 0          # another image does not
+    inst("_hold_write")(b"", None, path)                                   # an install that works
+    assert store.rec == b""
+
+
+def test_without_backup_memory_the_hold_is_the_file_as_before(tmp_path, monkeypatch):
+    import sys
+    monkeypatch.setitem(sys.modules, "openmv_backup", _Backup(rec=None))  # no mem_backup: None
+    path = str(tmp_path / "hold.txt")
+    _fail(path, _SHA_A)
+    assert open(path, "rb").read() == _SHA_A + b" 1 1 0"
+    assert inst("_backup")() is None

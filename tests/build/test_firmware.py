@@ -936,6 +936,8 @@ def test_h7_ota_build_overlays_the_board_dir_with_the_drops_off(make_project, mo
     assert "// #define IMLIB_ENABLE_DATAMATRICES" in seen["cfg"]
     assert "// #define IMLIB_ENABLE_FIND_DISPLACEMENT" in seen["cfg"]
     assert "// #define IMLIB_ENABLE_FIND_LBP" in seen["cfg"]
+    assert "// #define IMLIB_ENABLE_AGAST" in seen["cfg"]           # find_keypoints() with it
+    assert "// #define IMLIB_ENABLE_DESCRIPTOR" in seen["cfg"]
     assert not any(line.lstrip().startswith("#define IMLIB_ENABLE_BARCODES")
                    for line in seen["cfg"].splitlines())
     assert "board_config.mk" in seen["files"]              # the whole board dir, not one file
@@ -1526,11 +1528,12 @@ def test_board_overlay_asks_for_the_small_tflm_op_set_and_takes_a_feature_alread
         "// Enable find_datamatrices() (26 KB)\n// #define IMLIB_ENABLE_DATAMATRICES\n"
         "#define IMLIB_ENABLE_BARCODES\n#define IMLIB_ENABLE_FIND_DISPLACEMENT\n"
         "#define IMLIB_ENABLE_FIND_LBP\n#define IMLIB_ENABLE_LINPOLAR\n"
-        "#define IMLIB_ENABLE_LOGPOLAR\n#define IMLIB_ENABLE_GET_SIMILARITY\n")
+        "#define IMLIB_ENABLE_LOGPOLAR\n#define IMLIB_ENABLE_GET_SIMILARITY\n"
+        "#define IMLIB_ENABLE_AGAST\n#define IMLIB_ENABLE_DESCRIPTOR\n")
     overlay = fw._board_overlay(repo, "OPENMV4", tmp_path / "t2")
     cfg = (overlay / "imlib_config.h").read_text()
     assert "// #define IMLIB_ENABLE_DATAMATRICES\n" in cfg                 # left as the firmware has it
-    assert cfg.count("dropped by openmv-ota") == 6
+    assert cfg.count("dropped by openmv-ota") == 8
     assert "TFLM_SMALL" not in (overlay / "board_config.mk").read_text()   # not a board the table names
 
 

@@ -1658,6 +1658,7 @@ def _open(url, ca_pem, socket, ssl, feed=_noop, max_redirects=5, start=0):  # pr
 
 
 _RESUME_MAX_STALLS = 10   # consecutive re-opens that deliver ZERO new bytes -> genuinely stuck
+_BODY_BUF = 256           # _ResumingBody's read buffer (see its readinto)
 
 
 class _ResumingBody(io.IOBase):
@@ -1692,11 +1693,50 @@ class _ResumingBody(io.IOBase):
         self._url, self._ca = url, ca_pem
         self._socket, self._ssl, self._feed = socket, ssl, feed
         self._sock, self._body = sock, body
-        self._pos = 0            # compressed bytes already delivered to the decoder
+        self._pos = 0            # compressed bytes already received (into _buf or the caller's)
         self._stalls = 0
+        self._buf = bytearray(_BODY_BUF)
+        self._mv = memoryview(self._buf)
+        self._lo = self._hi = 0  # the unread bytes are _buf[_lo:_hi]
 
     def readinto(self, buf):
+        """BUFFERED, AND A ONE-BYTE READ ALLOCATES NOTHING. ``deflate.DeflateIO`` reads its
+        source ONE BYTE per call, and every slice of a memoryview is a new object: through
+        _Body and _Reader (or _Decrypt above them), measured on the unix port, that was
+        51 KB of garbage per KB of image. Over a full image that is an automatic
+        collect every couple of seconds, and a collect is one unfed pause -- past the
+        100 ms watchdog window on the H7 Plus's 4 MB SDRAM heap, which bit every full
+        install it ran armed, a few chunks into the write. A delta's patch is small enough
+        to get through. So the byte read is an index store, and _Body is read 256 bytes at
+        a time; _Decrypt does the same.
+
+        EACH REFILL FEEDS THE WATCHDOG. One ``DeflateIO.readinto()`` is one C call that makes
+        a Python read per compressed byte, and only this layer sees those reads go by. On
+        the N6 one costs 25 us (measured, encrypted): a 4 KB chunk of incompressible image
+        was a 102 ms unfed span, past its 100 ms window, so its armed full install was
+        bitten in the first chunks. A feed per 256 bytes bounds the span by what was read."""
+        lo = self._lo
+        if lo == self._hi:
+            if len(buf) >= _BODY_BUF:
+                return self._recv(buf)                # a big read (_Decrypt's) skips the copy
+            self._hi = self._recv(self._mv)
+            self._lo = lo = 0
+            if not self._hi:
+                return 0
+        if len(buf) == 1:
+            buf[0] = self._buf[lo]
+            self._lo = lo + 1
+            return 1
+        n = self._hi - lo
+        if n > len(buf):
+            n = len(buf)
+        buf[:n] = self._mv[lo:lo + n]
+        self._lo = lo + n
+        return n
+
+    def _recv(self, buf):
         while True:
+            self._feed()
             try:
                 n = self._body.readinto(buf)
             except Exception as e:                    # socket drop, or a short/truncated body
@@ -1754,13 +1794,16 @@ class _Decrypt(io.IOBase):
     manifest says rather than where a padding byte we just decrypted claims. Reading
     stops at the block holding that byte."""
 
-    def __init__(self, src, key, iv, size, aes):
+    def __init__(self, src, key, iv, size, aes, feed=_noop):
         self._src = src
+        self._feed = feed                     # once per refill (see _ResumingBody.readinto)
         self._dec = aes(key, _AES_CBC, iv)
         self._ct_left = (size + _AES_BLOCK - 1) & ~(_AES_BLOCK - 1)   # whole blocks owed
         self._left = size                     # plaintext bytes still to hand upward
         self._cbuf = bytearray(_DEC_CHUNK)    # ciphertext window
         self._pbuf = bytearray(_DEC_CHUNK)    # its plaintext
+        self._cmv = memoryview(self._cbuf)    # their views, made once (see _ResumingBody.readinto)
+        self._pmv = memoryview(self._pbuf)
         self._have = 0
         self._off = 0
         self.hold = None                      # see open_chain: a placeholder, let go on the first read
@@ -1776,11 +1819,17 @@ class _Decrypt(io.IOBase):
             self._fill()
             if self._have == 0:
                 return 0
+        off = self._off
+        if len(buf) == 1:                     # DeflateIO's read: see _ResumingBody.readinto
+            buf[0] = self._pbuf[off]
+            self._off = off + 1
+            self._have -= 1
+            return 1
         n = self._have
         if n > len(buf):
             n = len(buf)
-        buf[:n] = memoryview(self._pbuf)[self._off:self._off + n]
-        self._off += n
+        buf[:n] = self._pmv[off:off + n]
+        self._off = off + n
         self._have -= n
         return n
 
@@ -1788,8 +1837,9 @@ class _Decrypt(io.IOBase):
         if self._left <= 0:
             return
         want = _DEC_CHUNK if self._ct_left > _DEC_CHUNK else self._ct_left
-        mv = memoryview(self._cbuf)
+        mv = self._cmv
         got = 0
+        self._feed()
         while got < want:
             n = self._src.readinto(mv[got:want])
             if not n:
@@ -1797,7 +1847,7 @@ class _Decrypt(io.IOBase):
                 # a truncated download, not the end of anything.
                 raise ValueError("encrypted image ended early")
             got += n
-        self._dec.decrypt(mv[:want], memoryview(self._pbuf)[:want])
+        self._dec.decrypt(mv[:want], self._pmv[:want])
         self._ct_left -= want
         self._off = 0
         self._have = want if want < self._left else self._left
@@ -1833,17 +1883,17 @@ def _unwrap_key(enc, payload_keys, aes, content_key=None):
     raise ValueError("no payload key for this image (have %s)" % sorted(payload_keys))
 
 
-def _decrypting(body, enc, payload_keys, aes, content_key=None):
+def _decrypting(body, enc, payload_keys, aes, content_key=None, feed=_noop):
     """Wrap ``body`` so what comes out of it is the artifact. ``enc`` is the signed
     manifest's encryption block; ``payload_keys`` are the constants this firmware was
-    built with."""
+    built with; ``feed`` is called once per ciphertext refill."""
     if enc.get("alg") != "aes-256-cbc":
         raise ValueError("unsupported payload encryption %s" % enc.get("alg"))
     size = enc.get("size")
     if not isinstance(size, int) or size < 0:
         raise ValueError("bad encrypted payload size %s" % (size,))
     return _Decrypt(body, _unwrap_key(enc, payload_keys, aes, content_key),
-                    binascii.unhexlify(enc["iv"]), size, aes)
+                    binascii.unhexlify(enc["iv"]), size, aes, feed)
 
 
 def _open_body(image_url, ca_pem, socket, ssl, feed):
@@ -2075,8 +2125,20 @@ def _quiet_past_commit(lg, keep=None):
 # first time it finds the hold (one small write a boot, and none while nothing is held), so a
 # camera that sleeps and wakes for a minute at a time gets there too, while one made to reboot
 # erases its slot once in that many boots. Under an armed watchdog none of it is written (a record
-# already there still holds): see _hold_write.
+# already there still holds): see _hold_write. On a board with backup memory the record is kept
+# there instead (openmv_backup), which takes no flash write and so is kept under a watchdog too.
 _HOLD = "/flash/openmv-ota-hold.txt"
+
+
+def _backup():
+    """openmv_backup, when this board's backup memory keeps the hold record; None: the record is
+    the file on /flash (firmware without ``machine.mem_backup``, and recovery, which has no romfs
+    to import it from)."""
+    try:
+        import openmv_backup
+    except ImportError:
+        return None
+    return openmv_backup if openmv_backup.hold() is not None else None
 
 
 def _hold(sha, up, cfg, relax, path=_HOLD):
@@ -2085,12 +2147,17 @@ def _hold(sha, up, cfg, relax, path=_HOLD):
     erase until it works; and the record as it stands. A record that does not read as one holds nothing back. The first
     time a boot finds a hold in force it counts that boot in the record (one write, under
     ``relax``), and ``cfg`` (``_ota_config``, which lives as long as the boot) remembers it."""
+    kb = _backup()
     rec = b""
-    try:
-        with open(path, "rb") as f:
-            rec = f.read(128)
-    except OSError:
-        pass
+    if kb is not None:
+        sha = sha[:6]                # the backup record keeps a 24-bit prefix of the image's sha
+        rec = kb.hold()
+    else:
+        try:
+            with open(path, "rb") as f:
+                rec = f.read(128)
+        except OSError:
+            pass
     try:
         s, n, m, b = rec.split()     # the image that failed last, its failures in a row, how
         n, m, b = int(n), int(m), int(b)   # many images in a row have failed, boots held since
@@ -2121,7 +2188,14 @@ def _hold_write(data, relax, path=_HOLD):
     erases and programs sectors inside one call, and relax() cannot feed through a flash erase
     (see openmv_wdt): on the RT1060 and the N6 the 100 ms watchdog bit inside this write, before
     every install's erase, and a bite inside one can leave /flash, where the camera keeps its
-    network settings, half written."""
+    network settings, half written.
+
+    With backup memory (openmv_backup) the record goes there instead: a memory write, no erase,
+    so it is kept whether a watchdog is armed or not."""
+    kb = _backup()
+    if kb is not None:
+        kb.set_hold(data)
+        return
     if relax is None:
         return
     import os
@@ -2783,7 +2857,7 @@ def run(manifest_url, ca_pem, cfg, lockbox=None):  # pragma: no cover
             # still re-opens at a byte offset neither layer has to know about.
             import cryptolib
             body = _decrypting(body, enc, getattr(cfg, "PAYLOAD_KEYS", {}), cryptolib.aes,
-                               content_key)
+                               content_key, feed)
             log.info("install: decrypting")   # the marker a HIL run sees on this path
         # Collect BEFORE building the decompress chain, unconditionally: DeflateIO
         # allocates its whole inflate window in one piece (4 KiB on small-window
@@ -2936,8 +3010,9 @@ def run(manifest_url, ca_pem, cfg, lockbox=None):  # pragma: no cover
                 progress.reset()  # hil-residual: progress reset (callback unused on the bench)
     if from_file:
         import os  # hil-residual: the file arm past the commit; the classic (file) legs have no coverage UART
+        kb = _backup()  # hil-residual: same arm
         try:  # hil-residual: same arm
-            rec = os.stat(_HOLD)                      # the slot is written: the heap is free again  # hil-residual: same arm
+            rec = kb.hold() if kb is not None else os.stat(_HOLD)   # the heap is free again  # hil-residual: same arm
         except OSError:  # hil-residual: same arm (no record, the usual case)
             rec = None  # hil-residual: same arm
     if rec or not from_file:
