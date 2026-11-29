@@ -342,8 +342,8 @@ guarantee.
 
 `client audit` is the append-only record of every admin action — publish, rollout
 changes (auto-pauses included), pins, assignments, renames, binds, account and token
-events — each with its actor, and each entry hash-chained to the one before, so
-tampering with history is detectable:
+events — each with its actor, and each entry hash-chained to the one before (over
+every field, its account and product included), so tampering with history is detectable:
 
 ```
 $ openmv-ota client audit --since 41
@@ -351,15 +351,20 @@ $ openmv-ota client audit --since 41
   "events": [
     {
       "seq": 42,
-      "ts": "2026-08-31T19:40:11.905122+00:00",
+      "ts": "2026-11-28T21:34:29.663517+00:00",
       "actor": "system",
       "action": "rollout.autopause",
       "entity_type": "rollout",
-      "entity_id": "ro_1c3f88ba90d2e644",
-      "data": { "failures": 3, "attempted": 41 },
-      "prev_hash": "e3b0c44298fc1c149afbf4c8996fb92427ae41e4649b934ca495991b7852b855",
-      "entry_hash": "2c26b46b68ffc68ff99b453c1d30413413422d706483bfa0f98a5e886266e7ae",
-      "account_id": "acct_7bd21c50e83a94f1"
+      "entity_id": "ro_90ce8240dc281e25",
+      "data": {
+        "attempted": 41,
+        "failures": 3
+      },
+      "prev_hash": "5246fd361beabd16012de757e999a0207855ca83a4b6407536620af113181ee8",
+      "entry_hash": "785c9cf2c77b714939b78365f9626eb6b350882fff1533c98f744d8e11ea34b7",
+      "account_id": "acct_ed01fbabf84fa453",
+      "product_id": 7,
+      "product_id_str": "7"
     }
   ],
   "total": 1

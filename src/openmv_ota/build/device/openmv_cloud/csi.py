@@ -802,7 +802,11 @@ async def poll_watch(stream=_DEFAULT_STREAM, grant=None):  # pragma: no cover  (
         status = await _read_head(reader)       # the headers read and skipped, bounded
         if b" 200 " not in status and not status.rstrip().endswith(b" 200"):
             raise OSError("poll: HTTP %s" % status)
-        return parse_poll_response(await _read_capped(reader, limits.resp_max))
+        try:
+            body = await _read_capped(reader, limits.resp_max)
+        except MemoryError:                      # a reply inside the cap, on a heap that is not:
+            raise OSError("poll: reply too large for the heap")   # the wake loop catches OSError
+        return parse_poll_response(body)
     finally:
         writer.close()
         await writer.wait_closed()

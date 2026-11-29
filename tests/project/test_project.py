@@ -701,13 +701,29 @@ def test_setup_clones_and_writes_local(tmp_path, make_firmware, make_sdk, monkey
 
 
 def test_setup_cache_hit_skips_clone(tmp_path, make_firmware, make_sdk, monkeypatch):
+    from openmv_ota.project import lock as lock_mod
     root, _ = _create(tmp_path, make_firmware, make_sdk)
+    locked = lock_mod.read(proj.ProjectPaths(root).lock).firmware["commit"]
     clones = []
     monkeypatch.setattr(proj.gitrepo, "is_git_repo", lambda d: True)
+    monkeypatch.setattr(proj.gitrepo, "head_commit", lambda d: locked)
     monkeypatch.setattr(proj.gitrepo, "clone", lambda *a, **k: clones.append(a))
     monkeypatch.setattr(proj.gitrepo, "submodule_update", lambda d: None)
     proj.setup_project(root, cache_override=str(tmp_path / "c"), sdk_home_override=None, install_sdk=False)
     assert clones == []
+
+
+def test_setup_refuses_a_cached_checkout_moved_off_the_locked_commit(tmp_path, make_firmware,
+                                                                    make_sdk, monkeypatch):
+    """Named for the locked commit, a checkout moved since was taken as that commit."""
+    root, _ = _create(tmp_path, make_firmware, make_sdk)
+    monkeypatch.setattr(proj.gitrepo, "is_git_repo", lambda d: True)
+    monkeypatch.setattr(proj.gitrepo, "head_commit", lambda d: "f" * 40)
+    monkeypatch.setattr(proj.gitrepo, "submodule_update",
+                        lambda d: pytest.fail("set up a checkout of another commit"))
+    with pytest.raises(ProjectError, match="is at ffffffffffff, not the locked commit"):
+        proj.setup_project(root, cache_override=str(tmp_path / "c"), sdk_home_override=None,
+                           install_sdk=False)
 
 
 def test_ensure_mpy_cross_skips_when_present(monkeypatch):
@@ -1285,6 +1301,35 @@ def test_keys_from_rejects_a_source_that_has_nothing_to_share(tmp_path, make_fir
     with pytest.raises(ProjectError, match="no key set at"):
         _create(tmp_path, make_firmware, make_sdk, repo=repo, root=tmp_path / "acme",
                 ota=True, keys_from=tmp_path / "plain")
+
+
+@pytest.mark.parametrize("planted", ["keys/root_keys.json", "keys/private/ota-pem",
+                                     "keys/private"])
+def test_keys_from_copies_no_link_out_of_the_source(tmp_path, make_firmware, make_sdk, planted):
+    """The copy followed links: a source whose root_keys.json named an SSH key or a cloud
+    credential put that file in this project's keys/, which is committed."""
+    import shutil
+    repo = make_firmware()
+    _create(tmp_path, make_firmware, make_sdk, repo=repo, root=tmp_path / "stock",
+            ota=True, ota_keys=2, factory_keys=1)
+    secret = tmp_path / "credentials"
+    secret.write_text("aws_secret_access_key = hunter2")
+    stock = tmp_path / "stock"
+    if planted == "keys/private/ota-pem":
+        target = sorted((stock / "keys" / "private").glob("ota-*.pem"))[0]
+    else:
+        target = stock / planted
+    if target.is_dir():
+        shutil.move(str(target), str(tmp_path / "moved-private"))
+        target.symlink_to(tmp_path / "moved-private")
+    else:
+        target.unlink()
+        target.symlink_to(secret)
+    with pytest.raises(ProjectError, match="is a link"):
+        _create(tmp_path, make_firmware, make_sdk, repo=repo, root=tmp_path / "acme",
+                ota=True, keys_from=stock)
+    assert not any("hunter2" in p.read_text(errors="replace")
+                   for p in (tmp_path / "acme").rglob("*") if p.is_file())
 
 
 def test_keys_from_rejects_itself(tmp_path, make_firmware, make_sdk):

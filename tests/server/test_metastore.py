@@ -573,6 +573,51 @@ def test_only_a_pooled_postgres_store_takes_the_audit_advisory_lock():
     assert cur.sql == []
 
 
+class _LockConn:
+    """The migration lock's own connection: answers pg_try_advisory_lock from ``answers``."""
+
+    def __init__(self, answers):
+        self.answers, self.closed, self.sql = list(answers), False, []
+
+    def execute(self, sql, params):
+        import types
+        self.sql.append((sql, params))
+        got = self.answers.pop(0)
+        return types.SimpleNamespace(fetchone=lambda: (got,))
+
+    def close(self):
+        self.closed = True
+
+
+def test_a_pooled_postgres_store_migrates_one_instance_at_a_time(monkeypatch, capsys):
+    """Two instances starting together both ran the pending migrations. The lock is a session
+    lock on a connection of its own, closed after -- so it goes whatever the migration did."""
+    ran = []
+    monkeypatch.setattr(ms.SqlMetadataStore, "migrate", lambda self: ran.append(1) or 7)
+    lock = _LockConn([False, False, True])                      # another instance, then ours
+    s = PostgresMetadataStore("postgresql://x", pool=_FakePool(":memory:"),
+                              lock_connect=lambda: lock)
+    s._MIGRATE_POLL_S = 0
+    assert s.migrate() == 7 and ran == [1] and lock.closed
+    assert lock.sql == [("SELECT pg_try_advisory_lock(%s)", (s._MIGRATE_LOCK,))] * 3
+    assert capsys.readouterr().err.count("another instance is migrating") == 2
+
+    def boom(self):
+        raise RuntimeError("a migration step failed")
+    monkeypatch.setattr(ms.SqlMetadataStore, "migrate", boom)
+    lock = _LockConn([True])
+    s = PostgresMetadataStore("postgresql://x", pool=_FakePool(":memory:"),
+                              lock_connect=lambda: lock)
+    with pytest.raises(RuntimeError, match="step failed"):
+        s.migrate()
+    assert lock.closed                                         # the lock went with it
+
+    clock = iter([0, 0, 601])
+    with pytest.raises(ServerError, match="held the migration lock for 600 s"):
+        s._wait_for_migrate_lock(_LockConn([False] * 3), sleep=lambda _s: None,
+                                 clock=lambda: next(clock))
+
+
 def test_postgres_missing_pool_hint(monkeypatch):
     import types
 

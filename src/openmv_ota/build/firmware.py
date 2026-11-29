@@ -573,6 +573,8 @@ def _project_bytes(p, rel: str, what: str) -> bytes:
     if Path(rel).is_absolute() or resolved != root / Path(rel) or not resolved.is_relative_to(root):
         raise BuildError("%s (%r) must be a file inside the project, not a link and not a path "
                          "out of it" % (what, rel), exit_code=1)
+    if resolved.is_dir():                         # a bare IsADirectoryError, before
+        raise BuildError("%s (%r) is a directory, not a file" % (what, rel), exit_code=1)
     return resolved.read_bytes()
 
 

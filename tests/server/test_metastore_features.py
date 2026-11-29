@@ -281,6 +281,30 @@ def test_audit_tamper_detected():
     assert s.audit_chain_ok() is False
 
 
+def test_moving_an_audit_entry_to_another_account_or_product_breaks_the_chain():
+    """The account and product were left out of the hash: an entry could be refiled under
+    another account without the chain noticing."""
+    for column, value in (("account_id", "acctB"), ("product_id", 9)):
+        s = _store()
+        s.append_audit(actor="a", action="x", account_id="acctA", product_id=7)
+        s.append_audit(actor="b", action="y", account_id="acctA")
+        assert s.audit_chain_ok() is True
+        s.execute("UPDATE audit SET %s = ? WHERE seq = 1" % column, (value,))
+        assert s.audit_chain_ok() is False, column
+
+
+def test_a_bar_inside_an_audit_field_does_not_let_two_entries_hash_alike():
+    """Joined with an unescaped `|`, actor 'a|b' + action 'c' hashed as actor 'a' + action
+    'b|c': one entry could be rewritten as the other with the chain intact."""
+    from openmv_ota.server.metastore import _audit_hash
+    assert _audit_hash("", "t", "a|b", "c", "", "", "{}", "", None) != \
+        _audit_hash("", "t", "a", "b|c", "", "", "{}", "", None)
+    s = _store()
+    s.append_audit(actor="a|b", action="c")
+    s.execute("UPDATE audit SET actor = 'a', action = 'b|c' WHERE seq = 1")
+    assert s.audit_chain_ok() is False
+
+
 def test_fleet_bases_groups_by_version_and_bytes():
     """The release-planning read: distinct (payload_version, body_sha256) with device counts.
     Grouped by exact bytes -- two rows for one version is a republish split, and only the row

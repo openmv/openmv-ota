@@ -50,17 +50,12 @@ def write_private(path: Path, data: bytes) -> None:
     there. Made under the umask (0644 on most systems), or opened in place under the mode of
     the file already there, a decrypted delta base or the profile's token was readable by every
     user; and opened in place, a link at the name (planted in a directory someone else made:
-    downloads default to the working directory) took the write to wherever it pointed."""
-    tmp = path.with_name(".%s.%d.tmp" % (path.name, os.getpid()))
-    tmp.unlink(missing_ok=True)                    # a crashed save's, or a link: not followed
-    fd = os.open(str(tmp), os.O_WRONLY | os.O_CREAT | os.O_EXCL, 0o600)
-    try:
-        with os.fdopen(fd, "wb") as fh:
-            fh.write(data)
-        os.replace(tmp, path)
-    except BaseException:
-        tmp.unlink(missing_ok=True)
-        raise
+    downloads default to the working directory) took the write to wherever it pointed.
+
+    The key writer's, so the temporary's name is random: it was the process id, which two hosts
+    in separate PID namespaces (containers) writing one name in a shared directory share."""
+    from openmv_ota.ota.keys import write_private as _write
+    _write(path, data)
 
 
 def save(server_url: str, token: str, path: Path | None = None) -> Path:

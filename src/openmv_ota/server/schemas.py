@@ -268,9 +268,9 @@ class AuditEvent(_Row):
     data: Any = None
     product_id: int | None = None
     """The product this happened to, where there is one -- account-level acts (tokens,
-    limits) have none. It is what a product-limited credential's history is filtered by,
-    and it sits beside the hash chain rather than inside it: the chain covers what the
-    entry asserts, and this is an index onto the same act."""
+    limits) have none. It is what a product-limited credential's history is filtered by, so
+    the hash chain covers it, as it covers the account: refiling an entry under another
+    product or account breaks the chain."""
     prev_hash: str = ""
     entry_hash: str = ""
     account_id: str = ""

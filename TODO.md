@@ -68,9 +68,6 @@ budget for now; these are the free/cheap passes to run first, in order.
   - `keys/keykeeper.json` is its own anchor once written: the configured pin is not read
     again, so whoever can rewrite that file can seal later releases to a key of theirs.
     Verify the kept chain from the configured pin every time.
-  - The hosted server runs with `OPENMV_OTA_TRUSTED_PROXY_IPS=*`, which takes the leftmost
-    `X-Forwarded-For` entry. `OPENMV_OTA_TRUSTED_PROXY_HOPS` takes the entry the outermost
-    proxy wrote; the hosted deployment's hop count has to be measured before it is set.
   - A refused check-in signature is audited when its reason changes, so alternating two bad
     signatures for a known camera id writes one audit row a request.
   - A camera names its own `product_id` on every check-in, and the fleet row follows it. On
@@ -117,8 +114,7 @@ budget for now; these are the free/cheap passes to run first, in order.
     id that is learned-bound to another account hides the camera from its owner until it
     registers; a learned binding from an unsigned check-in takes any account string.
   - Round 6 (host): `keys retire` re-certifies every entry of `trusted_keys.json` without
-    checking that its existing certificate verifies under the root; the keykeeper checks a
-    registration's signature but not its freshness, and seals for expired desks;
+    checking that its existing certificate verifies under the root;
     `flash bootloader -b OPENMV_AE3` runs the project's
     `tools/alif/toolkit/*.py`, and a committed `openmv-ota.local.toml` picks the SDK home
     whose `dfu-util` runs; the SDK archive's `.sha256` comes from the same host as the
@@ -132,9 +128,9 @@ budget for now; these are the free/cheap passes to run first, in order.
     an unverified one there, but a signed image that is retired or below the rollback floor
     and ships its own `os.py` still runs that file early; closing it needs an OTA-owned
     `_boot` prelude. On the WINC the download's receive blocks, so neither the 30-second
-    timeout nor the rate floor counts there. `certs/ca.pem` as a link to the system
-    bundle, or `[ota].ca` outside the project, is refused; a `device/<module>` that is a
-    directory is a bare error.
+    timeout nor the rate floor counts there (with a watchdog armed, a receive held past 30 s
+    bites it; without one, nothing ends it). `certs/ca.pem` as a link to the system
+    bundle, or `[ota].ca` outside the project, is refused.
   - Round 22 (host): a bench board that fails three
     different releases in a row (`corrupt_sha` dispatched alone, again and again) holds the next
     one for 10 minutes; the regression order puts an install after every corrupt leg, and no
@@ -150,16 +146,13 @@ budget for now; these are the free/cheap passes to run first, in order.
     a 44 KB GC heap) a hostile check-in answer inside the caps (about 455 strings of 16
     characters, some 24 KB parsed) runs the heap out and the runtime reboots, and the
     installer holds three copies of a manifest of up to 8 KB (raw, region, body) before it
-    parses one: give each value a byte budget, and parse from memoryviews. `poll_watch` can
-    still raise `MemoryError` from `_read_capped`. In the app, a TLS failure on a clock NTP
+    parses one: give each value a byte budget, and parse from memoryviews. In the app, a TLS failure on a clock NTP
     set does not end the six-hour hold on NTP (Round 15's "minutes to six hours"): a failed
     check-in does not say whether TLS or the network failed, and dropping the hold on every
     one would put NTP on the wire every five minutes of an outage. The ignored files a build
     leaves in the firmware tree (`build/`, mpy-cross's `build/`, `__pycache__/`) are not looked
     into: a tree handed over with planted objects (`--incremental`) or a byte-code cache whose
-    source's mtime and size it matches runs them, as Round 18's mpy-cross does. Two hosts in
-    separate PID namespaces writing one download name in a shared directory can collide on
-    its temporary name.
+    source's mtime and size it matches runs them, as Round 18's mpy-cross does.
   - Round 19 (host): Windows is not a supported host (CI runs Linux and macOS): there,
     `CreateProcess` and `shutil.which` look in the working directory before `PATH`, so a
     `git.exe` or `dfu-util.exe` at a project's top runs; every tool wants resolving to an
@@ -183,13 +176,11 @@ budget for now; these are the free/cheap passes to run first, in order.
     path: a spoofed NTP answer, or an unverified `Date` on a board that does not verify
     TLS, makes check-ins stale at the server until NTP or a verified server corrects it
     (minutes to six hours, never where NTP is blocked and the server unreachable).
-    Host: `--keys-from` follows links in the source's key files; the ROMFS reader
-    copies a slice of the image for each record that points into it; the Azure signer talks to whatever host a record's `uri` names (the
-    SDK checks the challenge from 4.7, now the floor).
+    Host: the ROMFS reader copies a slice of the image for each record that points into it;
+    the Azure signer talks to whatever host a record's `uri` names (the SDK checks the
+    challenge from 4.7, now the floor).
   - Round 14 (host): `flash register --token` sends the
-    token it is given to the server the project names (only the saved one is held back);
-    `project setup` reuses a cached checkout without checking its HEAD is the locked commit (the build's
-    drift check catches it).
+    token it is given to the server the project names (only the saved one is held back).
   - Round 12 (device), each needs a bench: the STM32 stub reads the four places of
     the flash key in one call, so a word torn in the first (power cut while it was
     programmed) fails the read of all four; the RT1062 fuse key's plausibility is checked
@@ -231,9 +222,7 @@ budget for now; these are the free/cheap passes to run first, in order.
     read as behind or ahead on the dashboard (display only; the offer and the auto-pause
     order it by the publish counter). Datalake objects filed before the catalog knew their
     product (before 2026-09-14) are read by no route and wait for retention.
-  - Round 17 (server): the hosted server still takes the leftmost `X-Forwarded-For` entry
-    (`OPENMV_OTA_TRUSTED_PROXY_HOPS` unset until the platform's hop count is measured), so a
-    client names the address it is rate-limited as. The datalake's arrival indexes do not
+  - Round 17 (server): the datalake's arrival indexes do not
     lead with the account: a new owner reading back past a camera's transfer scans the old
     owner's rows for that topic (slow, not a leak).
   - Rounds 13-16 (server): a product a camera was sent to by a pin, and never went to,
@@ -242,9 +231,6 @@ budget for now; these are the free/cheap passes to run first, in order.
     id it has never seen, and the id's later owner cannot pin or unpin until the camera
     checks in. Two accounts registering one id at once, or one account registering past
     its device limit at once, are read-then-write.
-    Also: the stored capability secret wins over a changed environment value; the audit hash
-    joins fields with `|` unescaped and leaves the account out; `list_products` aggregates
-    the whole account to answer one product; migrations are not serialised across instances
-    starting together (one instance runs them on the hosted service; a second needs a
-    session advisory lock that a pooled connection cannot be left holding).
+    Also: the stored capability secret wins over a changed environment value; `list_products` aggregates
+    the whole account to answer one product.
 - **When there is budget** — a targeted pentest of the update + signing chain only.

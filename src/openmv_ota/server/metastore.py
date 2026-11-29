@@ -125,10 +125,15 @@ def _scope(account_id=None, product_id=None, products=None) -> tuple[str, tuple]
 
 
 def _audit_hash(prev: str, ts: str, actor: str, action: str, etype: str, eid: str,
-                payload: str) -> str:
-    return hashlib.sha256(
-        "|".join((prev, ts, actor or "", action, etype or "", eid or "", payload)).encode()
-    ).hexdigest()
+                payload: str, account_id, product_id) -> str:
+    """An audit entry's link in the chain: SHA-256 over its fields as one JSON array. The
+    fields were joined with an unescaped ``|``, so a ``|`` inside one made two different
+    entries hash alike, and the account and product were left out -- an entry could be moved
+    to another account without the chain noticing. JSON keeps each field whole and says
+    which is which."""
+    return hashlib.sha256(json.dumps(
+        [prev, ts, actor or "", action, etype or "", eid or "", payload, account_id or "",
+         product_id], separators=(",", ":")).encode()).hexdigest()
 
 
 # Each entry is a list of DDL statements; its 1-based index is the schema version it defines.
@@ -2600,7 +2605,8 @@ class SqlMetadataStore:
             last = cur.fetchone()
             seq = (last["seq"] + 1) if last else 1
             prev = last["entry_hash"] if last else ""
-            entry = _audit_hash(prev, ts, actor, action, entity_type, entity_id, payload)
+            entry = _audit_hash(prev, ts, actor, action, entity_type, entity_id, payload,
+                                account_id, pid)
             self._run(cur,
                       "INSERT INTO audit (seq, ts, actor, action, entity_type, entity_id, data, "
                       "prev_hash, entry_hash, account_id, product_id) VALUES (?,?,?,?,?,?,?,?,?,?,?)",
@@ -2867,7 +2873,7 @@ class SqlMetadataStore:
         prev = ""
         for r in self.query_all("SELECT * FROM audit ORDER BY seq"):
             expect = _audit_hash(prev, r["ts"], r["actor"], r["action"], r["entity_type"],
-                                 r["entity_id"], r["data"])
+                                 r["entity_id"], r["data"], r["account_id"], r["product_id"])
             if r["prev_hash"] != prev or r["entry_hash"] != expect:
                 return False
             prev = r["entry_hash"]
@@ -2903,10 +2909,14 @@ class PostgresMetadataStore(SqlMetadataStore):
         return (stmt[len(self._POSTGRES_ONLY):]
                 if stmt.startswith(self._POSTGRES_ONLY) else stmt)
 
-    def __init__(self, dsn: str, connect=None, pool=None, pool_size: int = 10):
+    def __init__(self, dsn: str, connect=None, pool=None, pool_size: int = 10,
+                 lock_connect=None):
         # A POOL in production: every request borrows its own connection instead of queueing on
         # one behind a lock (the ceiling this store used to put on the whole server). An injected
-        # ``connect`` (tests) or ``pool`` keeps that seam.
+        # ``connect`` (tests) or ``pool`` keeps that seam; ``lock_connect`` is the migration
+        # lock's own connection (see migrate).
+        self._dsn = dsn
+        self._lock_connect = lock_connect
         if connect is not None:
             super().__init__(connect())
         else:
@@ -2915,6 +2925,42 @@ class PostgresMetadataStore(SqlMetadataStore):
 
     # Any fixed 64-bit number, as long as nothing else in this database takes it.
     _AUDIT_LOCK = 0x6F74615F61756469          # "ota_audi"
+    _MIGRATE_LOCK = 0x6F74615F6D696772        # "ota_migr"
+    _MIGRATE_WAIT_S = 600                     # another instance's migration, waited out this long
+    _MIGRATE_POLL_S = 2
+
+    def migrate(self) -> int:
+        """The base's, ONE INSTANCE AT A TIME. Two instances starting together both ran the
+        pending migrations: the second's ``ADD COLUMN`` met the first's half-done one, and an
+        old instance's write could land between a migration's steps. On a pool the lock is a
+        session advisory lock held by a connection of its own, opened for this and closed after
+        it, so it goes whenever this does -- error, crash or not. A pooled connection left
+        holding one would have stopped every later deploy's migration. A single injected
+        connection (tests) is one session already, and takes no lock."""
+        if self._pool is None:
+            return super().migrate()
+        lock = self._lock_connect() if self._lock_connect is not None else self._lock_conn()
+        try:
+            self._wait_for_migrate_lock(lock)
+            return super().migrate()
+        finally:
+            lock.close()
+
+    def _lock_conn(self):  # pragma: no cover - a real server's own connection
+        import psycopg
+        return psycopg.connect(self._dsn, autocommit=True)
+
+    def _wait_for_migrate_lock(self, conn, sleep=time.sleep, clock=time.monotonic) -> None:
+        """Take the migration lock on ``conn``, waiting out another instance's migration for up
+        to ``_MIGRATE_WAIT_S``; a ServerError past that, naming why the start failed."""
+        deadline = clock() + self._MIGRATE_WAIT_S
+        while not conn.execute("SELECT pg_try_advisory_lock(%s)",
+                               (self._MIGRATE_LOCK,)).fetchone()[0]:
+            if clock() >= deadline:
+                raise ServerError("another instance has held the migration lock for %d s; "
+                                  "is one stuck migrating?" % self._MIGRATE_WAIT_S, exit_code=1)
+            print("migrate: another instance is migrating; waiting", file=sys.stderr, flush=True)
+            sleep(self._MIGRATE_POLL_S)
 
     def _serialize_audit(self, cur) -> None:
         """The audit chain's read-last + insert-next across POOLED connections: a transaction-

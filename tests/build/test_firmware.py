@@ -1559,6 +1559,9 @@ def test_a_project_file_frozen_into_firmware_is_a_file_of_the_project(tmp_path):
         _recovery_ca(_FakeProj(root), _FakeTarget(recovery_ca_bundle=True))
     with pytest.raises(BuildError, match="must be a file inside the project"):
         _project_bytes(_FakeProj(root), "device/openmv_log.py", "device/openmv_log.py")
+    (root / "device" / "openmv_wdt.py").mkdir()                      # a directory of that name
+    with pytest.raises(BuildError, match=r"device/openmv_wdt.py \('device/openmv_wdt.py'\) is a directory, not a file"):
+        _project_bytes(_FakeProj(root), "device/openmv_wdt.py", "device/openmv_wdt.py")
 
 
 def test_a_linked_device_module_fails_the_firmware_build(make_project, monkeypatch, tmp_path):

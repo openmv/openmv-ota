@@ -40,6 +40,38 @@ def pg():
             c.execute("DROP SCHEMA %s CASCADE" % schema)
 
 
+def test_instances_starting_together_migrate_one_at_a_time():
+    """Each a store of its own (its own pool), on one fresh schema, all migrating at once."""
+    import psycopg
+
+    from openmv_ota.server.metastore import _MIGRATIONS, PostgresMetadataStore
+    schema = "t_" + uuid.uuid4().hex[:12]
+    with psycopg.connect(DSN, autocommit=True) as c:
+        c.execute('CREATE SCHEMA "%s"' % schema)
+    sep = "&" if "?" in DSN else "?"
+    dsn = DSN + sep + "options=-csearch_path%3D" + schema
+    stores = [PostgresMetadataStore(dsn, pool_size=2) for _ in range(3)]
+    got, errors = [], []
+
+    def start(st):
+        try:
+            got.append(st.migrate())
+        except Exception as e:                       # noqa: BLE001 - collected, asserted below
+            errors.append(e)
+    try:
+        threads = [threading.Thread(target=start, args=(st,)) for st in stores]
+        for t in threads:
+            t.start()
+        for t in threads:
+            t.join(120)
+        assert errors == [] and got == [len(_MIGRATIONS)] * 3
+    finally:
+        for st in stores:
+            st.close()
+        with psycopg.connect(DSN, autocommit=True) as c:
+            c.execute('DROP SCHEMA "%s" CASCADE' % schema)
+
+
 def _hammer(n_threads, fn):
     errors, results = [], []
     lock = threading.Lock()

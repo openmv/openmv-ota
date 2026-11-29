@@ -584,7 +584,21 @@ def _shared_key_source(keys_from) -> ProjectPaths:
     if not src.trusted_keys.exists() or not src.root_keys.exists():
         raise ProjectError("no key set at %s (looked for %s)"
                            % (src.root, src.trusted_keys.name), exit_code=1)
+    for d in (src.trusted_keys.parent, src.private_keys_dir):
+        if d.is_symlink():
+            raise ProjectError("%s is a link: --keys-from takes only a project's own keys" % d,
+                               exit_code=1)
     return src
+
+
+def _source_bytes(path: Path) -> bytes:
+    """A ``--keys-from`` source file's bytes, when it is a regular file of the source's own. The
+    copy followed links: a source whose ``root_keys.json`` named an SSH key or a cloud
+    credential put that file in this project's ``keys/``, which is committed."""
+    if path.is_symlink() or not path.is_file():
+        raise ProjectError("%s is a link, or not a file: --keys-from copies only a project's "
+                           "own key files" % path, exit_code=1)
+    return path.read_bytes()
 
 
 def _adopt_keys(paths: ProjectPaths, source: Path, boards: list[str],
@@ -611,22 +625,23 @@ def _adopt_keys(paths: ProjectPaths, source: Path, boards: list[str],
 
     from openmv_ota.ota.keys import read_trusted_keys
 
+    trusted, roots = _source_bytes(src.trusted_keys), _source_bytes(src.root_keys)
     entries = [k for k in read_trusted_keys(src.trusted_keys) if not k.revoked]
     ota_ids = [k.key_id for k in entries if k.role == "ota"]
     if not ota_ids:
         raise ProjectError("%s has no usable OTA signing key to share" % src.root, exit_code=1)
 
     paths.trusted_keys.parent.mkdir(parents=True, exist_ok=True)
-    paths.trusted_keys.write_bytes(src.trusted_keys.read_bytes())
-    paths.root_keys.write_bytes(src.root_keys.read_bytes())    # the same roots: one fleet
+    paths.trusted_keys.write_bytes(trusted)
+    paths.root_keys.write_bytes(roots)                         # the same roots: one fleet
     from . import issuer as issuer_mod
     src_issuer = issuer_mod.path_for(src.root)
     if src_issuer.exists():                                    # and the same issuer: one chain
-        issuer_mod.path_for(paths.root).write_bytes(src_issuer.read_bytes())
+        issuer_mod.path_for(paths.root).write_bytes(_source_bytes(src_issuer))
     paths.private_keys_dir.mkdir(parents=True, exist_ok=True)
     copied = 0
     for pem in sorted(src.private_keys_dir.glob("*.pem")):
-        write_private(paths.private_keys_dir / pem.name, pem.read_bytes())
+        write_private(paths.private_keys_dir / pem.name, _source_bytes(pem))
         copied += 1
     if not copied:
         raise ProjectError(
@@ -636,7 +651,7 @@ def _adopt_keys(paths: ProjectPaths, source: Path, boards: list[str],
     warnings: list[str] = []
     src_payload = payload_keys.path_for(src.private_keys_dir)
     if src_payload.exists():
-        write_private(payload_keys.path_for(paths.private_keys_dir), src_payload.read_bytes())
+        write_private(payload_keys.path_for(paths.private_keys_dir), _source_bytes(src_payload))
         try:
             added = payload_keys.ensure_boards(paths.private_keys_dir, boards, passphrase)
         except ProjectError as e:
@@ -1372,6 +1387,16 @@ def setup_project(
     if not gitrepo.is_git_repo(dest):
         dest.parent.mkdir(parents=True, exist_ok=True)
         gitrepo.clone(remote, dest, commit)
+    else:
+        # The cache directory is named for the locked commit, and a checkout moved since (a
+        # `git checkout` in it to try something) was taken as that commit: the build's drift
+        # check caught it, long after setup said it was done.
+        head = gitrepo.head_commit(dest)
+        if head != commit:
+            raise ProjectError(
+                "the cached checkout %s is at %s, not the locked commit %s: check that commit "
+                "out there again (git -C %s checkout %s), or remove the directory"
+                % (dest, (head or "?")[:12], commit[:12], dest, commit), exit_code=1)
     gitrepo.submodule_update(dest)
 
     if install_sdk:
