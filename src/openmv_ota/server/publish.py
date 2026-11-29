@@ -249,7 +249,26 @@ async def publish_release(request: Request, background: BackgroundTasks,
 
     The response carries `release_id`, `product_id`, `version` and the
     `representations` the release covers; keep the `release_id` if you intend to roll
-    it out, pin it, or read its SBOM."""
+    it out, pin it, or read its SBOM.
+
+    A publish holds its upload in memory while it is checked, so only
+    `max_concurrent_publishes` run at once on a server instance; one more is a 503 to try
+    again shortly."""
+    st = request.app.state
+    if st.publishing >= st.settings.max_concurrent_publishes:
+        raise HTTPException(status_code=503, headers={"Retry-After": "30"},
+                            detail="the server is checking %d other publishes; try again in a "
+                                   "minute" % st.publishing)
+    st.publishing += 1                     # one event loop: nothing runs between check and count
+    try:
+        return await _publish(request, background, manifest, image, delta, sbom,
+                              allow_republish, display_name, principal)
+    finally:
+        st.publishing -= 1
+
+
+async def _publish(request, background, manifest, image, delta, sbom, allow_republish,
+                   display_name, principal):
     ms = request.app.state.metastore
     storage = request.app.state.storage
     settings = request.app.state.settings

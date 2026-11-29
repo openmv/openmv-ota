@@ -101,6 +101,9 @@ class ServerSettings(BaseSettings):
     # Parsed whole, under the interpreter lock, at publish and at every advisory scan: a size
     # a tenant chooses is time every other request waits. 5000 components fit in 2 MiB.
     max_sbom_bytes: int = 2 * 1024 * 1024
+    # A publish holds its parts in memory while it checks them (up to the caps above, deltas
+    # included): one instance checks this many at once, and refuses more with a 503.
+    max_concurrent_publishes: int = Field(default=2, ge=1)
 
     capability_ttl: int = 3600             # lifetime of an artifact capability token
     # OpenMV Live: when BOTH are set, every registered device's check-in response carries a

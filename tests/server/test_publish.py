@@ -194,6 +194,25 @@ def test_an_upload_larger_than_the_limit_is_refused_not_read(tmp_path):
     assert _post(app, _manifest(_body(img)), _gz(img)).status_code == 200
 
 
+def test_only_so_many_publishes_are_checked_at_once(tmp_path):
+    """Each publish holds its parts in memory while they are checked (1.7 GiB at the default
+    caps), and nothing bounded how many ran at once. Past the setting: a 503 to try again;
+    a publish that fails still gives its place back."""
+    app, store, storage = _app(tmp_path)
+    c = TestClient(app)
+    img = b"\xA5" * 64
+    app.state.publishing = app.state.settings.max_concurrent_publishes   # that many under way
+    r = c.post("/api/v1/admin/releases", headers=AUTH, files=_files(_manifest(_body(img)), _gz(img)))
+    assert r.status_code == 503 and r.headers["Retry-After"] == "30"
+    assert "try again" in r.json()["detail"] and store.list_releases() == []
+    app.state.publishing = 0
+    bad = c.post("/api/v1/admin/releases", headers=AUTH,
+                 files=_files(_manifest(_body(img, size=1)), _gz(img)))
+    assert bad.status_code == 400 and app.state.publishing == 0
+    ok = c.post("/api/v1/admin/releases", headers=AUTH, files=_files(_manifest(_body(img)), _gz(img)))
+    assert ok.status_code == 200 and app.state.publishing == 0
+
+
 def test_publish_no_token_401(tmp_path):
     app, store, storage = _app(tmp_path)
     img = b"\xA5" * 64

@@ -1587,6 +1587,7 @@ def create_app(settings, *, storage=None, metastore=None, verifier=None, admin_a
             for e in exc.errors()]})
     app.state.storage = storage
     app.state.metastore = metastore
+    app.state.publishing = 0               # publishes being checked now (see publish_release)
     app.state.verifier = verifier
     app.state.admin_auth = admin_auth if admin_auth is not None else TokenAuth(metastore)
     app.state.secret = secret
