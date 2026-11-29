@@ -9,7 +9,7 @@ from openmv_ota.server.auth import hash_token
 from openmv_ota.server.metastore import SqliteMetadataStore
 from openmv_ota.server.settings import ServerSettings
 from openmv_ota.server.storage import LocalArtifactStorage
-from tests.server.test_publish import _Verifier, _body, _files, _gz, _manifest
+from tests.server.test_publish import BID, _Verifier, _body, _files, _gz, _manifest
 
 ACCT = "acct1"
 AUTH = {"Authorization": "Bearer tok"}
@@ -122,3 +122,32 @@ def test_a_deleted_release_takes_its_sbom_with_it(tmp_path):
     assert storage.exists(rel["sbom_key"])
     assert c.delete("/api/v1/admin/releases/%s" % rid, headers=AUTH).status_code == 200
     assert not storage.exists(rel["sbom_key"])
+
+
+def test_a_deleted_release_is_not_the_newest_nor_one_a_camera_is_behind(tmp_path):
+    """The product directory, the fleet summary and the fleet's behind filter measured a camera
+    against a deleted release (one nothing offers), and the directory counted it."""
+    c, store, storage = _app(tmp_path)
+    old = _publish(c, b"\xA5" * 64).json()["release_id"]
+    new = _publish(c, b"\x5A" * 64, pv=0x02010000).json()["release_id"]
+    store.upsert_device(device_id="cam1", product_id=BID, current_payload_version=0x02000000,
+                        current_version="2.0.0", account_id=ACCT)
+    assert c.delete("/api/v1/admin/releases/%s" % new, headers=AUTH).status_code == 200
+    (p,) = store.list_products(account_id=ACCT)
+    assert (p["releases"], p["newest_payload_version"], p["up_to_date"]) == (1, 0x02000000, 1)
+    s = store.fleet_summary(BID, account_id=ACCT)
+    assert s["up_to_date"] == 1
+    assert store.list_devices(account_id=ACCT, behind=True) == []
+    assert [d["device_id"] for d in store.list_devices(account_id=ACCT,
+                                                       up_to_date=True)] == ["cam1"]
+    # every release deleted: still a product (its cameras report its id), with none to count
+    assert c.delete("/api/v1/admin/releases/%s" % old, headers=AUTH).status_code == 200
+    store.execute("DELETE FROM devices")
+    (p,) = store.list_products(account_id=ACCT)
+    assert (p["product_id"], p["releases"], p["newest_version"]) == (BID, 0, None)
+    assert store.has_product(BID, account_id=ACCT)
+    assert not store.has_product(BID + 1, account_id=ACCT)
+    assert not store.has_product(BID, account_id="acct_other")
+    r = c.patch("/api/v1/admin/products/%d/name" % BID, headers=AUTH, json={"name": "Sentry"})
+    assert r.status_code == 200
+    assert store.account_counts([ACCT])[ACCT]["releases"] == 0

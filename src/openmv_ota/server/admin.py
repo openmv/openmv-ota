@@ -2147,8 +2147,7 @@ def declare_product(body: ProductDeclare, request: Request,
     is given) and answers `created: false`."""
     ms = request.app.state.metastore
     _may_product(body.product_id, principal)
-    known = any(p["product_id"] == body.product_id
-                for p in ms.list_products(account_id=principal.account_id))
+    known = ms.has_product(body.product_id, account_id=principal.account_id)
     name = _label(body.display_name)
     if not known or name:
         ms.set_product_name(body.product_id, name, account_id=principal.account_id)
@@ -2169,8 +2168,7 @@ def rename_product(product_id: _PID, body: DeviceName, request: Request,
     name = _label(body.name)
     ms = request.app.state.metastore
     _may_product(product_id, principal)
-    if not any(p["product_id"] == product_id
-               for p in ms.list_products(account_id=principal.account_id)):
+    if not ms.has_product(product_id, account_id=principal.account_id):
         raise HTTPException(status_code=404)
     ms.set_product_name(product_id, name, account_id=principal.account_id)
     ms.append_audit(actor=principal.name, action="product.rename", entity_type="product",
@@ -2188,8 +2186,7 @@ def product_viewer_grant(product_id: _PID, request: Request,
     a server with no datalake answers 503."""
     st = request.app.state
     _may_product(product_id, principal)
-    if not any(p["product_id"] == product_id
-               for p in st.metastore.list_products(account_id=principal.account_id)):
+    if not st.metastore.has_product(product_id, account_id=principal.account_id):
         raise HTTPException(status_code=404)
     grant = datalog_mod.product_grant(st.settings, principal.account_id, product_id)
     if grant is None:

@@ -261,6 +261,30 @@ def test_only_releases_a_device_runs_are_scanned(tmp_path):
     assert ms.list_advisories(account_id="a") == []
 
 
+def test_a_deleted_release_the_fleet_still_runs_keeps_its_findings_unscanned(tmp_path):
+    """Delete takes a release's SBOM with its artifacts, and cameras may still run it. Scanned,
+    the missing SBOM was an `sbom_unreadable` audit row every pass; out of scope, its findings
+    were cleared while the fleet still carried them. Neither: skipped, and kept."""
+    st = _state(tmp_path)
+    ms = st.metastore
+    ms.add_release(release_id="r_run", product_id=7, product="p", version="1.0.0",
+                   payload_version=100, min_platform_version=0, image_sha256="ab", image_size=1,
+                   representations=[], manifest_key="m", image_key="i", account_id="a",
+                   sbom_key="sbom/r_run")
+    ms.upsert_advisories("r_run", [_CVE9], account_id="a")
+    ms.upsert_device(device_id="d1", product_id=7, current_version="1.0.0", account_id="a")
+    ms.delete_release("r_run")
+    scanned = []
+    st.osv = SimpleNamespace(scan=lambda comps: scanned.append(comps) or [])
+    for _ in range(2):
+        assert advisor.scan_account(st, "a")["releases_scanned"] == 0
+    assert scanned == [] and _actions(ms, "advisory.scan") == []
+    assert [a["vuln_id"] for a in ms.list_advisories(account_id="a")] == ["CVE-9"]
+    ms.upsert_device(device_id="d1", product_id=7, current_version="2.0.0", account_id="a")
+    advisor.scan_account(st, "a")                       # the fleet moved off it: cleared
+    assert ms.list_advisories(account_id="a") == []
+
+
 _CVE9 = {"vuln_id": "CVE-9", "component": "mbedtls", "version": "3.5.1", "severity": "high",
          "summary": "s"}
 

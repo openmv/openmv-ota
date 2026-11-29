@@ -1405,11 +1405,12 @@ class SqlMetadataStore:
         # exists for my product"; "up to date" is its complement AMONG devices whose
         # product has published something -- a product with no release leaves its devices
         # in neither set, exactly as the fleet summary's `measured` counts them.
+        # A deleted release is not one a device can be behind: nothing offers it.
         _NEWER = ("EXISTS (SELECT 1 FROM releases r WHERE r.product_id = devices.product_id "
-                  "AND r.account_id = devices.account_id "
+                  "AND r.account_id = devices.account_id AND r.deleted_at IS NULL "
                   "AND r.payload_version > COALESCE(devices.current_payload_version, -1))")
         _ANY_REL = ("EXISTS (SELECT 1 FROM releases r WHERE r.product_id = devices.product_id "
-                    "AND r.account_id = devices.account_id)")
+                    "AND r.account_id = devices.account_id AND r.deleted_at IS NULL)")
         if behind:
             where = _and(where, _NEWER)
         if up_to_date:
@@ -1587,17 +1588,24 @@ class SqlMetadataStore:
     def list_products(self, account_id=None, products=None) -> list[dict]:
         """The account's products: every product id seen on a device or a release, with
         the friendly name from its newest release (None until one is published) and
-        device / release counts. The dashboard's product directory."""
+        device / release counts. The dashboard's product directory.
+
+        The counts and the newest release are of the releases still there; a product whose
+        releases were all deleted is listed all the same (it was published, and its id is
+        still the one its cameras report)."""
         where, params = _scope(account_id, products=products)
+        live, live_params = _live(where, params)
         devs = {r["product_id"]: r["n"] for r in self.query_all(
             "SELECT product_id, COUNT(*) AS n FROM devices " + where + " GROUP BY product_id",
             params)}
+        published = {r["product_id"] for r in self.query_all(
+            "SELECT DISTINCT product_id FROM releases " + where, params)}
         rels = {r["product_id"]: r["n"] for r in self.query_all(
-            "SELECT product_id, COUNT(*) AS n FROM releases " + where + " GROUP BY product_id",
-            params)}
+            "SELECT product_id, COUNT(*) AS n FROM releases " + live + " GROUP BY product_id",
+            live_params)}
         newest = {}                       # product_id -> its newest release's (name, version, pv)
         for r in self.query_all("SELECT product_id, product, version, payload_version FROM releases "
-                                + where + " ORDER BY payload_version DESC", params):
+                                + live + " ORDER BY payload_version DESC", live_params):
             newest.setdefault(r["product_id"], _d(r))
         labels = self.product_names(account_id)
         # devices at or past the newest release: adoption in one figure per product
@@ -1610,7 +1618,7 @@ class SqlMetadataStore:
         # release, so a project appears in the directory the moment it is created --
         # before it has either, which is when a platform wants to name it and bind its
         # first cameras. Declared ids go through the same allow-list as the rest.
-        for pid in {*devs, *rels, *self.declared_products(account_id, products=products)}:
+        for pid in {*devs, *published, *self.declared_products(account_id, products=products)}:
             manifest = (newest.get(pid) or {}).get("product")
             npv = (newest.get(pid) or {}).get("payload_version")
             up = (sum(n for pv, n in by_pv.get(pid, []) if pv is not None and pv >= npv)
@@ -1624,6 +1632,13 @@ class SqlMetadataStore:
                          "newest_payload_version": npv, "up_to_date": up})
         rows.sort(key=lambda p: ((p["product"] or "").lower(), p["product_id"]))
         return rows
+
+    def has_product(self, product_id: int, account_id=None) -> bool:
+        """Whether :meth:`list_products` lists ``product_id`` for this account -- seen on a
+        device or a release, or declared -- without counting the whole account to say so."""
+        where, params = _scope(account_id, product_id)
+        return any(self.query_one("SELECT 1 AS x FROM %s %s LIMIT 1" % (table, where), params)
+                   is not None for table in ("devices", "releases", "products"))
 
     def product_manifest_name(self, product_id: int, account_id=None) -> str | None:
         """The manifest product name already recorded against this product id, or None.
@@ -1729,7 +1744,8 @@ class SqlMetadataStore:
         # so a dashboard can link a running version to its release without a second read
         releases: dict[int, dict] = {}
         newest_pv: dict[int, int] = {}           # product_id -> its newest release's payload version
-        rel_where, rel_params = _scope(account_id, product_id)      # releases have no cohort
+        # releases have no cohort; a deleted one is neither linked to nor measured against
+        rel_where, rel_params = _live(*_scope(account_id, product_id))
         if totals:                               # adoption needs the newest payload version alone
             for r in self.query_all("SELECT product_id, MAX(payload_version) AS pv FROM releases "
                                     + rel_where + " GROUP BY product_id", rel_params):
@@ -2498,7 +2514,8 @@ class SqlMetadataStore:
                                 % marks, tuple(ids)):
             out[r["account_id"]].update(devices=r["n"], last_seen=r["seen"])
         for r in self.query_all("SELECT account_id, COUNT(*) AS n FROM releases "
-                                "WHERE account_id IN (%s) GROUP BY account_id" % marks,
+                                "WHERE deleted_at IS NULL AND account_id IN (%s) "
+                                "GROUP BY account_id" % marks,
                                 tuple(ids)):
             out[r["account_id"]]["releases"] = r["n"]
         for r in self.query_all("SELECT account_id, COUNT(*) AS n FROM rollouts WHERE "
