@@ -638,6 +638,10 @@ _MIGRATIONS: list[list[str]] = [
         "ALTER TABLE releases ADD COLUMN deleted_at TEXT",
         "ALTER TABLE accounts ADD COLUMN storage_limit BIGINT",
     ],
+    [   # v48 -- when a camera's refused check-in was last audited: the day's slot, apart from
+        # when it was last refused (which a stale signature moves and an operator reads)
+        "ALTER TABLE device_registrations ADD COLUMN refusal_audited_at TEXT",
+    ],
 ]
 
 # How long after one refused check-in is audited the next one from the same camera is (see
@@ -648,11 +652,6 @@ REFUSAL_AUDIT_EVERY_S = 24 * 3600
 # (a journal carries 8 entries), and a ceiling for one that is making them up.
 DEVICE_AUDIT_PER_DAY = 48
 
-
-def _a_day_since(when: str) -> bool:
-    """Whether ``when`` (an ISO time this store wrote) is a day ago."""
-    age = datetime.now(timezone.utc) - datetime.fromisoformat(when)
-    return age.total_seconds() >= REFUSAL_AUDIT_EVERY_S
 
 # The most unclaimed boards remembered per account (see migration v35).
 UNCLAIMED_CAP = 50
@@ -2116,22 +2115,31 @@ class SqlMetadataStore:
 
     def note_refused_checkin(self, device_id: str, reason: str) -> bool:
         """A registered camera's check-in carried a signature that didn't verify: count it.
-        Returns True when it is news -- the first refusal, or the first in a day -- so the
-        caller audits that a camera is failing, not every poll of one that keeps failing.
+        Returns True when it is news -- the first refusal, or the first a day after the last
+        one audited -- so the caller audits that a camera is failing, not every poll of one
+        that keeps failing.
 
         Not "a different reason than the last": a refusal needs no key (anyone can name a
         registered camera and send a header that doesn't parse), so two alternating reasons
         made every request news, each one a row in the account's audit trail and a delivery
-        to each of its webhooks. The count and the last reason are still kept on every one."""
-        row = self.query_one("SELECT refused_checkins, last_refused_at FROM device_registrations "
-                             "WHERE device_id = ?", (device_id,))
-        if row is None:
-            return False
-        prev = _d(row)
+        to each of its webhooks. The count and the last reason are still kept on every one.
+
+        A ``stale`` signature (signed at a time too far from ours: a clock that drifted, or a
+        capture replayed) is counted and is never news. It is served as an unsigned check-in,
+        proving no more than none, and taking the day's slot let one replayed capture keep a
+        day of forged signatures out of the audit. The slot is taken in the statement that
+        reads it: two refusals at once take it between them, not each."""
+        now = datetime.now(timezone.utc)
         self.execute("UPDATE device_registrations SET refused_checkins = refused_checkins + 1, "
                      "last_refused_at = ?, last_refusal = ? WHERE device_id = ?",
-                     (_now_iso(), reason, device_id))
-        return not prev["refused_checkins"] or _a_day_since(prev["last_refused_at"])
+                     (now.isoformat(), reason, device_id))
+        if reason == "stale":
+            return False
+        before = (now - timedelta(seconds=REFUSAL_AUDIT_EVERY_S)).isoformat()
+        return self.execute(
+            "UPDATE device_registrations SET refusal_audited_at = ? WHERE device_id = ? "
+            "AND (refusal_audited_at IS NULL OR refusal_audited_at <= ?)",
+            (now.isoformat(), device_id, before)).rowcount == 1
 
     def set_registration_product(self, device_id: str, product_id) -> None:
         """Remember (or, with None, forget) the product a registered camera is in the fleet
