@@ -177,6 +177,31 @@ def render(cfg):
     return "\n".join(lines) + "\n"
 
 
+def write(text):  # pragma: no cover  (device: /flash)  # hil-residual-fn: the file write behind boot.py's `boot: saved the network for recovery` (boot.net_saved); the audit cannot see across the call
+    """Write the settings file: the BACKUP first, so a reset mid-write costs one copy, not both;
+    each write closed and synced, because an unclosed write followed by a reset was lost on the
+    bench."""
+    import os
+    for path in (BACKUP, PATH):
+        with open(path, "w") as f:
+            f.write(text)
+        os.sync()
+
+
+def save_kept(kb, write=write):
+    """Write the settings openmv_ota kept in backup memory (``kb``: openmv_backup) while a
+    watchdog was armed, then forget them; True when there were any. boot.py calls this before
+    the app runs: a reset disarms the watchdog, and only the app arms it again, so this FAT
+    write cannot be bitten. An openmv_backup from before the settings were kept there has no
+    ``network()``, and nothing to write."""
+    cfg = kb.network() if hasattr(kb, "network") else None
+    if not cfg:
+        return False
+    write(render(cfg))
+    kb.set_network(None)
+    return True
+
+
 # --- starting the radio ---------------------------------------------------------
 # A WLAN radio that fails to start does so SILENTLY: active(True) swallows the firmware
 # download's error and the interface stays down, so the first connect() raises EPERM. Seen on

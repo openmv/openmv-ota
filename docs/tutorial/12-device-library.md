@@ -286,7 +286,9 @@ openmv_backup.delete("calibration")
 `get(key, default=None)`, `set(key, value)` and `delete(key)`; a value is anything JSON can
 encode, and `set` writes only when it changes. `capacity()` is how many bytes of JSON the
 store holds, and `set` raises `ValueError` past it. Keys starting with `_` are the OTA
-runtime's.
+runtime's. With a watchdog armed it keeps the Wi-Fi network there, from the first check-in
+until the next boot writes it to the recovery file: 125 bytes for a 9-character name and a
+16-character passphrase, 229 for a 19-character name and a 63-character one.
 
 | Board | Kept in | `capacity()` | Through a power cut (`persistent()`) |
 |---|---|---|---|

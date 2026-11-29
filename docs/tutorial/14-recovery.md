@@ -105,9 +105,13 @@ with `openmv_ota.wifi()`, as the generated `main.py` does, saves that network
 here after its first check-in that reaches the server, so recovery can use it
 with no setup. It writes only when the network or passphrase changed, so a
 device does not rewrite its flash every boot, and a passphrase that never
-reached the server is never saved over one that did. Editing the file by hand
-still works, for a device whose app is gone or never joined Wi-Fi; a running
-app saves its own network over the file again whenever the two differ.
+reached the server is never saved over one that did. With a watchdog armed,
+the network is kept in the board's backup memory instead, and the next boot
+writes the file before the app starts: a write to `/flash` erases flash, and
+nothing can feed the watchdog through an erase. A board with no backup store
+(an OpenMV Cam RT1062 before v6) saves nothing while armed. Editing the file by
+hand still works, for a device whose app is gone or never joined Wi-Fi; a
+running app saves its own network over the file again whenever the two differ.
 
 Recovery tries the configured interface first but not only: a board with an
 Ethernet cable is always worth one DHCP attempt (it needs nothing from the

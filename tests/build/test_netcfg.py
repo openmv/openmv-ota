@@ -204,3 +204,32 @@ def test_join_wlan_sleeps_with_the_device_clock_by_default(monkeypatch):
     monkeypatch.setattr(time, "sleep_ms", slept.append, raising=False)
     nc.join_wlan(_Radio([OSError(1)]), "lab", "pw", lambda msg: None)
     assert slept == [nc._RADIO_SETTLE_MS]
+
+
+class _Kept:
+    """openmv_backup's network pair, in RAM."""
+
+    def __init__(self, cfg):
+        self.cfg = cfg
+
+    def network(self):
+        return self.cfg
+
+    def set_network(self, cfg):
+        self.cfg = cfg
+
+
+def test_boot_writes_the_network_kept_while_a_watchdog_was_armed_then_forgets_it():
+    kept = _Kept({"interface": "wifi", "wifi.ssid": "Home", "wifi.psk": nc.obfuscate("pw", UID),
+                  "ipv4": "dhcp"})
+    written = []
+    assert nc.save_kept(kept, written.append)
+    assert kept.cfg is None
+    assert nc.settings(nc.parse(written[0]), UID)["psk"] == "pw"   # the file recovery reads
+    assert not nc.save_kept(kept, written.append) and len(written) == 1
+
+
+def test_an_openmv_backup_without_the_pair_has_nothing_kept():
+    """boot.py is frozen with this module; openmv_backup comes with the image, maybe an older one."""
+    written = []
+    assert not nc.save_kept(object(), written.append) and written == []

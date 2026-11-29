@@ -54,10 +54,6 @@ budget for now; these are the free/cheap passes to run first, in order.
   first use. The HIL RT1062 is an earlier unit (nothing answers at 0x50-0x57), so the backend
   has run only against a fake bus. Run its set/get/power-cycle round trip on a v6 unit, and put
   one on the fleet.
-- **The N6 on Wi-Fi is bitten as a check-in closes** — with a 100 ms watchdog armed, the
-  N6's Wi-Fi leg reset right after `checkin: closed`, before any install, on every boot
-  (`watchdog_hold` dispatched there). The fleet runs armed scenarios on the N6's primary
-  interface (Ethernet) only, so nothing else covers it.
 - **The N6 resets on byte writes to its backup SRAM** — `machine.mem_backup(0)` there is a byte
   memoryview, and slice writes through it reset the board within 200 writes, while word stores
   never did. `openmv_backup` stores words. Report it upstream, with the measurement.

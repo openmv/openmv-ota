@@ -978,6 +978,21 @@ def _main(cfg):  # pragma: no cover  (hardware / QEMU only)
             sys.stdout.write(answer + "\n")  # hil-residual: answered during `flash factory`, before a HIL run's capture starts; the flash's own "keys made/present" report proves it
             time.sleep_ms(100)  # hil-residual: same branch as the line above
         log.info("boot: keys %s" % answer)
+    # THE NETWORK run() KEPT WHILE A WATCHDOG WAS ARMED (openmv_ota._save_network): written here,
+    # before the app, because a reset disarms the watchdog and only the app arms it again.
+    # The module goes again after: what it read stays out of the app's heap until the app asks.
+    try:
+        import openmv_netcfg               # frozen on a board with a network: none, nothing loaded
+        import openmv_backup               # the image's (romfs)
+        try:
+            if openmv_netcfg.save_kept(openmv_backup):
+                log.info("boot: saved the network for recovery")
+        finally:
+            sys.modules.pop("openmv_backup", None)  # hil-residual: every network boot; a forgotten module logs nothing (boot.ready after it proves the boot went on)
+    except ImportError:  # hil-residual: a board with no network (the M4), or an image without openmv_backup
+        pass  # hil-residual: same branch as the line above
+    except Exception as e:  # hil-residual: a /flash that will not take the write; kept for the next boot
+        log.warning("boot: could not save the network for recovery (%r)" % (e,))  # hil-residual: same branch as the line above
     log.info("boot: ready, running app")
 
 
