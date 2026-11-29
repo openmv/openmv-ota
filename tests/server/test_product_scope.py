@@ -78,6 +78,22 @@ def test_the_fleet_views_are_filtered_too(tmp_path):
     assert counts["__default__"] == 1
 
 
+def test_a_limited_token_does_not_list_the_accounts_declared_labels(tmp_path):
+    """A declared label has no product: listed to every limited token, a platform's customer
+    read the labels the platform made for its other customers."""
+    c, store = _app(tmp_path)
+    store.create_cohort("customer-b-dock", account_id=ACCOUNT)
+    whole = {r["cohort"] for r in c.get("/api/v1/admin/cohorts", headers=WHOLE).json()["cohorts"]}
+    limited = {r["cohort"]
+               for r in c.get("/api/v1/admin/cohorts", headers=LIMITED).json()["cohorts"]}
+    assert "customer-b-dock" in whole and "customer-b-dock" not in limited
+    store.execute("UPDATE devices SET cohort = 'customer-b-dock' WHERE device_id = ?",
+                  ("dev_%d" % MINE,))
+    limited = {r["cohort"]
+               for r in c.get("/api/v1/admin/cohorts", headers=LIMITED).json()["cohorts"]}
+    assert "customer-b-dock" in limited                  # a label its own devices carry
+
+
 def test_another_products_entities_are_404_not_403(tmp_path):
     """404, never 403: a limited credential must not be able to use the error to learn
     which product ids exist, any more than it could across accounts."""

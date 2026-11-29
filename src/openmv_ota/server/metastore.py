@@ -1806,14 +1806,17 @@ class SqlMetadataStore:
                                              "by_product": {}})
             c["devices"] += r["devices"]
             c["by_product"][str(r["product_id"])] = r["devices"]
-        # declared-but-empty labels (created ahead of their first device) show with 0
-        # NOT product-scoped: a declared cohort label has no product column. The device
-        # counts above are what a limited token must not see beyond its products, and
-        # those are already filtered; a label is just a name.
-        dwhere, dparams = _scope(account_id)
-        for r in self.query_all("SELECT cohort FROM cohorts " + dwhere + " ORDER BY cohort",
-                                dparams):
-            out.setdefault(r["cohort"], {"cohort": r["cohort"], "devices": 0, "by_product": {}})
+        # declared-but-empty labels (created ahead of their first device) show with 0 -- to
+        # a whole-account credential only. A declared label has no product column, so it
+        # cannot be scoped: on a platform that models each customer as a product, every
+        # customer's token listed every other customer's labels (a site name, a customer
+        # name). A product-limited token sees the labels its products' devices and pins use.
+        if products is None:
+            dwhere, dparams = _scope(account_id)
+            for r in self.query_all("SELECT cohort FROM cohorts " + dwhere + " ORDER BY cohort",
+                                    dparams):
+                out.setdefault(r["cohort"], {"cohort": r["cohort"], "devices": 0,
+                                             "by_product": {}})
         # pins, per (product, cohort): the holdback half of what a cohort is for
         for c in out.values():
             c["pins"] = {}
