@@ -459,8 +459,11 @@ COVERAGE = {
     "install: reject vetting": "install.reject_vet",         # anti-rollback/board/platform rejected
     "install: reject sha": "install.reject_sha",             # post-erase integrity gate: image sha256 mismatch
     "run: install held back": "run.held",                    # a failed image waits out its hold
-    "wifi: kept the network for recovery": "wifi.kept",      # armed: it waits in backup memory...
-    "boot: saved the network for recovery": "boot.net_saved",  # ...and the next boot writes it
+    # An armed app keeps its network in backup memory (`wifi: kept the network for recovery`) and
+    # the next boot writes it. The keeping runs in the harness's provisioning boot, before any
+    # scored window opens, so it is no marker: the boot's write, which writes only what was kept,
+    # is the witness for both.
+    "boot: saved the network for recovery": "boot.net_saved",
     "install: TLS up": "install.tls",                    # a verified TLS socket to the server
     "install: fetched body": "install.fetched",          # a 2xx download body (manifest/image)
     "install: manifest accepted": "install.manifest_ok",  # sig + board/version/platform vetting passed
@@ -896,6 +899,10 @@ SCENARIOS["watchdog"] = dict(
     # On Wi-Fi the armed app also starts with no recovery file (bench_main_py), so its first
     # check-in saves the network with the watchdog armed: kept in backup memory, and written by
     # the boot after it ({net_kept}). That write, made in the check-in, bit the N6 every boot.
+    # The keeping (`wifi: kept`) is the golden's provisioning boot, before the scored window
+    # opens; the window's first boot writes it (`boot.net_saved`), and boot writes only what was
+    # kept, so that one marker witnesses both. Measured: #195's AE3 leg kept at 21:53:57, in
+    # setup, and was failed for `wifi.kept` missing from the window.
     expect=SCENARIOS["delta"]["expect"] + ["wdt.armed", "{net_kept}"],
     forbid=SCENARIOS["delta"]["forbid"] + ["app.wdt_reset"],
 )
@@ -1233,7 +1240,7 @@ def scenario_markers(board, key, then=False):
                 out.add("sync.skip" if "coproc_boot" in BOARDS[board] else "sync.none")
             elif n == "{net_kept}":
                 if BOARDS[board]["network"] == "wifi":
-                    out.update(("wifi.kept", "boot.net_saved"))
+                    out.add("boot.net_saved")
             elif n == "boot.read" and not xip:
                 continue
             else:

@@ -957,7 +957,7 @@ def _remember_network():  # pragma: no cover  (device: /flash)  # hil-residual-f
                 import openmv_backup
                 if openmv_backup.capacity():
 
-                    def keep(cfg):  # hil-residual-fn: the armed save, witnessed by its caller's `wifi: kept the network for recovery` (wifi.kept)
+                    def keep(cfg):  # hil-residual-fn: the armed save, witnessed by the next boot's `boot: saved the network for recovery` (boot.net_saved), which writes only what this kept
                         with _wdt_relax():        # the JSON encode allocates; a collect is fed
                             openmv_backup.set_network(cfg)
             except ImportError:
