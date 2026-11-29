@@ -717,14 +717,22 @@ def create_rollout(body: RolloutCreate, request: Request,
         raise HTTPException(status_code=400, detail="provide percent, stages or ramp")
     rid = new_id("ro")
 
+    superseded: list[str] = []
+
     def supersede():
         # One active per (account, product, cohort): the active one is superseded, and so is
         # any paused one, which a resume would otherwise have put back beside this one.
         for prior in ms.live_rollouts(product_id, body.cohort, account_id=account_id):
             ms.update_rollout(prior["rollout_id"], state="paused", pause_reason="superseded")
+            superseded.append(prior["rollout_id"])
+
+    def audit_superseded(by):
+        # after the insert decided: audited (and webhooked) before it, a create that lost the
+        # cohort twice named, as what superseded them, a rollout that never existed
+        for prior_id in superseded:
             ms.append_audit(actor=principal.name, action="rollout.superseded",
-                            entity_type="rollout", entity_id=prior["rollout_id"],
-                            data={"by": rid}, account_id=account_id, product_id=product_id)
+                            entity_type="rollout", entity_id=prior_id, data={"by": by},
+                            account_id=account_id, product_id=product_id)
 
     def add() -> bool:
         return ms.add_rollout(rollout_id=rid, release_id=body.release_id, product_id=product_id,
@@ -738,8 +746,10 @@ def create_rollout(body: RolloutCreate, request: Request,
     if not add():
         supersede()
         if not add():
+            audit_superseded(None)            # paused all the same, by a create that did not land
             raise HTTPException(status_code=409, detail="another rollout went active for this "
                                 "product and cohort while this one was created -- try again")
+    audit_superseded(rid)
     ms.append_audit(actor=principal.name, action="rollout.create", entity_type="rollout",
                     entity_id=rid, data={"release_id": body.release_id, "cohort": body.cohort,
                                          "percent": start_percent,
@@ -811,7 +821,11 @@ def patch_rollout(rollout_id: str, body: RolloutPatch, request: Request,
     # create superseding it in between was otherwise undone -- a resume left two active, a
     # pause by hand made it resumable. Nor beside another active rollout of its cohort (a
     # resume that one went active ahead of): the database refuses a second.
-    if not ms.update_rollout(rollout_id, if_state=ro["state"], **changes, **stage,
+    # On a ramp, also only while it is at the stage it was read at: the soak's auto-raise
+    # moving it on in between had a hand change land on the stage it left (a raise skipped
+    # from the old stage, a resume restarting the new stage's window from the old counts).
+    guard = {"if_stage": ro["stage_index"]} if ro.get("stages") else {}
+    if not ms.update_rollout(rollout_id, if_state=ro["state"], **guard, **changes, **stage,
                              **({"pause_reason": "operator" if body.state == "paused" else None}
                                 if body.state is not None else {})):
         raise HTTPException(status_code=409, detail="the rollout changed while this was "

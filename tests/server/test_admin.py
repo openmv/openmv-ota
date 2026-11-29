@@ -539,6 +539,30 @@ def test_a_create_that_loses_the_cohort_twice_is_a_409(tmp_path):
     assert r.status_code == 409 and "try again" in r.json()["detail"]
 
 
+def test_a_create_audits_what_it_superseded_by_the_rollout_that_landed(tmp_path):
+    """The supersede was audited (and webhooked) before the insert: a create that lost the
+    cohort twice had named, as what superseded the old rollout, one that never existed."""
+    app, store = _app(tmp_path)
+    _seed_release(store, rid="rel0")
+    _seed_release(store, rid="rel1", pv=0x02010000)
+    c = TestClient(app)
+    old = c.post("/api/v1/admin/rollouts", headers=AUTH,
+                 json={"release_id": "rel0", "percent": 5}).json()["rollout_id"]
+    add = store.add_rollout
+    store.add_rollout = lambda **kw: False
+    assert c.post("/api/v1/admin/rollouts", headers=AUTH,
+                  json={"release_id": "rel1", "percent": 5}).status_code == 409
+    sup = [e for e in store.read_audit() if e["action"] == "rollout.superseded"]
+    assert [(e["entity_id"], e["data"]) for e in sup] == [(old, {"by": None})]
+    store.add_rollout = add
+    store.update_rollout(old, state="active", pause_reason=None)
+    new = c.post("/api/v1/admin/rollouts", headers=AUTH,
+                 json={"release_id": "rel1", "percent": 5}).json()["rollout_id"]
+    sup = [e for e in store.read_audit() if e["action"] == "rollout.superseded"]
+    assert sup[-1]["entity_id"] == old and sup[-1]["data"] == {"by": new}
+    assert store.get_rollout(new) is not None
+
+
 def _raced_patch(store, rid, race):
     """The store, with ``race`` landing between the PATCH's read of ``rid`` and its write."""
     read = store.get_rollout
@@ -1778,6 +1802,22 @@ def test_hand_raise_on_a_ramp_skips_to_the_stage_it_reaches(tmp_path):
     assert "stage_attempted_base" not in b
     upd = [e for e in store.read_audit() if e["action"] == "rollout.update"][-1]
     assert upd["data"] == {"percent": 30, "stage": 1}
+
+
+def test_a_hand_change_does_not_land_on_a_stage_the_ramp_has_left(tmp_path):
+    """Decided on a read at stage 0, a raise to 30 landing after the soak's auto-raise moved the
+    ramp on would rewrite its stage and stage window from the old read."""
+    app, store = _app(tmp_path)
+    _seed_release(store)
+    c = TestClient(app)
+    rid = _ramp_rollout(c)
+    _raced_patch(store, rid, lambda: store.update_rollout(rid, if_state="active", if_stage=0,
+                                                          percent=25, stage_index=1))
+    r = c.patch("/api/v1/admin/rollouts/" + rid, headers=AUTH, json={"percent": 30})
+    assert r.status_code == 409 and "read it again" in r.json()["detail"]
+    assert store.get_rollout(rid)["stage_index"] == 1
+    b = c.patch("/api/v1/admin/rollouts/" + rid, headers=AUTH, json={"percent": 30}).json()
+    assert b["percent"] == 30 and b["ramp"]["stage"] == 1      # read again, it goes through
 
 
 def test_hand_raise_within_a_stage_keeps_its_soak(tmp_path):
