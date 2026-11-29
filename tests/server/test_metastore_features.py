@@ -336,6 +336,8 @@ def test_fleet_bases_scopes_by_account():
     s.upsert_device(device_id="d2", product_id=1, current_payload_version=1,
                     body_sha256="aa" * 32, account_id="acctB")
     assert [r["devices"] for r in s.fleet_bases(1, account_id="acctA")] == [1]
+    # the root's account is '': a falsy id read as "no filter" handed it every tenant's fleet
+    assert s.fleet_bases(1, account_id="") == []
 
 
 def test_upsert_device_keeps_the_last_reported_body_sha():

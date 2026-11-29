@@ -1299,7 +1299,7 @@ class SqlMetadataStore:
             "AND release_id = ? ORDER BY cohort",
             (release.get("account_id", ""), release["product_id"], release["release_id"]))]
 
-    def fleet_bases(self, product_id=None, account_id="", products=None) -> list[dict]:
+    def fleet_bases(self, product_id=None, account_id=None, products=None) -> list[dict]:
         """The distinct (payload_version, body_sha256) bases the fleet is RUNNING, with device
         counts -- the answer to "which delta bases must this release cover?". Grouped by exact
         bytes, not just version: two groups for one version means a republish split the fleet,
@@ -1308,7 +1308,7 @@ class SqlMetadataStore:
         if product_id is not None:
             where.append("product_id = ?")
             args.append(product_id)
-        if account_id:
+        if account_id is not None:               # '' is an account too (the root's)
             where.append("account_id = ?")
             args.append(account_id)
         if products is not None:                 # a product-limited credential
