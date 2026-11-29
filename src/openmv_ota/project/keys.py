@@ -93,6 +93,27 @@ def _root_key(paths: ProjectPaths, root: Path, key_passphrase_file):
                            "certificates, and nothing can take its place" % root_pem_name(0)) from None
 
 
+def _check_certified(trusted: list, root_priv) -> None:
+    """Every key in ``trusted`` holds a certificate root 0 signed, for itself, of its role's
+    kind -- checked against the root's private key, not the committed ``root_keys.json``.
+    ``keys/trusted_keys.json`` is a committed file anyone with the repository can edit, and the
+    steps that certify (``retire``, ``add``, ``provision``) sign what it lists and read the
+    epoch from it: a key slipped in there would otherwise come out certified by the root."""
+    from openmv_ota.ota import certificate
+    from openmv_ota.ota.keys import public_point_hex
+    kinds = {"ota": certificate.KIND_OTA, "factory": certificate.KIND_FACTORY}
+    root0 = {0: bytes.fromhex(public_point_hex(root_priv.public_key()))}
+    for k in trusted:
+        try:
+            c = certificate.verify(bytes.fromhex(k.cert), root0)
+            if c.pubkey.hex() != k.pubkey.lower() or c.kind != kinds.get(k.role):
+                raise OtaError("its certificate is for another key or role")
+        except (OtaError, ValueError) as e:
+            raise ProjectError("key 0x%04x in keys/trusted_keys.json is not one root 0 "
+                               "certified (%s): the file was changed outside openmv-ota; "
+                               "restore it from version control" % (k.key_id, e)) from None
+
+
 def _ota_index(trusted: list, signing_key_id: int) -> tuple[list[int], int]:
     ota_ids = sorted(k.key_id for k in trusted if k.role == "ota")
     if signing_key_id not in ota_ids:
@@ -149,6 +170,7 @@ def provision_backend(root: Path, provisioner, *, n_factory: int, n_ota: int,
     _config, existing, paths = _load(root)
     alg = algorithm_for(existing[0].alg)
     phrase, root_priv = _root_key(paths, root, key_passphrase_file)
+    _check_certified(existing, root_priv)            # the epoch it moves above is read from it
     trusted, records, signing_key_id = provision_external_key_set(
         alg, n_factory, n_ota, provisioner, root_priv, epoch=current_epoch(existing) + 1)
     write_trusted_keys(paths.trusted_keys, trusted)
@@ -254,6 +276,7 @@ def retire_revoked(root: Path, *, key_passphrase_file=None) -> tuple[int, list[i
     if not any(k.role == "ota" for k in live):
         raise ProjectError("every OTA key is revoked: nothing would be left to sign a release")
     _phrase, root_priv = _root_key(paths, root, key_passphrase_file)
+    _check_certified(trusted, root_priv)
     certify(root_priv, 0, live, epoch=epoch + 1)
     write_trusted_keys(paths.trusted_keys, trusted)
     return epoch + 1, retired
@@ -294,6 +317,7 @@ def add_keys(root: Path, *, n_ota: int = 0, n_factory: int = 0, provisioner=None
                                                                     role, first))
         plan += [(first + i, role) for i in range(count)]
     phrase, root_priv = _root_key(paths, root, key_passphrase_file)
+    _check_certified(trusted, root_priv)
     new: list = []
     pems: dict[str, bytes] = {}
     records = read_backends(root)
