@@ -917,6 +917,12 @@ SCENARIOS["watchdog_hold"] = dict(
     desc="watchdog ENABLED: an image fails its sha256 -> its failure kept in backup memory -> the "
          "next boot holds it back",
     app="wdt",
+    # PINNED, so the offer outlives the failure. The camera reports its hold at the next check-in,
+    # the server counts it and pauses a rollout whose cameras fail -- with one camera, the bench's
+    # rollout. Only that first check-in was still offered, so a manifest fetch the WINC lost there
+    # (OPENMV4P, PR #194) left nothing to hold back. A pin overrides the rollout and keeps
+    # offering: what the device's own hold is there for.
+    pin=True,
     expect=SCENARIOS["corrupt_sha"]["expect"] + ["wdt.armed", "run.held"],
     forbid=SCENARIOS["corrupt_sha"]["forbid"] + ["app.wdt_reset"],
 )
@@ -3969,6 +3975,38 @@ def device_record():
     return items
 
 
+def _admin(method, path, body=None):
+    """One call to the bench server's admin API, as device_record() makes it."""
+    import ssl
+    import urllib.request
+    ctx = ssl.create_default_context(cafile=CFG["ca_node"])
+    ctx.check_hostname = False
+    ctx.verify_mode = ssl.CERT_NONE
+    req = urllib.request.Request(CFG["server"] + "/api/v1/admin" + path, method=method,
+                                 data=None if body is None else json.dumps(body).encode(),
+                                 headers={"Authorization": "Bearer " + CFG["token"],
+                                          "Content-Type": "application/json"})
+    return json.load(urllib.request.urlopen(req, context=ctx, timeout=15))
+
+
+def pin_device(devid, version):
+    """Pin the camera to the release just published as ``version`` (the newest of that name)."""
+    rels = _admin("GET", "/releases?limit=50").get("releases", [])
+    rid = next(r["release_id"] for r in rels if r.get("version") == version)
+    _admin("PATCH", "/devices/%s/pin" % devid, {"release_id": rid})
+    log("pin: %s -> %s (%s)" % (devid[:12], version, rid))
+
+
+def unpin_device(devid):
+    """Clear the camera's pin: a pin overrides every rollout, so one left by a scenario would
+    steer every scenario after it on this leg's server. Best effort: a scenario that pins
+    nothing must not fail on it."""
+    try:
+        _admin("PATCH", "/devices/%s/pin" % devid, {"release_id": None})
+    except Exception as e:
+        log("pin: could not clear %s (%s)" % (devid[:12], e))
+
+
 def device_id():
     """This unit's hardware id (matches the server's device record), read off the board."""
     rc, out = device_exec('import openmv_ota; print("DEVID", openmv_ota.identity().get("device_id"))')
@@ -4539,6 +4577,7 @@ def main():
                 devid = device_id()
             trace["device_id"] = devid
             log("device_id: " + devid)
+            unpin_device(devid)                  # every scenario, including the ones that publish nothing
             if args.scenario == "coproc":        # dirty partition 1 so sync() APPLIES (not skips)
                 phase("dirty_coproc", dirty_coproc_partition)
             # DEFERRED UNTIL AFTER THE WINDOW'S RESET -- see the after_reset note in run_cycle.
@@ -4555,6 +4594,8 @@ def main():
                 def publish():                   # noqa: E306  (runs inside run_cycle, post-reset)
                     phase("publish", lambda: publish_update(args.board, pub_version,
                                                             spec["publish"]))
+                    if spec.get("pin"):
+                        pin_device(devid, pub_version)
                     trace["metrics"] = artifact_sizes(args.board)  # sizes -> ota_metrics report
             # THE MARKER UART MUST BE ALIVE BEFORE THE SCORED WINDOW OPENS. Every scenario is scored
             # on lines from this stream; if it is dead, the run takes its full timeout and then
