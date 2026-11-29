@@ -1322,8 +1322,11 @@ def regression_scenarios(board, network):
         # the ceiling-read bug (a 256 KiB allocation to read a 68 KiB installer, fatal without
         # external SDRAM) and the marker-UART faults that made a healthy board look dead. Every one
         # of those is fixed, so the premise they were dropped on is stale. Measure again.
+        # `watchdog_hold` as everywhere `corrupt_sha` and `watchdog` both run: these are STM32H7s
+        # with backup SRAM, where the hold is kept.
         return ["delta", "full", "rollback", "corrupt", "corrupt_sha",
-                "bad_sig", "bad_key", "bad_version", "watchdog", "watchdog_recover"]
+                "bad_sig", "bad_key", "bad_version", "watchdog", "watchdog_hold",
+                "watchdog_recover"]
     scs = ["delta", "full", "rollback", "corrupt", "corrupt_sha", "bad_sig", "bad_key",
            "bad_version", "retire", "reinstall"]
     # no_slot BEFORE the watchdog group. It has no golden flash of its own: it seeds its marker file

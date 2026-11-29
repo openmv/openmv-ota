@@ -542,7 +542,8 @@ def test_the_arduino_boards_run_the_negative_paths_again():
     `watchdog` is in on measurement (Nicla 291 s, Portenta 1117 s); only the H7 Plus is held out.
     """
     got = ota_cycle.regression_scenarios("ARDUINO_PORTENTA_H7", "wifi")
-    for restored in ("rollback", "corrupt", "corrupt_sha", "bad_version", "watchdog"):
+    for restored in ("rollback", "corrupt", "corrupt_sha", "bad_version", "watchdog",
+                     "watchdog_hold"):
         assert restored in got, restored
     assert ota_cycle.regression_scenarios("ARDUINO_NICLA_VISION", "wifi") == got
     # the secondary interface stays delta-only, as for every board
