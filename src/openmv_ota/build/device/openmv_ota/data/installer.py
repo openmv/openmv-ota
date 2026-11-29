@@ -1708,7 +1708,13 @@ class _ResumingBody(io.IOBase):
         100 ms watchdog window on the H7 Plus's 4 MB SDRAM heap, which bit every full
         install it ran armed, a few chunks into the write. A delta's patch is small enough
         to get through. So the byte read is an index store, and _Body is read 256 bytes at
-        a time; _Decrypt does the same."""
+        a time; _Decrypt does the same.
+
+        EACH REFILL FEEDS THE WATCHDOG. One ``DeflateIO.readinto()`` is one C call that makes
+        a Python read per compressed byte, and only this layer sees those reads go by. On
+        the N6 one costs 25 us (measured, encrypted): a 4 KB chunk of incompressible image
+        was a 102 ms unfed span, past its 100 ms window, so its armed full install was
+        bitten in the first chunks. A feed per 256 bytes bounds the span by what was read."""
         lo = self._lo
         if lo == self._hi:
             if len(buf) >= _BODY_BUF:
@@ -1730,6 +1736,7 @@ class _ResumingBody(io.IOBase):
 
     def _recv(self, buf):
         while True:
+            self._feed()
             try:
                 n = self._body.readinto(buf)
             except Exception as e:                    # socket drop, or a short/truncated body
@@ -1787,8 +1794,9 @@ class _Decrypt(io.IOBase):
     manifest says rather than where a padding byte we just decrypted claims. Reading
     stops at the block holding that byte."""
 
-    def __init__(self, src, key, iv, size, aes):
+    def __init__(self, src, key, iv, size, aes, feed=_noop):
         self._src = src
+        self._feed = feed                     # once per refill (see _ResumingBody.readinto)
         self._dec = aes(key, _AES_CBC, iv)
         self._ct_left = (size + _AES_BLOCK - 1) & ~(_AES_BLOCK - 1)   # whole blocks owed
         self._left = size                     # plaintext bytes still to hand upward
@@ -1831,6 +1839,7 @@ class _Decrypt(io.IOBase):
         want = _DEC_CHUNK if self._ct_left > _DEC_CHUNK else self._ct_left
         mv = self._cmv
         got = 0
+        self._feed()
         while got < want:
             n = self._src.readinto(mv[got:want])
             if not n:
@@ -1874,17 +1883,17 @@ def _unwrap_key(enc, payload_keys, aes, content_key=None):
     raise ValueError("no payload key for this image (have %s)" % sorted(payload_keys))
 
 
-def _decrypting(body, enc, payload_keys, aes, content_key=None):
+def _decrypting(body, enc, payload_keys, aes, content_key=None, feed=_noop):
     """Wrap ``body`` so what comes out of it is the artifact. ``enc`` is the signed
     manifest's encryption block; ``payload_keys`` are the constants this firmware was
-    built with."""
+    built with; ``feed`` is called once per ciphertext refill."""
     if enc.get("alg") != "aes-256-cbc":
         raise ValueError("unsupported payload encryption %s" % enc.get("alg"))
     size = enc.get("size")
     if not isinstance(size, int) or size < 0:
         raise ValueError("bad encrypted payload size %s" % (size,))
     return _Decrypt(body, _unwrap_key(enc, payload_keys, aes, content_key),
-                    binascii.unhexlify(enc["iv"]), size, aes)
+                    binascii.unhexlify(enc["iv"]), size, aes, feed)
 
 
 def _open_body(image_url, ca_pem, socket, ssl, feed):
@@ -2848,7 +2857,7 @@ def run(manifest_url, ca_pem, cfg, lockbox=None):  # pragma: no cover
             # still re-opens at a byte offset neither layer has to know about.
             import cryptolib
             body = _decrypting(body, enc, getattr(cfg, "PAYLOAD_KEYS", {}), cryptolib.aes,
-                               content_key)
+                               content_key, feed)
             log.info("install: decrypting")   # the marker a HIL run sees on this path
         # Collect BEFORE building the decompress chain, unconditionally: DeflateIO
         # allocates its whole inflate window in one piece (4 KiB on small-window

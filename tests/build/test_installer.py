@@ -602,6 +602,18 @@ def test_resuming_body_reads_a_byte_without_slicing_and_resumes_where_it_left_of
     assert calls == [0, 500, 1200]
 
 
+def test_each_refill_of_the_body_feeds_the_watchdog():
+    # One DeflateIO.readinto() is ONE C call that makes a Python read per compressed byte; only
+    # this layer sees those reads go by, so it feeds once per refill. The N6 spent 102 ms unfed
+    # in one 4 KB call without it, past its 100 ms window.
+    data = bytes(range(256)) * 16
+    fed = []
+    body = inst("_ResumingBody")("u", None, None, None, lambda: fed.append(1), _DropSock(),
+                                 _DropBody(data))
+    assert _drain_bytes(body) == data
+    assert len(fed) >= len(data) // inst("_BODY_BUF")
+
+
 def test_a_read_as_big_as_the_buffer_skips_it(monkeypatch):
     data = bytes(range(256)) * 4
     body, _ = _resuming(monkeypatch, data, [None])
@@ -2110,6 +2122,20 @@ def test_a_one_byte_read_of_the_artifact_does_not_slice():
     ciphertext, enc = payload.encrypt_artifact(artifact, keys)
     stream = inst("_decrypting")(_Dribble(ciphertext, 100), enc, keys, _HostAes)
     assert _drain_bytes(stream) == artifact
+
+
+def test_each_ciphertext_refill_feeds_the_watchdog():
+    """The same feed for an image read from a file, where no body sits under the decrypt."""
+    from openmv_ota.ota import payload
+
+    artifact = bytes(range(256)) * 16
+    keys = {1: payload.new_key()}
+    ciphertext, enc = payload.encrypt_artifact(artifact, keys)
+    fed = []
+    stream = inst("_decrypting")(_Dribble(ciphertext, 100), enc, keys, _HostAes, None,
+                                 lambda: fed.append(1))
+    assert _drain_bytes(stream) == artifact
+    assert len(fed) >= len(artifact) // inst("_DEC_CHUNK")
 
 
 def test_decryption_costs_the_same_memory_whatever_the_image_is():
