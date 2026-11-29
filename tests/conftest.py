@@ -197,7 +197,8 @@ def make_firmware(tmp_path):
                     "#define IMLIB_ENABLE_QRCODES\n#define IMLIB_ENABLE_DATAMATRICES\n"
                     "#define IMLIB_ENABLE_BARCODES\n#define IMLIB_ENABLE_FIND_DISPLACEMENT\n"
                     "#define IMLIB_ENABLE_FIND_LBP\n#define IMLIB_ENABLE_LINPOLAR\n"
-                    "#define IMLIB_ENABLE_LOGPOLAR\n#define IMLIB_ENABLE_GET_SIMILARITY\n#endif\n")
+                    "#define IMLIB_ENABLE_LOGPOLAR\n#define IMLIB_ENABLE_GET_SIMILARITY\n"
+                    "#define IMLIB_ENABLE_AGAST\n#define IMLIB_ENABLE_DESCRIPTOR\n#endif\n")
             if board == "OPENMV2":       # 88 bytes short as an OTA firmware
                 (d / "imlib_config.h").write_text(
                     "#ifndef __IMLIB_CONFIG_H__\n#define __IMLIB_CONFIG_H__\n"

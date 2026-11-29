@@ -499,7 +499,7 @@ def _refuse_dropped_calls(app_dir: Path, board: str) -> None:
     dropped = boards_mod.get_board(board).ota_firmware_drops
     if not dropped or not app_dir.is_dir():
         return
-    methods = set(dropped.values())
+    methods = {m for names in dropped.values() for m in names.split()}   # one define, maybe several
     hits: list[str] = []
     for f in sorted(app_dir.rglob("*.py")):
         try:
