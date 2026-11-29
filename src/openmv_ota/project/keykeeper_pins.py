@@ -3,12 +3,14 @@
 Trust starts at ``[ota].keykeeper_pin`` (a generation, from ``openmv-ota keykeeper pin``) and
 moves forward only along the chain, each generation signed by the one before it
 (:mod:`openmv_ota.keykeeper.ring`). ``project keys keykeeper sync`` fetches the chain -- from the update
-server, which is fine: it can't forge a link -- verifies it from the newest generation this project
-already trusts, and keeps it here:
+server, which is fine: it can't forge a link -- verifies it from that pin, from the newest
+generation this project already trusts on, and keeps it here:
 
     keys/keykeeper.json     {"pin": "<the generation in effect when last synced>", "chain": [...]}
 
-So the pin follows keykeeper's rotations with no commit and no CLI release per rotation. A project
+So the pin follows keykeeper's rotations with no config change and no CLI release per rotation.
+The kept file is read as a cache, never as an anchor: every sync and every build verifies its
+chain from the configured pin again. A project
 on the hosted OpenMV Cloud needs no ``keykeeper_pin`` at all: syncing from the hosted server starts
 from :data:`HOSTED_KEYKEEPER_PIN`, built in. A build
 seals to the generation in effect now, and refuses once the kept chain has no next generation
@@ -67,13 +69,12 @@ def _kept_before_digests(root) -> ProjectError | None:
                         "`openmv-ota project keys keykeeper sync`" % (path_for(root), state["pin"]))
 
 
-def trusted_pin(root, config_pin: str, server_url: str = "") -> str:
-    """The newest generation this project trusts: the synced one, else the configured one, else
-    -- for the hosted server -- :data:`HOSTED_KEYKEEPER_PIN`."""
+def anchor_pin(config_pin: str, server_url: str = "") -> str:
+    """Where this project's trust in keykeeper starts: the configured pin, else -- for the
+    hosted server -- :data:`HOSTED_KEYKEEPER_PIN`. Never the kept file's pin: that file is
+    committed, and anyone who can rewrite it could name a chain of their own (see
+    :func:`_from_anchor`)."""
     from openmv_ota.client.config import DEFAULT_SERVER_URL
-    state = _read(root)
-    if state is not None:
-        return state["pin"]
     if config_pin:
         return config_pin
     if server_url.rstrip("/") == DEFAULT_SERVER_URL:
@@ -82,14 +83,30 @@ def trusted_pin(root, config_pin: str, server_url: str = "") -> str:
                        "from your keykeeper")
 
 
+def _from_anchor(chain: list, anchor: str, kept: str | None) -> list[Generation]:
+    """``chain``'s generations, verified from ``anchor``, from the ``kept`` pin on (trust moves
+    forward only). The kept pin must be a generation of that chain: a file whose pin a chain
+    from the anchor does not reach is refused, not trusted from its own pin."""
+    gens = verify_chain(chain, anchor)
+    if kept is None:
+        return gens
+    pins = [g.pin() for g in gens]
+    if kept not in pins:
+        raise KeykeeperError("the kept pin %s is not a generation the chain from the configured "
+                             "pin reaches" % kept)
+    return gens[pins.index(kept):]
+
+
 def sync(root, config_pin: str, chain: list, now: datetime | None = None,
          server_url: str = "") -> list[Generation]:
     """Verify ``chain`` (fetched from ``server_url``) from the trusted pin and keep it, advancing
     the pin to the generation in effect now. Raises if the chain doesn't extend what this project
     already trusts."""
     now = now or datetime.now(timezone.utc)
+    anchor = anchor_pin(config_pin, server_url)
+    state = _read(root)
     try:
-        gens = verify_chain(chain, trusted_pin(root, config_pin, server_url))
+        gens = _from_anchor(chain, anchor, state["pin"] if state else None)
         pin = current(gens, now).pin()
     except KeykeeperError as e:
         old = _kept_before_digests(root)
@@ -104,16 +121,17 @@ def sync(root, config_pin: str, chain: list, now: datetime | None = None,
     return gens
 
 
-def sealing_generation(root, now: datetime | None = None) -> Generation:
-    """The generation a release built now is sealed to. Raises, saying to sync, when there is no
-    kept chain or it is a rotation behind."""
+def sealing_generation(root, config_pin: str = "", now: datetime | None = None) -> Generation:
+    """The generation a release built now is sealed to: of the kept chain, verified from the
+    configured pin (the hosted one when none is set) each time, not from the file's own pin.
+    Raises, saying to sync, when there is no kept chain or it is a rotation behind."""
     now = now or datetime.now(timezone.utc)
     state = _read(root)
     if state is None:
         raise ProjectError("per-camera encryption needs keykeeper's keys: run `openmv-ota "
                            "project keys keykeeper sync` first")
     try:
-        gens = verify_chain(state["chain"], state["pin"])
+        gens = _from_anchor(state["chain"], config_pin or HOSTED_KEYKEEPER_PIN, state["pin"])
         gen = current(gens, now)
     except KeykeeperError as e:
         raise _kept_before_digests(root) or ProjectError("%s: %s" % (path_for(root), e)) from None

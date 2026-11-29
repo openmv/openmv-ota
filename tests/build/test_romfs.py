@@ -1853,6 +1853,9 @@ def _per_camera(root, tmp_path, *, sync=True):
     desk_keys.create(root, "bench-1", os.environ["OPENMV_OTA_KEY_PASSPHRASE"])
     ring = Ring(tmp_path / "kk", "kk-pass")
     ring.init(datetime.now(timezone.utc))
+    # self-hosted: trust in keykeeper starts at the pin the project configures
+    toml.write_text(toml.read_text().replace(
+        "[ota]\n", '[ota]\nkeykeeper_pin = "%s"\n' % ring.genesis_pin(), 1))
     if sync:
         keykeeper_pins.sync(root, ring.genesis_pin(), ring.chain())
     return ring
