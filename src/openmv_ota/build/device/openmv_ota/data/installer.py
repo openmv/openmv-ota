@@ -1652,6 +1652,14 @@ def _open(url, ca_pem, socket, ssl, feed=_noop, max_redirects=5, start=0):  # pr
             # image. Fail cleanly -- the caller reboots and the next poll starts over.
             sock.close()
             raise OSError("resume unsupported: HTTP %d for a Range request" % code)
+        if start and not headers.get(b"content-range", b"").startswith(
+                ("bytes %d-" % start).encode()):
+            # A 206 from somewhere else in the entity: spliced in, those bytes go to the
+            # decompressor as the next ones and the image is only refused at its digest, after
+            # the whole slot was written. Refused here, before a byte of it.
+            sock.close()
+            raise OSError("resume: Content-Range %r does not start at byte %d"
+                          % (headers.get(b"content-range"), start))
         log.debug("install: fetched body")
         return sock, _make_body(reader, headers)
     raise OSError("too many redirects")
