@@ -46,10 +46,12 @@ def resolve_firmware_version(repo: Path) -> FirmwareVersion:
             "could not find %s in %s" % (", ".join(missing), _HEADER)
         )
     try:
-        return FirmwareVersion(
-            int(defines["OMV_FIRMWARE_VERSION_MAJOR"], 0),
-            int(defines["OMV_FIRMWARE_VERSION_MINOR"], 0),
-            int(defines["OMV_FIRMWARE_VERSION_PATCH"], 0),
-        )
+        parts = [int(defines[m], 0) for m in _MACROS]
     except ValueError:
         raise ProjectError("non-integer OMV_FIRMWARE_VERSION_* in %s" % _HEADER) from None
+    # Each is one byte of the packed code (FirmwareVersion.code): a 256 carried into the field
+    # above it, and a camera compared its min_platform_version against a different version.
+    bad = [m for m, v in zip(_MACROS, parts, strict=True) if not 0 <= v <= 255]
+    if bad:
+        raise ProjectError("%s in %s is outside 0-255" % (", ".join(bad), _HEADER))
+    return FirmwareVersion(*parts)
