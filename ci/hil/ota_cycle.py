@@ -908,8 +908,9 @@ SCENARIOS["watchdog"] = dict(
 # camera downloaded, erased and wrote a release that failed it on every boot, about one a minute.
 # On a board with backup memory the record is kept there (openmv_backup) -- a memory write -- so
 # the boot after the fallback must hold the image back, the watchdog armed throughout. Built on
-# corrupt_sha, one full-image attempt that the sha256 gate refuses, not on `corrupt`: its delta
-# demotes to a second attempt, and on the OPENMV4P that attempt's write was bitten (see TODO.md).
+# corrupt_sha, one full-image attempt that the sha256 gate refuses: it is also the only armed
+# scenario that writes a FULL image (watchdog's install is a delta), the path whose garbage bit
+# the OPENMV4P until the one-byte reads DeflateIO makes of its source stopped allocating.
 SCENARIOS["watchdog_hold"] = dict(
     SCENARIOS["corrupt_sha"],
     desc="watchdog ENABLED: an image fails its sha256 -> its failure kept in backup memory -> the "

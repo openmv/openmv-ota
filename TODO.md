@@ -54,12 +54,6 @@ budget for now; these are the free/cheap passes to run first, in order.
   first use. The HIL RT1062 is an earlier unit (nothing answers at 0x50-0x57), so the backend
   has run only against a fake bus. Run its set/get/power-cycle round trip on a v6 unit, and put
   one on the fleet.
-- **The H7 Plus is bitten in the attempt after a demote** — with a 100 ms watchdog armed, a
-  tampered delta failed its integrity at 90%, was demoted to the full image, and the board was
-  bitten about 2 s into that attempt's write (`watchdog_hold` as first built, PR #194's fleet
-  run). The hold caught it: the next boot held the image back. The cause has not been isolated
-  on the bench. The first attempt's socket was closed with its body unread, which can starve the
-  WINC; an automatic collect in an unfed gap is the other candidate.
 - **The N6 resets on byte writes to its backup SRAM** — `machine.mem_backup(0)` there is a byte
   memoryview, and slice writes through it reset the board within 200 writes, while word stores
   never did. `openmv_backup` stores words. Report it upstream, with the measurement.

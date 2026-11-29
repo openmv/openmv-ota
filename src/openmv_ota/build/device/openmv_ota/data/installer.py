@@ -1658,6 +1658,7 @@ def _open(url, ca_pem, socket, ssl, feed=_noop, max_redirects=5, start=0):  # pr
 
 
 _RESUME_MAX_STALLS = 10   # consecutive re-opens that deliver ZERO new bytes -> genuinely stuck
+_BODY_BUF = 256           # _ResumingBody's read buffer (see its readinto)
 
 
 class _ResumingBody(io.IOBase):
@@ -1692,10 +1693,42 @@ class _ResumingBody(io.IOBase):
         self._url, self._ca = url, ca_pem
         self._socket, self._ssl, self._feed = socket, ssl, feed
         self._sock, self._body = sock, body
-        self._pos = 0            # compressed bytes already delivered to the decoder
+        self._pos = 0            # compressed bytes already received (into _buf or the caller's)
         self._stalls = 0
+        self._buf = bytearray(_BODY_BUF)
+        self._mv = memoryview(self._buf)
+        self._lo = self._hi = 0  # the unread bytes are _buf[_lo:_hi]
 
     def readinto(self, buf):
+        """BUFFERED, AND A ONE-BYTE READ ALLOCATES NOTHING. ``deflate.DeflateIO`` reads its
+        source ONE BYTE per call, and every slice of a memoryview is a new object: through
+        _Body and _Reader (or _Decrypt above them), measured on the unix port, that was
+        51 KB of garbage per KB of image. Over a full image that is an automatic
+        collect every couple of seconds, and a collect is one unfed pause -- past the
+        100 ms watchdog window on the H7 Plus's 4 MB SDRAM heap, which bit every full
+        install it ran armed, a few chunks into the write. A delta's patch is small enough
+        to get through. So the byte read is an index store, and _Body is read 256 bytes at
+        a time; _Decrypt does the same."""
+        lo = self._lo
+        if lo == self._hi:
+            if len(buf) >= _BODY_BUF:
+                return self._recv(buf)                # a big read (_Decrypt's) skips the copy
+            self._hi = self._recv(self._mv)
+            self._lo = lo = 0
+            if not self._hi:
+                return 0
+        if len(buf) == 1:
+            buf[0] = self._buf[lo]
+            self._lo = lo + 1
+            return 1
+        n = self._hi - lo
+        if n > len(buf):
+            n = len(buf)
+        buf[:n] = self._mv[lo:lo + n]
+        self._lo = lo + n
+        return n
+
+    def _recv(self, buf):
         while True:
             try:
                 n = self._body.readinto(buf)
@@ -1761,6 +1794,8 @@ class _Decrypt(io.IOBase):
         self._left = size                     # plaintext bytes still to hand upward
         self._cbuf = bytearray(_DEC_CHUNK)    # ciphertext window
         self._pbuf = bytearray(_DEC_CHUNK)    # its plaintext
+        self._cmv = memoryview(self._cbuf)    # their views, made once (see _ResumingBody.readinto)
+        self._pmv = memoryview(self._pbuf)
         self._have = 0
         self._off = 0
         self.hold = None                      # see open_chain: a placeholder, let go on the first read
@@ -1776,11 +1811,17 @@ class _Decrypt(io.IOBase):
             self._fill()
             if self._have == 0:
                 return 0
+        off = self._off
+        if len(buf) == 1:                     # DeflateIO's read: see _ResumingBody.readinto
+            buf[0] = self._pbuf[off]
+            self._off = off + 1
+            self._have -= 1
+            return 1
         n = self._have
         if n > len(buf):
             n = len(buf)
-        buf[:n] = memoryview(self._pbuf)[self._off:self._off + n]
-        self._off += n
+        buf[:n] = self._pmv[off:off + n]
+        self._off = off + n
         self._have -= n
         return n
 
@@ -1788,7 +1829,7 @@ class _Decrypt(io.IOBase):
         if self._left <= 0:
             return
         want = _DEC_CHUNK if self._ct_left > _DEC_CHUNK else self._ct_left
-        mv = memoryview(self._cbuf)
+        mv = self._cmv
         got = 0
         while got < want:
             n = self._src.readinto(mv[got:want])
@@ -1797,7 +1838,7 @@ class _Decrypt(io.IOBase):
                 # a truncated download, not the end of anything.
                 raise ValueError("encrypted image ended early")
             got += n
-        self._dec.decrypt(mv[:want], memoryview(self._pbuf)[:want])
+        self._dec.decrypt(mv[:want], self._pmv[:want])
         self._ct_left -= want
         self._off = 0
         self._have = want if want < self._left else self._left

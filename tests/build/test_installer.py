@@ -570,6 +570,50 @@ def test_resuming_body_reconnects_at_the_consumed_offset(monkeypatch):
     assert calls == [0, 500, 1200]                   # resumed exactly where it left off
 
 
+class _ByteBuf:
+    """A one-byte read buffer that takes only an index store, as DeflateIO's is used. A slice
+    store is refused: on MicroPython every slice is a new object, and DeflateIO reads its
+    source once per compressed byte."""
+
+    def __init__(self):
+        self.b = None
+
+    def __len__(self):
+        return 1
+
+    def __setitem__(self, i, v):
+        assert isinstance(i, int), "a one-byte read must not slice"
+        self.b = v
+
+
+def _drain_bytes(stream):
+    out, buf = bytearray(), _ByteBuf()
+    while stream.readinto(buf):
+        out.append(buf.b)
+    return bytes(out)
+
+
+def test_resuming_body_reads_a_byte_without_slicing_and_resumes_where_it_left_off(monkeypatch):
+    # DeflateIO's own read pattern, across two reconnects: the bytes come out whole and in order,
+    # and the Range offsets count what was RECEIVED (into the buffer), not what was handed up
+    data = bytes(range(256)) * 8
+    body, calls = _resuming(monkeypatch, data, [500, 700, None])
+    assert _drain_bytes(body) == data
+    assert calls == [0, 500, 1200]
+
+
+def test_a_read_as_big_as_the_buffer_skips_it(monkeypatch):
+    data = bytes(range(256)) * 4
+    body, _ = _resuming(monkeypatch, data, [None])
+    n = inst("_BODY_BUF")
+    buf = bytearray(n)
+    assert body.readinto(buf) == n and bytes(buf) == data[:n]
+    assert body._hi == 0                             # straight into the caller's buffer
+    assert body.readinto(bytearray(3)) == 3          # a small one fills the buffer...
+    assert body._hi == n
+    assert _drain(body) == data[n + 3:]              # ...and the rest follows it in order
+
+
 def test_resuming_body_is_unbounded_while_progressing(monkeypatch):
     # many drops, but each delivers bytes -> must keep going, NOT hit a retry cap. An attempt cap
     # would abandon a slow-but-working link for being slow rather than for being broken.
@@ -2053,6 +2097,19 @@ def test_the_artifact_comes_back_out_of_the_stream_byte_for_byte():
     out = _drain(stream)
     assert out == artifact                               # no padding bytes, no short read
     assert gzip.decompress(out) == b"slot image bytes" * 61
+
+
+def test_a_one_byte_read_of_the_artifact_does_not_slice():
+    """DeflateIO's read pattern: one byte per call, over the whole artifact."""
+    import gzip
+
+    from openmv_ota.ota import payload
+
+    artifact = gzip.compress(b"slot image bytes" * 61, mtime=0)
+    keys = {1: payload.new_key()}
+    ciphertext, enc = payload.encrypt_artifact(artifact, keys)
+    stream = inst("_decrypting")(_Dribble(ciphertext, 100), enc, keys, _HostAes)
+    assert _drain_bytes(stream) == artifact
 
 
 def test_decryption_costs_the_same_memory_whatever_the_image_is():
