@@ -12,6 +12,12 @@ file's own history has the longer design notes behind each line.
   recovered on the bench. The camera now rebuilds its network stack, then reboots, instead of
   sitting dead. Left: find what held sockets open in the field (a bench H7 Plus is soaking on the
   hosted cloud).
+- **AE3: an armed watchdog bites about once in 500 check-ins** — the 100 ms window, inside one
+  check-in's connect, TLS handshake or sign (between `identity: ready` and `checkin: signed`),
+  under the caller's relax. Found on #195's AE3 leg (2026-11-29, 22:05:58), which polled 137
+  times instead of the usual 44 and took one bite; the ten runs before it polled about 440
+  times armed and took none. Opt-in only (the watchdog is off by default, and in the AE3 pilot
+  app). Bench it: which call holds, and whether relax()'s ISR is serviced inside it.
 - **Device lockdown** — debug-port and boot protection for the N6, the AE3 and the RT1062
   (residual-threats: planned; not offered on the STM32H7 boards); until then bench/bus
   access is accepted. It is also what makes a camera's
