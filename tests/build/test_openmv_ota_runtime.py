@@ -873,6 +873,20 @@ def test_an_unchanged_network_writes_nothing():
                           nc) is None
 
 
+def test_with_a_watchdog_armed_the_network_is_kept_for_the_next_boot_not_written():
+    """A FAT write erases flash, and relax() cannot feed through an erase: on the N6 the 100 ms
+    watchdog bit inside this write after every first check-in, and left /flash's root directory
+    erased. Armed, the settings go to backup memory; boot.py writes them before the app runs."""
+    cfg = {"interface": "wifi", "wifi.ssid": "Home"}
+    written, kept = [], []
+    assert rt._save_network(cfg, False, written.append, kept.append) == "saved"
+    assert written == [cfg] and kept == []
+    assert rt._save_network(cfg, True, written.append, kept.append) == "kept"
+    assert written == [cfg] and kept == [cfg]                 # no second FAT write
+    assert rt._save_network(cfg, True, written.append, None) is None   # no store: not saved
+    assert written == [cfg]
+
+
 def test_a_new_password_keeps_the_same_network_s_static_address():
     nc = _nc()
     cfg = nc.parse("interface = wifi\nwifi.ssid = Home\nwifi.psk = old\nipv4 = static\n"

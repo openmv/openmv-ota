@@ -1209,7 +1209,7 @@ def _release_sealing(p, release: str) -> dict:
     from openmv_ota.project import desk_keys, keykeeper_pins
 
     try:
-        gen = keykeeper_pins.sealing_generation(p.root)
+        gen = keykeeper_pins.sealing_generation(p.root, p.config.keykeeper_pin)
         desks = [e.to_dict() for e in desk_keys.read(p.root)]
         key = payload.new_key()
         sealed = lockbox.seal_release(key, account=p.config.account_id, desks=desks,

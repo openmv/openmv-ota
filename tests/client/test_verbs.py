@@ -646,6 +646,14 @@ def test_account_lifecycle_verbs(tmp_path, monkeypatch, capsys):
     assert main(["client", "account", "limit", "--account-id", "acctA", "--unlimited"]) == 0
     assert "device limit: unlimited" in capsys.readouterr().out
     assert store.get_account("acctA")["device_limit"] is None
+    assert main(["client", "account", "storage-limit", "--account-id", "acctA",
+                 "--mib", "1024"]) == 0
+    assert "storage limit: 1024.0 MiB (0.0 MiB kept)" in capsys.readouterr().out
+    assert store.storage_limit("acctA") == 1 << 30
+    assert main(["client", "account", "storage-limit", "--account-id", "acctA",
+                 "--unlimited"]) == 0
+    assert "storage limit: no limit" in capsys.readouterr().out
+    assert store.storage_limit("acctA") is None
     assert main(["client", "account", "deactivate", "--account-id", "acctA"]) == 0
     assert "deactivated" in capsys.readouterr().out and store.get_account("acctA")["active"] == 0
     assert main(["client", "account", "activate", "--account-id", "acctA"]) == 0
@@ -749,7 +757,9 @@ def test_every_client_verb_accepts_json(capsys):
         return (r.stdout or "") + (r.stderr or "")
 
     def subs(t):
-        m = re.search(r"\{([a-z,_]+)\}", t)
+        # a verb may carry a hyphen (`storage-limit`): without it in the class the group's
+        # choices did not match, and `client account` read as a verb with none under it
+        m = re.search(r"\{([a-z,_-]+)\}", t)
         return m.group(1).split(",") if m else []
 
     cmds = []
@@ -1883,3 +1893,31 @@ def test_a_download_leaves_another_hosts_save_alone(tmp_path):
     assert (tmp_path / "x.bin").read_bytes() == b"mine"
     assert theirs.read_bytes() == b"another host's save, mid-write"
     assert sorted(p.name for p in tmp_path.iterdir()) == [theirs.name, "x.bin"]
+
+
+def test_release_delete_and_storage(wired, capsys):
+    store, _ = wired
+    store.add_release(release_id="rel1", product_id=BID, product="P", version="2.0.0",
+                      payload_version=0x02000000, min_platform_version=0, image_sha256="ab" * 32,
+                      image_size=1, representations=[{"format": "full", "url": "x", "size": 1}],
+                      manifest_key="m", image_key="i", stored_bytes=3 << 20)
+    assert main(["client", "storage"]) == 0
+    assert "releases keep 3.0 MiB (no limit)" in capsys.readouterr().out
+    assert main(["client", "release", "delete", "--release-id", "rel1"]) == 0
+    assert "release rel1 deleted: 3.0 MiB freed" in capsys.readouterr().out
+    assert main(["client", "storage", "--json"]) == 0
+    assert '"used_bytes": 0' in capsys.readouterr().out
+    assert main(["client", "release", "delete", "--release-id", "nope"]) != 0
+    assert "error:" in capsys.readouterr().err
+
+
+def test_storage_shows_the_limit(wired, capsys, monkeypatch):
+    from openmv_ota.client import api as api_mod
+    monkeypatch.setattr(api_mod.Api, "storage", lambda self: {"used_bytes": 1 << 20,
+                                                              "limit_bytes": 4 << 20})
+    assert main(["client", "storage"]) == 0
+    assert "releases keep 1.0 MiB of 4.0 MiB" in capsys.readouterr().out
+    monkeypatch.setattr(api_mod.Api, "storage",
+                        lambda self: (_ for _ in ()).throw(__import__(
+                            "openmv_ota.client.errors", fromlist=["ClientError"]).ClientError("x")))
+    assert main(["client", "storage"]) != 0

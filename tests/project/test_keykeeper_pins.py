@@ -27,8 +27,7 @@ def test_sync_walks_from_the_configured_pin_and_keeps_the_chain(tmp_path, ring):
     root = tmp_path / "proj"
     gens = kp.sync(root, ring.genesis_pin(), ring.chain(), NOW)
     assert [g.key_id for g in gens] == [1, 2]
-    assert kp.trusted_pin(root, "ignored once synced") == gens[0].pin()
-    assert kp.sealing_generation(root, NOW).key_id == 1
+    assert kp.sealing_generation(root, ring.genesis_pin(), NOW).key_id == 1
 
 
 def test_the_pin_follows_rotations_with_no_config_change(tmp_path, ring):
@@ -36,11 +35,11 @@ def test_the_pin_follows_rotations_with_no_config_change(tmp_path, ring):
     kp.sync(root, ring.genesis_pin(), ring.chain(), NOW)
     later = NOW + timedelta(days=31)                 # generation 2 in effect, none announced
     with pytest.raises(ProjectError, match="rotated since this project last synced"):
-        kp.sealing_generation(root, later)
+        kp.sealing_generation(root, ring.genesis_pin(), later)
     ring.extend(later, period_days=30)               # keykeeper announces generation 3
-    kp.sync(root, "", ring.chain(), later)
-    assert kp.trusted_pin(root, "").startswith("2:")
-    assert kp.sealing_generation(root, later).key_id == 2
+    kp.sync(root, ring.genesis_pin(), ring.chain(), later)
+    assert kp._read(root)["pin"].startswith("2:")
+    assert kp.sealing_generation(root, ring.genesis_pin(), later).key_id == 2
 
 
 def test_a_chain_that_doesn_t_extend_the_pin_is_refused(tmp_path, ring):
@@ -49,20 +48,19 @@ def test_a_chain_that_doesn_t_extend_the_pin_is_refused(tmp_path, ring):
     other = Ring(tmp_path / "rogue", "pass")
     other.init(NOW)
     with pytest.raises(ProjectError, match="doesn't verify from this project's pin"):
-        kp.sync(root, "", other.chain(), NOW)
+        kp.sync(root, ring.genesis_pin(), other.chain(), NOW)
     with pytest.raises(ProjectError, match="no keykeeper pin"):
-        kp.trusted_pin(tmp_path / "fresh", "")
+        kp.anchor_pin("")
     with pytest.raises(ProjectError, match="project keys keykeeper sync"):
-        kp.sealing_generation(tmp_path / "fresh", NOW)
+        kp.sealing_generation(tmp_path / "fresh", ring.genesis_pin(), NOW)
 
 
 def test_a_hosted_project_starts_from_the_built_in_pin(tmp_path, ring):
     from openmv_ota.client.config import DEFAULT_SERVER_URL
-    assert kp.trusted_pin(tmp_path / "fresh", "", DEFAULT_SERVER_URL + "/") == \
-        kp.HOSTED_KEYKEEPER_PIN
-    assert kp.trusted_pin(tmp_path / "fresh", "1:ab", DEFAULT_SERVER_URL) == "1:ab"   # config wins
+    assert kp.anchor_pin("", DEFAULT_SERVER_URL + "/") == kp.HOSTED_KEYKEEPER_PIN
+    assert kp.anchor_pin("1:ab", DEFAULT_SERVER_URL) == "1:ab"            # config wins
     with pytest.raises(ProjectError, match="no keykeeper pin"):
-        kp.trusted_pin(tmp_path / "fresh", "", "https://ota.example")    # self-hosted: set one
+        kp.anchor_pin("", "https://ota.example")                          # self-hosted: set one
     with pytest.raises(ProjectError, match="doesn't verify from this project's pin"):
         kp.sync(tmp_path / "proj", "", ring.chain(), NOW, server_url=DEFAULT_SERVER_URL)
 
@@ -73,10 +71,10 @@ def test_a_damaged_file_says_so(tmp_path, ring):
     for text in ("[]", '{"pin": 1, "chain": []}'):
         kp.path_for(root).write_text(text, encoding="utf-8")
         with pytest.raises(ProjectError, match="damaged"):
-            kp.trusted_pin(root, "")
+            kp.sync(root, ring.genesis_pin(), ring.chain(), NOW)
     kp.path_for(root).write_text('{"pin": "1:00", "chain": []}', encoding="utf-8")
     with pytest.raises(ProjectError, match="isn't in the chain"):
-        kp.sealing_generation(root, NOW)
+        kp.sealing_generation(root, ring.genesis_pin(), NOW)
 
 
 def test_the_config_reads_the_switch_and_the_pin():
@@ -120,10 +118,31 @@ def test_a_file_kept_before_pins_named_the_record_says_to_delete_it(tmp_path, ri
     assert state["pin"].startswith("2:")
     state["pin"] = ":".join(state["pin"].split(":")[:2])          # what such a file holds
     kp.path_for(root).write_text(json.dumps(state))
-    for call in (lambda: kp.sync(root, "", ring.chain(), later),
-                 lambda: kp.sealing_generation(root, later)):
+    for call in (lambda: kp.sync(root, ring.genesis_pin(), ring.chain(), later),
+                 lambda: kp.sealing_generation(root, ring.genesis_pin(), later)):
         with pytest.raises(ProjectError, match="kept before keykeeper pins named the whole "
                                                "record.*Delete it and run"):
             call()
     kp.path_for(root).unlink()                                   # ...and once it is gone
     assert kp.sync(root, ring.genesis_pin(), ring.chain(), later)[-1].key_id == 3
+
+
+def test_the_kept_file_is_never_its_own_anchor(tmp_path, ring):
+    """keys/keykeeper.json is committed. Read as an anchor, a rewrite of it -- another
+    keykeeper's chain under its own pin -- had every later build seal releases to a key the
+    rewriter holds, and every later sync follow that chain."""
+    import json
+    root = tmp_path / "proj"
+    kp.sync(root, ring.genesis_pin(), ring.chain(), NOW)
+    rogue = Ring(tmp_path / "rogue", "pass")
+    rogue.init(NOW, period_days=30)
+    rogue_pin = kp.verify_chain(rogue.chain(), rogue.genesis_pin())[0].pin()
+    kp.path_for(root).write_text(json.dumps({"pin": rogue_pin, "chain": rogue.chain()}))
+    with pytest.raises(ProjectError, match="isn't the one pinned"):
+        kp.sealing_generation(root, ring.genesis_pin(), NOW)
+    with pytest.raises(ProjectError, match="doesn't verify from this project's pin"):
+        kp.sync(root, ring.genesis_pin(), rogue.chain(), NOW)
+    # a genuine chain with a kept pin it does not reach is refused the same way
+    kp.path_for(root).write_text(json.dumps({"pin": rogue_pin, "chain": ring.chain()}))
+    with pytest.raises(ProjectError, match="not a generation the chain from the configured"):
+        kp.sealing_generation(root, ring.genesis_pin(), NOW)

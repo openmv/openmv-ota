@@ -397,6 +397,11 @@ def _is_redirect(code):
 # check-in reader applies (openmv_ota._RESP_HEADERS_MAX). Headers are KEPT in a dict here, so an
 # uncapped run of distinct names is heap sized by the server; a sane one sends a handful.
 _HEADERS_MAX = 64
+# The headers anything here reads -- the body's framing (_make_body), a redirect, a resume,
+# recovery's clock -- and the only ones kept. A line is up to the reader's whole buffer, so 64
+# kept were up to 256 KiB of heap the server chose; these are five.
+_KEEP_HEADERS = (b"transfer-encoding", b"content-length", b"location", b"content-range",
+                 b"date")
 
 
 def _digits(s, hex_ok):
@@ -546,7 +551,8 @@ class _Reader:
 
 def _read_response(reader):
     """Read the status line + headers from ``reader``; return ``(code, headers)`` with
-    header names lowercased. Leaves ``reader`` positioned at the body."""
+    header names lowercased, keeping only those in ``_KEEP_HEADERS``. Leaves ``reader``
+    positioned at the body."""
     code = _parse_status(reader.readline())
     log.debug("install: status line")
     headers = {}
@@ -560,7 +566,9 @@ def _read_response(reader):
             raise ValueError("response sent over %d headers" % _HEADERS_MAX)
         i = line.find(b":")
         if i >= 0:
-            headers[line[:i].strip().lower()] = line[i + 1:].strip()
+            name = line[:i].strip().lower()
+            if name in _KEEP_HEADERS:
+                headers[name] = line[i + 1:].strip()
     return code, headers
 
 
@@ -1652,6 +1660,14 @@ def _open(url, ca_pem, socket, ssl, feed=_noop, max_redirects=5, start=0):  # pr
             # image. Fail cleanly -- the caller reboots and the next poll starts over.
             sock.close()
             raise OSError("resume unsupported: HTTP %d for a Range request" % code)
+        if start and not headers.get(b"content-range", b"").startswith(
+                ("bytes %d-" % start).encode()):
+            # A 206 from somewhere else in the entity: spliced in, those bytes go to the
+            # decompressor as the next ones and the image is only refused at its digest, after
+            # the whole slot was written. Refused here, before a byte of it.
+            sock.close()
+            raise OSError("resume: Content-Range %r does not start at byte %d"
+                          % (headers.get(b"content-range"), start))
         log.debug("install: fetched body")
         return sock, _make_body(reader, headers)
     raise OSError("too many redirects")

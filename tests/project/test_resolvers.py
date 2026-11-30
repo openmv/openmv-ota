@@ -64,6 +64,20 @@ def test_firmware_non_integer(tmp_path):
         fw_res.resolve_firmware_version(tmp_path)
 
 
+@pytest.mark.parametrize("major,minor,patch,bad", [(4, 256, 0, "MINOR"), (-1, 0, 0, "MAJOR"),
+                                                   (4, 0, 0x100, "PATCH")])
+def test_firmware_version_parts_are_one_byte_each(tmp_path, major, minor, patch, bad):
+    """4.256.0 packed as 5.0.0: a camera checked its min_platform_version against a version
+    the firmware was not."""
+    hdr = tmp_path / "protocol" / "omv_protocol.h"
+    hdr.parent.mkdir(parents=True)
+    hdr.write_text("#define OMV_FIRMWARE_VERSION_MAJOR (%d)\n"
+                   "#define OMV_FIRMWARE_VERSION_MINOR (%d)\n"
+                   "#define OMV_FIRMWARE_VERSION_PATCH (%d)\n" % (major, minor, patch))
+    with pytest.raises(ProjectError, match="OMV_FIRMWARE_VERSION_%s .*outside 0-255" % bad):
+        fw_res.resolve_firmware_version(tmp_path)
+
+
 # --- micropython ------------------------------------------------------------
 
 def test_micropython(make_firmware):

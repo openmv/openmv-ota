@@ -257,6 +257,11 @@ class Api:
         return self._req("GET", "/api/v1/admin/rollouts/%s/devices" % rollout_id,
                          params=self._page(params, limit, offset, sort, direction))
 
+    def set_account_storage_limit(self, account_id, storage_limit):
+        """Operator: the bytes the account's releases may keep in storage (None = no limit)."""
+        return self._req("PUT", f"/api/v1/admin/accounts/{account_id}/storage-limit",
+                         json={"storage_limit": storage_limit})
+
     def set_account_limit(self, account_id, device_limit):
         """Operator: the account's device entitlement (None = unlimited)."""
         return self._req("PUT", f"/api/v1/admin/accounts/{account_id}/limit",
@@ -312,6 +317,14 @@ class Api:
         """Set a release's display name ('' clears). A label, never identity."""
         return self._req("PATCH", "/api/v1/admin/releases/%s/name" % release_id,
                          json={"name": name})
+
+    def delete_release(self, release_id):
+        """Delete a release's artifacts, to free the account's storage (409 while in use)."""
+        return self._req("DELETE", "/api/v1/admin/releases/%s" % release_id)
+
+    def storage(self):
+        """``{used_bytes, limit_bytes}``: what the account's releases keep in storage."""
+        return self._req("GET", "/api/v1/admin/storage")
 
     def rename_product(self, product_id, name):
         """Set a product's display name ('' clears; the manifest name shows again)."""

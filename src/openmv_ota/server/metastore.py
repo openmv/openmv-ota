@@ -98,6 +98,11 @@ def _and(where: str, clause: str) -> str:
     return (where + " AND " + clause) if where else "WHERE " + clause
 
 
+def _live(where: str, params: tuple) -> tuple[str, tuple]:
+    """``where`` (from :func:`_scope`) narrowed to releases not deleted."""
+    return (where + " AND " if where else "WHERE ") + "deleted_at IS NULL", params
+
+
 def _scope(account_id=None, product_id=None, products=None) -> tuple[str, tuple]:
     """A ``WHERE`` clause + params for the optional (account_id, product_id) filters -- the
     building block for account-scoped admin reads. Either/both may be None (no filter).
@@ -626,6 +631,20 @@ _MIGRATIONS: list[list[str]] = [
         "CREATE UNIQUE INDEX IF NOT EXISTS idx_rollouts_one_active "
         "ON rollouts (account_id, product_id, cohort) WHERE state = 'active'",
     ],
+    [   # v47 -- what an account keeps in storage, bounded. A release records the bytes it put
+        # there; a deleted one keeps its row (the history, the anti-rollback floor) but not its
+        # artifacts, and counts no more. An account's storage_limit is NULL for no limit.
+        "ALTER TABLE releases ADD COLUMN stored_bytes BIGINT NOT NULL DEFAULT 0",
+        "ALTER TABLE releases ADD COLUMN deleted_at TEXT",
+        "ALTER TABLE accounts ADD COLUMN storage_limit BIGINT",
+    ],
+    [   # v48 -- when a camera's refused check-in was last audited: the day's slot, apart from
+        # when it was last refused (which a stale signature moves and an operator reads)
+        "ALTER TABLE device_registrations ADD COLUMN refusal_audited_at TEXT",
+        # the newest time the camera signed a check-in / a feedback report (note_signed_time)
+        "ALTER TABLE device_registrations ADD COLUMN checkin_signed_ts BIGINT",
+        "ALTER TABLE device_registrations ADD COLUMN feedback_signed_ts BIGINT",
+    ],
 ]
 
 # How long after one refused check-in is audited the next one from the same camera is (see
@@ -636,11 +655,6 @@ REFUSAL_AUDIT_EVERY_S = 24 * 3600
 # (a journal carries 8 entries), and a ceiling for one that is making them up.
 DEVICE_AUDIT_PER_DAY = 48
 
-
-def _a_day_since(when: str) -> bool:
-    """Whether ``when`` (an ISO time this store wrote) is a day ago."""
-    age = datetime.now(timezone.utc) - datetime.fromisoformat(when)
-    return age.total_seconds() >= REFUSAL_AUDIT_EVERY_S
 
 # The most unclaimed boards remembered per account (see migration v35).
 UNCLAIMED_CAP = 50
@@ -894,36 +908,78 @@ class SqlMetadataStore:
                     min_platform_version, image_sha256, image_size, representations,
                     manifest_key, image_key, delta_key=None, key_id=None, uploaded_by=None,
                     account_id="", dev=0, sbom_key=None, publish_seq=0,
-                    display_name="", min_stub=0) -> None:
+                    display_name="", min_stub=0, stored_bytes=0) -> None:
         self.execute(
             "INSERT INTO releases (release_id, product_id, product, version, payload_version, "
             "publish_seq, "
             "min_platform_version, image_sha256, image_size, representations, manifest_key, "
             "image_key, delta_key, key_id, uploaded_by, uploaded_at, account_id, dev, sbom_key, "
-            "display_name, download_size, min_stub) "
-            "VALUES (?,?,?,?,?,?,?,?,?,?,?,?,?,?,?,?,?,?,?,?,?,?)",
+            "display_name, download_size, min_stub, stored_bytes) "
+            "VALUES (?,?,?,?,?,?,?,?,?,?,?,?,?,?,?,?,?,?,?,?,?,?,?)",
             (release_id, product_id, product, version, payload_version, publish_seq,
              min_platform_version,
              image_sha256, image_size, json.dumps(representations), manifest_key, image_key,
              delta_key, key_id, uploaded_by, _now_iso(), account_id, dev, sbom_key,
-             display_name, _download_size(representations), int(min_stub or 0)))
+             display_name, _download_size(representations), int(min_stub or 0),
+             int(stored_bytes or 0)))
 
-    def get_release(self, release_id: str) -> dict | None:
+    def get_release(self, release_id: str, include_deleted: bool = False) -> dict | None:
+        """The release, or None -- for a deleted one too, unless ``include_deleted``: its
+        artifacts are gone, so to everything that offers, pins or serves it, it is not there.
+        A view of history (a rollout's devices) asks for it all the same."""
         r = _d(self.query_one("SELECT * FROM releases WHERE release_id = ?", (release_id,)))
+        if r is not None and r.get("deleted_at") and not include_deleted:
+            return None
         if r is not None:
             r["representations"] = json.loads(r["representations"])
         return r
+
+    def delete_release(self, release_id: str) -> None:
+        """Mark a release deleted (its artifacts are the caller's to remove): its row stays,
+        for the history and the anti-rollback floor, and its bytes stop counting."""
+        self.execute("UPDATE releases SET deleted_at = ? WHERE release_id = ?",
+                     (_now_iso(), release_id))
+
+    def storage_used(self, account_id: str) -> int:
+        """The bytes an account's releases keep in storage (deleted ones keep none)."""
+        return int(self.query_one(
+            "SELECT COALESCE(SUM(stored_bytes), 0) AS n FROM releases "
+            "WHERE account_id = ? AND deleted_at IS NULL", (account_id,))["n"])
+
+    def storage_limit(self, account_id: str) -> int | None:
+        row = self.query_one("SELECT storage_limit FROM accounts WHERE account_id = ?",
+                             (account_id,))
+        return None if row is None or row["storage_limit"] is None else int(row["storage_limit"])
+
+    def set_storage_limit(self, account_id: str, limit: int | None) -> None:
+        self.execute("UPDATE accounts SET storage_limit = ? WHERE account_id = ?",
+                     (limit, account_id))
+
+    def release_holds(self, release_id: str) -> list[str]:
+        """What keeps a release from being deleted: a rollout that offers it now or can again
+        (active, or paused for any reason but being superseded), or a pin -- a camera's or a
+        cohort's -- that names it. Empty: nothing does."""
+        held = ["rollout %s (%s)" % (r["rollout_id"], r["state"]) for r in self.query_all(
+            "SELECT rollout_id, state FROM rollouts WHERE release_id = ? AND (state = 'active' "
+            "OR (state = 'paused' AND COALESCE(pause_reason, '') <> 'superseded')) "
+            "ORDER BY rollout_id", (release_id,))]
+        held += ["the pin of camera %s" % r["device_id"] for r in self.query_all(
+            "SELECT device_id FROM device_pins WHERE release_id = ? ORDER BY device_id",
+            (release_id,))]
+        held += ["the pin of cohort %s" % r["cohort"] for r in self.query_all(
+            "SELECT cohort FROM cohort_pins WHERE release_id = ? ORDER BY cohort", (release_id,))]
+        return held
 
     RELEASE_SORTS = {"version": "payload_version", "product": "product", "size": "download_size",
                      "uploaded": "uploaded_at", "name": "LOWER(display_name)", "release": "release_id"}
 
     def count_releases(self, product_id=None, account_id=None, products=None) -> int:
-        where, params = _scope(account_id, product_id, products)
+        where, params = _live(*_scope(account_id, product_id, products))
         return self.query_one("SELECT COUNT(*) AS n FROM releases " + where, params)["n"]
 
     def list_releases(self, product_id=None, account_id=None, limit=None, offset=0,
                       sort=None, direction=None, products=None) -> list[dict]:
-        where, params = _scope(account_id, product_id, products)
+        where, params = _live(*_scope(account_id, product_id, products))
         sql = ("SELECT * FROM releases " + where
                + _order(sort, direction, self.RELEASE_SORTS, "payload_version DESC", "release_id"))
         sql, params = _limit(sql, params, limit, offset)
@@ -1245,7 +1301,7 @@ class SqlMetadataStore:
             "AND release_id = ? ORDER BY cohort",
             (release.get("account_id", ""), release["product_id"], release["release_id"]))]
 
-    def fleet_bases(self, product_id=None, account_id="", products=None) -> list[dict]:
+    def fleet_bases(self, product_id=None, account_id=None, products=None) -> list[dict]:
         """The distinct (payload_version, body_sha256) bases the fleet is RUNNING, with device
         counts -- the answer to "which delta bases must this release cover?". Grouped by exact
         bytes, not just version: two groups for one version means a republish split the fleet,
@@ -1254,7 +1310,7 @@ class SqlMetadataStore:
         if product_id is not None:
             where.append("product_id = ?")
             args.append(product_id)
-        if account_id:
+        if account_id is not None:               # '' is an account too (the root's)
             where.append("account_id = ?")
             args.append(account_id)
         if products is not None:                 # a product-limited credential
@@ -1351,11 +1407,12 @@ class SqlMetadataStore:
         # exists for my product"; "up to date" is its complement AMONG devices whose
         # product has published something -- a product with no release leaves its devices
         # in neither set, exactly as the fleet summary's `measured` counts them.
+        # A deleted release is not one a device can be behind: nothing offers it.
         _NEWER = ("EXISTS (SELECT 1 FROM releases r WHERE r.product_id = devices.product_id "
-                  "AND r.account_id = devices.account_id "
+                  "AND r.account_id = devices.account_id AND r.deleted_at IS NULL "
                   "AND r.payload_version > COALESCE(devices.current_payload_version, -1))")
         _ANY_REL = ("EXISTS (SELECT 1 FROM releases r WHERE r.product_id = devices.product_id "
-                    "AND r.account_id = devices.account_id)")
+                    "AND r.account_id = devices.account_id AND r.deleted_at IS NULL)")
         if behind:
             where = _and(where, _NEWER)
         if up_to_date:
@@ -1533,17 +1590,24 @@ class SqlMetadataStore:
     def list_products(self, account_id=None, products=None) -> list[dict]:
         """The account's products: every product id seen on a device or a release, with
         the friendly name from its newest release (None until one is published) and
-        device / release counts. The dashboard's product directory."""
+        device / release counts. The dashboard's product directory.
+
+        The counts and the newest release are of the releases still there; a product whose
+        releases were all deleted is listed all the same (it was published, and its id is
+        still the one its cameras report)."""
         where, params = _scope(account_id, products=products)
+        live, live_params = _live(where, params)
         devs = {r["product_id"]: r["n"] for r in self.query_all(
             "SELECT product_id, COUNT(*) AS n FROM devices " + where + " GROUP BY product_id",
             params)}
+        published = {r["product_id"] for r in self.query_all(
+            "SELECT DISTINCT product_id FROM releases " + where, params)}
         rels = {r["product_id"]: r["n"] for r in self.query_all(
-            "SELECT product_id, COUNT(*) AS n FROM releases " + where + " GROUP BY product_id",
-            params)}
+            "SELECT product_id, COUNT(*) AS n FROM releases " + live + " GROUP BY product_id",
+            live_params)}
         newest = {}                       # product_id -> its newest release's (name, version, pv)
         for r in self.query_all("SELECT product_id, product, version, payload_version FROM releases "
-                                + where + " ORDER BY payload_version DESC", params):
+                                + live + " ORDER BY payload_version DESC", live_params):
             newest.setdefault(r["product_id"], _d(r))
         labels = self.product_names(account_id)
         # devices at or past the newest release: adoption in one figure per product
@@ -1556,7 +1620,7 @@ class SqlMetadataStore:
         # release, so a project appears in the directory the moment it is created --
         # before it has either, which is when a platform wants to name it and bind its
         # first cameras. Declared ids go through the same allow-list as the rest.
-        for pid in {*devs, *rels, *self.declared_products(account_id, products=products)}:
+        for pid in {*devs, *published, *self.declared_products(account_id, products=products)}:
             manifest = (newest.get(pid) or {}).get("product")
             npv = (newest.get(pid) or {}).get("payload_version")
             up = (sum(n for pv, n in by_pv.get(pid, []) if pv is not None and pv >= npv)
@@ -1570,6 +1634,13 @@ class SqlMetadataStore:
                          "newest_payload_version": npv, "up_to_date": up})
         rows.sort(key=lambda p: ((p["product"] or "").lower(), p["product_id"]))
         return rows
+
+    def has_product(self, product_id: int, account_id=None) -> bool:
+        """Whether :meth:`list_products` lists ``product_id`` for this account -- seen on a
+        device or a release, or declared -- without counting the whole account to say so."""
+        where, params = _scope(account_id, product_id)
+        return any(self.query_one("SELECT 1 AS x FROM %s %s LIMIT 1" % (table, where), params)
+                   is not None for table in ("devices", "releases", "products"))
 
     def product_manifest_name(self, product_id: int, account_id=None) -> str | None:
         """The manifest product name already recorded against this product id, or None.
@@ -1675,7 +1746,8 @@ class SqlMetadataStore:
         # so a dashboard can link a running version to its release without a second read
         releases: dict[int, dict] = {}
         newest_pv: dict[int, int] = {}           # product_id -> its newest release's payload version
-        rel_where, rel_params = _scope(account_id, product_id)      # releases have no cohort
+        # releases have no cohort; a deleted one is neither linked to nor measured against
+        rel_where, rel_params = _live(*_scope(account_id, product_id))
         if totals:                               # adoption needs the newest payload version alone
             for r in self.query_all("SELECT product_id, MAX(payload_version) AS pv FROM releases "
                                     + rel_where + " GROUP BY product_id", rel_params):
@@ -1736,14 +1808,17 @@ class SqlMetadataStore:
                                              "by_product": {}})
             c["devices"] += r["devices"]
             c["by_product"][str(r["product_id"])] = r["devices"]
-        # declared-but-empty labels (created ahead of their first device) show with 0
-        # NOT product-scoped: a declared cohort label has no product column. The device
-        # counts above are what a limited token must not see beyond its products, and
-        # those are already filtered; a label is just a name.
-        dwhere, dparams = _scope(account_id)
-        for r in self.query_all("SELECT cohort FROM cohorts " + dwhere + " ORDER BY cohort",
-                                dparams):
-            out.setdefault(r["cohort"], {"cohort": r["cohort"], "devices": 0, "by_product": {}})
+        # declared-but-empty labels (created ahead of their first device) show with 0 -- to
+        # a whole-account credential only. A declared label has no product column, so it
+        # cannot be scoped: on a platform that models each customer as a product, every
+        # customer's token listed every other customer's labels (a site name, a customer
+        # name). A product-limited token sees the labels its products' devices and pins use.
+        if products is None:
+            dwhere, dparams = _scope(account_id)
+            for r in self.query_all("SELECT cohort FROM cohorts " + dwhere + " ORDER BY cohort",
+                                    dparams):
+                out.setdefault(r["cohort"], {"cohort": r["cohort"], "devices": 0,
+                                             "by_product": {}})
         # pins, per (product, cohort): the holdback half of what a cohort is for
         for c in out.values():
             c["pins"] = {}
@@ -2036,6 +2111,21 @@ class SqlMetadataStore:
         out["record"] = out["record"].encode("utf-8")
         return out
 
+    _SIGNED_TS = {"checkin": "checkin_signed_ts", "feedback": "feedback_signed_ts"}
+
+    def note_signed_time(self, device_id: str, kind: str, ts: int) -> bool:
+        """Whether a request the camera signed at ``ts`` is new -- signed LATER than every one of
+        this ``kind`` ("checkin", "feedback") it signed before -- and, when it is, kept as the
+        newest. The time, and not the header's text: one signed request has many spellings that
+        verify (field order, hex case, a second valid ``s``), and a camera signs once a poll.
+        One statement on the registration, so every worker and every restart reads the same
+        newest time, and two of one request at once are one new and one replay: kept in each
+        process, a capture replayed to another worker, or after a restart, was new there."""
+        col = self._SIGNED_TS[kind]
+        return self.execute(
+            "UPDATE device_registrations SET %s = ? WHERE device_id = ? AND (%s IS NULL OR %s < ?)"
+            % (col, col, col), (int(ts), device_id, int(ts))).rowcount == 1
+
     def note_signed_checkin(self, device_id: str) -> None:
         """A registered camera's check-in carried a good signature: note when."""
         self.execute("UPDATE device_registrations SET last_signed_at = ? WHERE device_id = ?",
@@ -2043,22 +2133,31 @@ class SqlMetadataStore:
 
     def note_refused_checkin(self, device_id: str, reason: str) -> bool:
         """A registered camera's check-in carried a signature that didn't verify: count it.
-        Returns True when it is news -- the first refusal, or the first in a day -- so the
-        caller audits that a camera is failing, not every poll of one that keeps failing.
+        Returns True when it is news -- the first refusal, or the first a day after the last
+        one audited -- so the caller audits that a camera is failing, not every poll of one
+        that keeps failing.
 
         Not "a different reason than the last": a refusal needs no key (anyone can name a
         registered camera and send a header that doesn't parse), so two alternating reasons
         made every request news, each one a row in the account's audit trail and a delivery
-        to each of its webhooks. The count and the last reason are still kept on every one."""
-        row = self.query_one("SELECT refused_checkins, last_refused_at FROM device_registrations "
-                             "WHERE device_id = ?", (device_id,))
-        if row is None:
-            return False
-        prev = _d(row)
+        to each of its webhooks. The count and the last reason are still kept on every one.
+
+        A ``stale`` signature (signed at a time too far from ours: a clock that drifted, or a
+        capture replayed) is counted and is never news. It is served as an unsigned check-in,
+        proving no more than none, and taking the day's slot let one replayed capture keep a
+        day of forged signatures out of the audit. The slot is taken in the statement that
+        reads it: two refusals at once take it between them, not each."""
+        now = datetime.now(timezone.utc)
         self.execute("UPDATE device_registrations SET refused_checkins = refused_checkins + 1, "
                      "last_refused_at = ?, last_refusal = ? WHERE device_id = ?",
-                     (_now_iso(), reason, device_id))
-        return not prev["refused_checkins"] or _a_day_since(prev["last_refused_at"])
+                     (now.isoformat(), reason, device_id))
+        if reason == "stale":
+            return False
+        before = (now - timedelta(seconds=REFUSAL_AUDIT_EVERY_S)).isoformat()
+        return self.execute(
+            "UPDATE device_registrations SET refusal_audited_at = ? WHERE device_id = ? "
+            "AND (refusal_audited_at IS NULL OR refusal_audited_at <= ?)",
+            (now.isoformat(), device_id, before)).rowcount == 1
 
     def set_registration_product(self, device_id: str, product_id) -> None:
         """Remember (or, with None, forget) the product a registered camera is in the fleet
@@ -2444,7 +2543,8 @@ class SqlMetadataStore:
                                 % marks, tuple(ids)):
             out[r["account_id"]].update(devices=r["n"], last_seen=r["seen"])
         for r in self.query_all("SELECT account_id, COUNT(*) AS n FROM releases "
-                                "WHERE account_id IN (%s) GROUP BY account_id" % marks,
+                                "WHERE deleted_at IS NULL AND account_id IN (%s) "
+                                "GROUP BY account_id" % marks,
                                 tuple(ids)):
             out[r["account_id"]]["releases"] = r["n"]
         for r in self.query_all("SELECT account_id, COUNT(*) AS n FROM rollouts WHERE "

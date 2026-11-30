@@ -115,11 +115,29 @@ def test_bad_signatures_are_counted_and_audited_when_news(tmp_path):
     reg = store.get_registration(DEV)
     assert (reg["refused_checkins"], reg["last_refusal"]) == (9, "malformed")   # still counted
     assert len(_audit(store, "device.checkin_refused")) == 1
-    # A day on, a camera that is still failing is news again.
-    store.execute("UPDATE device_registrations SET last_refused_at = ? WHERE device_id = ?",
+    # A day after the last one audited, a camera that is still failing is news again -- however
+    # often it failed in between.
+    store.execute("UPDATE device_registrations SET refusal_audited_at = ? WHERE device_id = ?",
                   ("2020-01-01T00:00:00+00:00", DEV))
     _check(c, body, forged)
     assert len(_audit(store, "device.checkin_refused")) == 2
+
+
+def test_a_stale_signature_is_counted_and_does_not_take_the_days_audit(tmp_path):
+    """A capture replayed after the window is refused `stale` and served as unsigned. As news
+    it took the day's slot, and the forged signatures sent after it that day went unaudited."""
+    c, store = _app(tmp_path)
+    key = _register(store)
+    body = _body()
+    stale = camera.sign(key, body, ts=int(time.time()) - 3600)
+    for _ in range(3):
+        _check(c, body, stale)
+    reg = store.get_registration(DEV)
+    assert (reg["refused_checkins"], reg["last_refusal"]) == (3, "stale")
+    assert reg["last_refused_at"] and _audit(store, "device.checkin_refused") == []
+    assert _check(c, body, _forged(body)) == NOTHING
+    assert [e["data"] for e in _audit(store, "device.checkin_refused")] == [
+        {"reason": "bad signature"}]
 
 
 def test_a_refused_check_in_is_filed_under_the_cameras_product_not_the_one_it_names(tmp_path):
@@ -446,15 +464,25 @@ def test_the_keykeeper_chain_is_rate_limited_like_the_other_open_routes(tmp_path
     assert c.get("/api/v1/keykeeper/chain").status_code == 429
 
 
-def test_the_replay_cache_is_bounded_and_the_body_limit_does_not_hide_an_apps_own_error(monkeypatch):
+def test_a_replay_to_another_worker_or_after_a_restart_is_still_a_replay(tmp_path):
+    """The newest signed time was kept in each process: with several workers a capture sent to
+    one that had not seen the original was new there, and a restart forgot them all."""
+    c, store = _app(tmp_path)
+    key = _register(store)
+    body = _body()
+    first = camera.sign(key, body, ts=int(time.time()))
+    assert "live" in _check(c, body, first)
+    other = TestClient(create_app(c.app.state.settings, storage=c.app.state.storage,
+                                  metastore=store, verifier=_Verifier()))
+    replay = _check(other, body, first)                       # another worker, or a restart
+    assert "live" not in replay and "ingest" not in replay
+    assert store.get_registration(DEV)["last_refusal"] == "stale"
+
+
+def test_the_body_limit_does_not_hide_an_apps_own_error():
     import asyncio
 
     from openmv_ota.server import app as app_mod
-    monkeypatch.setattr(app_mod, "_LAST_SIGNED", {})
-    monkeypatch.setattr(app_mod, "_LAST_SIGNED_MAX", 2)
-    assert app_mod._fresh("a", 1) and app_mod._fresh("b", 1)
-    assert app_mod._fresh("c", 1) and set(app_mod._LAST_SIGNED) == {"c"}      # cleared, then kept
-    assert not app_mod._fresh("c", 1) and app_mod._fresh("c", 2)
 
     async def broken(scope, receive, send):
         await receive()

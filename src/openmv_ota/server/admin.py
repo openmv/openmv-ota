@@ -361,6 +361,35 @@ class AccountLimit(BaseModel):
     device_limit: int | None = None        # null = unlimited
 
 
+class StorageLimit(BaseModel):
+    storage_limit: int | None = None       # bytes; null = no limit
+
+
+class AccountStorageLimited(BaseModel):
+    account_id: str
+    storage_limit: int | None = None
+    storage_used: int
+
+
+@admin.put("/accounts/{account_id}/storage-limit",
+           responses={200: {"model": AccountStorageLimited}})
+def set_account_storage_limit(account_id: str, body: StorageLimit, request: Request,
+                              principal: Principal = Depends(require_scope("accounts"))):
+    """The bytes the account's releases may keep in storage (operator-only). A publish that
+    would take it past this is refused (403); nothing already stored is removed. ``null`` lifts
+    the limit. The hosted service sets it from the account's plan."""
+    ms = request.app.state.metastore
+    _owned_account(ms, account_id, principal)
+    if body.storage_limit is not None and not 0 <= body.storage_limit <= _INT63_MAX:
+        raise HTTPException(status_code=400, detail="storage_limit must be >= 0 or null")
+    ms.set_storage_limit(account_id, body.storage_limit)
+    ms.append_audit(actor=principal.name, action="account.storage_limit", entity_type="account",
+                    entity_id=account_id, data={"storage_limit": body.storage_limit},
+                    account_id=principal.account_id)
+    return {"account_id": account_id, "storage_limit": body.storage_limit,
+            "storage_used": ms.storage_used(account_id)}
+
+
 @admin.put("/accounts/{account_id}/limit", responses={200: {"model": AccountLimited}})
 def set_account_limit(account_id: str, body: AccountLimit, request: Request,
                       principal: Principal = Depends(require_scope("accounts"))):
@@ -688,14 +717,22 @@ def create_rollout(body: RolloutCreate, request: Request,
         raise HTTPException(status_code=400, detail="provide percent, stages or ramp")
     rid = new_id("ro")
 
+    superseded: list[str] = []
+
     def supersede():
         # One active per (account, product, cohort): the active one is superseded, and so is
         # any paused one, which a resume would otherwise have put back beside this one.
         for prior in ms.live_rollouts(product_id, body.cohort, account_id=account_id):
             ms.update_rollout(prior["rollout_id"], state="paused", pause_reason="superseded")
+            superseded.append(prior["rollout_id"])
+
+    def audit_superseded(by):
+        # after the insert decided: audited (and webhooked) before it, a create that lost the
+        # cohort twice named, as what superseded them, a rollout that never existed
+        for prior_id in superseded:
             ms.append_audit(actor=principal.name, action="rollout.superseded",
-                            entity_type="rollout", entity_id=prior["rollout_id"],
-                            data={"by": rid}, account_id=account_id, product_id=product_id)
+                            entity_type="rollout", entity_id=prior_id, data={"by": by},
+                            account_id=account_id, product_id=product_id)
 
     def add() -> bool:
         return ms.add_rollout(rollout_id=rid, release_id=body.release_id, product_id=product_id,
@@ -709,8 +746,10 @@ def create_rollout(body: RolloutCreate, request: Request,
     if not add():
         supersede()
         if not add():
+            audit_superseded(None)            # paused all the same, by a create that did not land
             raise HTTPException(status_code=409, detail="another rollout went active for this "
                                 "product and cohort while this one was created -- try again")
+    audit_superseded(rid)
     ms.append_audit(actor=principal.name, action="rollout.create", entity_type="rollout",
                     entity_id=rid, data={"release_id": body.release_id, "cohort": body.cohort,
                                          "percent": start_percent,
@@ -782,7 +821,11 @@ def patch_rollout(rollout_id: str, body: RolloutPatch, request: Request,
     # create superseding it in between was otherwise undone -- a resume left two active, a
     # pause by hand made it resumable. Nor beside another active rollout of its cohort (a
     # resume that one went active ahead of): the database refuses a second.
-    if not ms.update_rollout(rollout_id, if_state=ro["state"], **changes, **stage,
+    # On a ramp, also only while it is at the stage it was read at: the soak's auto-raise
+    # moving it on in between had a hand change land on the stage it left (a raise skipped
+    # from the old stage, a resume restarting the new stage's window from the old counts).
+    guard = {"if_stage": ro["stage_index"]} if ro.get("stages") else {}
+    if not ms.update_rollout(rollout_id, if_state=ro["state"], **guard, **changes, **stage,
                              **({"pause_reason": "operator" if body.state == "paused" else None}
                                 if body.state is not None else {})):
         raise HTTPException(status_code=409, detail="the rollout changed while this was "
@@ -927,7 +970,7 @@ def rollout_devices(rollout_id: str, request: Request,
     if state is not None and state not in ms.ROLLOUT_STATES:
         raise HTTPException(status_code=400, detail="state is one of " + ", ".join(ms.ROLLOUT_STATES))
     ro = _owned(ms.get_rollout(rollout_id), principal)
-    rel = ms.get_release(ro["release_id"])
+    rel = ms.get_release(ro["release_id"], include_deleted=True)   # a rollout's history
     rows, total, states = ms.rollout_devices(ro, rel["payload_version"], limit=limit,
                                              offset=offset, sort=sort, direction=dir, q=q,
                                              state=state)
@@ -1074,9 +1117,11 @@ def _check_pin_release(ms, release_id, principal):
     allowed -- the device path simply holds until such a release exists (and the device-path guard
     re-checks the account when it does)."""
     if release_id is not None:
-        rel = ms.get_release(release_id)
+        rel = ms.get_release(release_id, include_deleted=True)
         if rel is not None:
             _owned(rel, principal)       # the account's, and a product this token may touch
+            if rel.get("deleted_at"):    # it will never exist again: the camera would hold forever
+                raise HTTPException(status_code=409, detail="release %s was deleted" % release_id)
 
 
 def _note_sent(ms, principal, release_id, **which):
@@ -1138,6 +1183,61 @@ def rename_release(release_id: str, body: DeviceName, request: Request,
                     entity_id=release_id, data={"name": name},
                     account_id=principal.account_id, product_id=rel["product_id"])
     return {"release_id": release_id, "display_name": name}
+
+
+class ReleaseDeleted(BaseModel):
+    release_id: str
+    freed_bytes: int
+
+
+@admin.delete("/releases/{release_id}", responses={200: {"model": ReleaseDeleted},
+                                                   409: {"description": "the release is in use"}})
+def delete_release(release_id: str, request: Request,
+                   principal: Principal = Depends(require_scope("publish"))):
+    """Delete a release's artifacts -- its manifest, image, deltas and SBOM -- to make room in
+    the account's storage (`GET /api/v1/admin/storage`). Refused (409, naming them) while a
+    rollout offers it or could again (active, or paused other than by being superseded), or a
+    camera's or a cohort's pin names it.
+
+    The release's row stays, so its history (rollouts, installs) still reads, and its version is
+    still the product's anti-rollback floor: a deleted release is not published again at that
+    version. To everything that offers, pins or serves releases it is gone. Deleting one already
+    deleted removes whatever of its artifacts a failed delete left, and frees nothing more."""
+    st = request.app.state
+    ms = st.metastore
+    rel = ms.get_release(release_id, include_deleted=True)
+    _owned(rel, principal)
+    held = ms.release_holds(release_id)
+    if held:
+        raise HTTPException(status_code=409, detail="the release is in use: %s" % ", ".join(held))
+    freed = 0 if rel.get("deleted_at") else int(rel.get("stored_bytes") or 0)
+    if not rel.get("deleted_at"):
+        ms.delete_release(release_id)                # first: nothing serves it from here on
+        ms.append_audit(actor=principal.name, action="release.delete", entity_type="release",
+                        entity_id=release_id, data={"freed_bytes": freed},
+                        account_id=principal.account_id, product_id=rel["product_id"])
+    keys = {rel["manifest_key"], rel["image_key"]}
+    keys.update("artifacts/%s/%s" % (release_id, str(r.get("url") or "").rsplit("/", 1)[-1])
+                for r in rel["representations"] if isinstance(r, dict) and r.get("url"))
+    if rel.get("sbom_key"):
+        keys.add(rel["sbom_key"])
+    for key in sorted(keys):
+        st.storage.delete(key)
+    return {"release_id": release_id, "freed_bytes": freed}
+
+
+class StorageUse(BaseModel):
+    used_bytes: int
+    limit_bytes: int | None = None         # null: no limit
+
+
+@admin.get("/storage", responses={200: {"model": StorageUse}})
+def storage_use(request: Request, principal: Principal = Depends(require_scope("observe"))):
+    """What the account's releases keep in storage, and the limit a publish may not take it
+    past (null: none). A deleted release keeps nothing."""
+    ms = request.app.state.metastore
+    return {"used_bytes": ms.storage_used(principal.account_id),
+            "limit_bytes": ms.storage_limit(principal.account_id)}
 
 
 class RolloutRenamed(BaseModel):
@@ -2061,8 +2161,7 @@ def declare_product(body: ProductDeclare, request: Request,
     is given) and answers `created: false`."""
     ms = request.app.state.metastore
     _may_product(body.product_id, principal)
-    known = any(p["product_id"] == body.product_id
-                for p in ms.list_products(account_id=principal.account_id))
+    known = ms.has_product(body.product_id, account_id=principal.account_id)
     name = _label(body.display_name)
     if not known or name:
         ms.set_product_name(body.product_id, name, account_id=principal.account_id)
@@ -2083,8 +2182,7 @@ def rename_product(product_id: _PID, body: DeviceName, request: Request,
     name = _label(body.name)
     ms = request.app.state.metastore
     _may_product(product_id, principal)
-    if not any(p["product_id"] == product_id
-               for p in ms.list_products(account_id=principal.account_id)):
+    if not ms.has_product(product_id, account_id=principal.account_id):
         raise HTTPException(status_code=404)
     ms.set_product_name(product_id, name, account_id=principal.account_id)
     ms.append_audit(actor=principal.name, action="product.rename", entity_type="product",
@@ -2102,8 +2200,7 @@ def product_viewer_grant(product_id: _PID, request: Request,
     a server with no datalake answers 503."""
     st = request.app.state
     _may_product(product_id, principal)
-    if not any(p["product_id"] == product_id
-               for p in st.metastore.list_products(account_id=principal.account_id)):
+    if not st.metastore.has_product(product_id, account_id=principal.account_id):
         raise HTTPException(status_code=404)
     grant = datalog_mod.product_grant(st.settings, principal.account_id, product_id)
     if grant is None:

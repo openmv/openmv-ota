@@ -353,3 +353,36 @@ def set_hold(rec):
         raw = low + struct.pack("<H", binascii.crc32(low) & 0xFFFF)
     s.region.write(s.region.size() - _HOLD, raw)
     return True
+
+
+# --- openmv_ota's Wi-Fi settings, waiting for a boot to save them --------------------------
+# The first check-in that gets through saves the network for recovery, to a file on /flash. With
+# a watchdog armed that write is not made (relax() cannot feed through a flash erase), so the
+# settings wait here, under a key of openmv_ota's, and boot.py writes them before the app runs.
+# The settings, not the file: its comments would take a third of a 2 KB store.
+
+_NET = "_net"
+
+
+def network():
+    """The recovery settings (a dict) openmv_ota is keeping for the next boot to save, or None."""
+    s = _state()
+    if s.store is None:
+        return None
+    return _read(s)[2].get(_NET)
+
+
+def set_network(cfg):
+    """Keep the recovery settings ``cfg`` for the next boot to save, or forget them (None).
+    ``OSError`` on a board with no store; ``ValueError`` when the store would no longer fit."""
+    s = _state()
+    if s.store is None:
+        raise OSError("this board has no backup store")
+    d = dict(_read(s)[2])
+    if d.get(_NET) == cfg:
+        return
+    if cfg is None:
+        del d[_NET]
+    else:
+        d[_NET] = cfg
+    _write(s, d)

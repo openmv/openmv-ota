@@ -12,6 +12,12 @@ file's own history has the longer design notes behind each line.
   recovered on the bench. The camera now rebuilds its network stack, then reboots, instead of
   sitting dead. Left: find what held sockets open in the field (a bench H7 Plus is soaking on the
   hosted cloud).
+- **AE3: an armed watchdog bites about once in 500 check-ins** — the 100 ms window, inside one
+  check-in's connect, TLS handshake or sign (between `identity: ready` and `checkin: signed`),
+  under the caller's relax. Found on #195's AE3 leg (2026-11-29, 22:05:58), which polled 137
+  times instead of the usual 44 and took one bite; the ten runs before it polled about 440
+  times armed and took none. Opt-in only (the watchdog is off by default, and in the AE3 pilot
+  app). Bench it: which call holds, and whether relax()'s ISR is serviced inside it.
 - **Device lockdown** — debug-port and boot protection for the N6, the AE3 and the RT1062
   (residual-threats: planned; not offered on the STM32H7 boards); until then bench/bus
   access is accepted. It is also what makes a camera's
@@ -54,10 +60,6 @@ budget for now; these are the free/cheap passes to run first, in order.
   first use. The HIL RT1062 is an earlier unit (nothing answers at 0x50-0x57), so the backend
   has run only against a fake bus. Run its set/get/power-cycle round trip on a v6 unit, and put
   one on the fleet.
-- **The N6 on Wi-Fi is bitten as a check-in closes** — with a 100 ms watchdog armed, the
-  N6's Wi-Fi leg reset right after `checkin: closed`, before any install, on every boot
-  (`watchdog_hold` dispatched there). The fleet runs armed scenarios on the N6's primary
-  interface (Ethernet) only, so nothing else covers it.
 - **The N6 resets on byte writes to its backup SRAM** — `machine.mem_backup(0)` there is a byte
   memoryview, and slice writes through it reset the board within 200 writes, while word stores
   never did. `openmv_backup` stores words. Report it upstream, with the measurement.
@@ -74,23 +76,18 @@ budget for now; these are the free/cheap passes to run first, in order.
     claim another camera's id. Sign the whole report.
   - An issuer certificate cannot be revoked: `issuer replace` drops the old PEM and the old
     certificate stays valid. Re-pinning the account's roots is the only remedy today.
-  - `keys/keykeeper.json` is its own anchor once written: the configured pin is not read
-    again, so whoever can rewrite that file can seal later releases to a key of theirs.
-    Verify the kept chain from the configured pin every time.
-  - A refused check-in signature is audited when its reason changes, so alternating two bad
-    signatures for a known camera id writes one audit row a request.
   - A camera names its own `product_id` on every check-in, and the fleet row follows it. On
     an account that models each customer as a product, a customer's camera can report a
     sibling product: it is offered that product's release, shows in its fleet, and a
     fallback from it counts against that rollout. Refusing it was tried and withdrawn (it
     stranded cameras making legitimate moves); a change the account did not send the camera
     to is the `device.product_mismatch` audit event, and that is where this stands.
-  - A product-limited token lists every cohort label in the account, and assigning by
-    product declares a label account-wide.
-  - Whoever answers the check-in can reboot a camera once a poll: an offer after the boot
-    check-in makes it reboot to install from a fresh heap, before the manifest is fetched
-    and vetted. Vet the manifest in place first, so only a signed, newer release costs a
-    reboot.
+  - Assigning a cohort by product declares its label account-wide: a label has no product,
+    so a whole-account token lists it (limited tokens no longer do).
+  - Whoever answers the check-in can reboot a camera once a poll (a hostile server can loop
+    it): an offer with a new `release_id` after the boot check-in makes it reboot to install
+    from a fresh heap, before the manifest is fetched and vetted. Vet the manifest in place
+    first, so only a signed, newer release costs a reboot.
   - On a stub board whose trial slot spent the stub's own budget and whose other slot does
     not verify, the stub jumps by its record and `boot.py` mounts the spent trial on every
     boot, never reaching recovery. `boot.py` should read the stub journal's no-slot reason.
@@ -100,10 +97,8 @@ budget for now; these are the free/cheap passes to run first, in order.
     (below 2**48). Record it in the project ledger and refuse a jump.
   - Keys minted before 2026-11 keep their 2048-round encryption until rewritten: add a
     `keys rewrap`.
-  - The signed check-in replay cache is per process: with several workers, or across a
-    restart, a capture replays once inside its five-minute window.
   - A publisher's upload is held in memory whole: about 1.7 GiB a request at the default
-    caps, with no cap on how many run at once.
+    caps (an instance checks `max_concurrent_publishes`, 2, at once). Stream it to disk.
   - A `manage` token can admin-bind a camera id nobody registered; the owner's registration
     is then a 404 and no API call undoes it.
   - One sequential webhook worker over a global queue: a tenant with many endpoints that
@@ -122,16 +117,12 @@ budget for now; these are the free/cheap passes to run first, in order.
   - Round 6 (server): a device pin on an
     id that is learned-bound to another account hides the camera from its owner until it
     registers; a learned binding from an unsigned check-in takes any account string.
-  - Round 6 (host): `keys retire` re-certifies every entry of `trusted_keys.json` without
-    checking that its existing certificate verifies under the root;
-    `flash bootloader -b OPENMV_AE3` runs the project's
+  - Round 6 (host): `flash bootloader -b OPENMV_AE3` runs the project's
     `tools/alif/toolkit/*.py`, and a committed `openmv-ota.local.toml` picks the SDK home
     whose `dfu-util` runs; the SDK archive's `.sha256` comes from the same host as the
     archive.
-  - Round 6 (device): an unverified offer with a new `release_id` reboots the camera before
-    anything is fetched (a hostile server can loop it); the factory window signs any 32
-    bytes with the identity key (console access); a `.hilcov_uart` file on a volume turns
-    on debug logging; the installer's header reader keeps up to 64 headers of 4 KiB.
+  - Round 6 (device): the factory window signs any 32 bytes with the identity key (console
+    access); a `.hilcov_uart` file on a volume turns on debug logging.
   - Round 7 (device, host): the firmware's frozen `_boot.py` runs before `boot.py` with the
     partition's first ROMFS mounted and on the import path. The installer no longer leaves
     an unverified one there, but a signed image that is retired or below the rollback floor
@@ -143,7 +134,7 @@ budget for now; these are the free/cheap passes to run first, in order.
   - Round 22 (host): a bench board that fails three
     different releases in a row (`corrupt_sha` dispatched alone, again and again) holds the next
     one for 10 minutes; the regression order puts an install after every corrupt leg, and no
-    scenario looks for `install held back` yet. The `corrupt_sha` and `reinstall` legs now
+    scenario covers that hold (`watchdog_hold` covers the one after a single fallback). The `corrupt_sha` and `reinstall` legs now
     expect `install.fallback` in place of `install.retry`, and `corrupt` no longer expects a
     retry; all three forbid one, unproven on the fleet. A board build's record binds the inputs
     `build firmware` fed it, but `build romfs` cannot recompute them, so a project changed since
@@ -203,15 +194,12 @@ budget for now; these are the free/cheap passes to run first, in order.
     handshake, and the WINC cannot do a non-blocking one). The N6 stub's flash
     reads and writes have no range checks of their own, a failed re-map leaves the part in
     octal mode, and the prescaler rounds down; the H7 stub retries a dead QSPI part on
-    every call. A resumed download's `Content-Range` is not compared with what was asked.
-    The recovery check-in's body is read an object a read. A firmware tree's version
-    numbers are not range-checked.
+    every call.
   - Round 7 (server): "is it news" checks are read-then-write, so a burst can audit a few rows
     instead of one; registration's device-limit check is check-then-write; an unsigned
     check-in naming a registered camera with a sealed release pending is one keykeeper
-    call; a token in account `''` reads every account's `/fleet/bases`.
-  - Rounds 8-10 (server): journal entries the audit budget dropped are not audited later; a
-    `stale` refusal uses the day's refusal-audit slot.
+    call.
+  - Rounds 8-10 (server): journal entries the audit budget dropped are not audited later.
   - Round 19 (server): an `accounts` token's customers are filed under its name (`_owner`),
     which is unique only within its account, so two such tokens with one name share one
     customer directory (only the server's root mints them). A forgotten camera's ingest
@@ -220,10 +208,7 @@ budget for now; these are the free/cheap passes to run first, in order.
     the offer's `settled` reads.
   - Round 20 (server): after a limited token's forget, the whole-account token's forget of
     the same id answers 404 (the fleet row is gone), so what the camera stored under its other
-    products waits for retention unless it checks in again. A publish token's storage has no
-    per-account cap (an image and 32 deltas of up to 512 MiB each per publish, any count). A
-    create that loses the cohort twice (409) has already audited and webhooked `superseded`
-    naming a rollout that never existed; a PATCH has no stage guard beside an auto-raise; an
+    products waits for retention unless it checks in again. An
     old instance's create landing between v46's supersede and its index fails that deploy's
     migration (the next start heals it).
   - Round 18 (server): a rollout's status (`rollout_status.on_release`, `_ROLLOUT_STATE`)
@@ -238,8 +223,7 @@ budget for now; these are the free/cheap passes to run first, in order.
     stays noted on its registration, so a later move there by itself reads as sent. An
     account can pin a device
     id it has never seen, and the id's later owner cannot pin or unpin until the camera
-    checks in. Two accounts registering one id at once, or one account registering past
+    checks in or the owner registers it. Two accounts registering one id at once, or one account registering past
     its device limit at once, are read-then-write.
-    Also: the stored capability secret wins over a changed environment value; `list_products` aggregates
-    the whole account to answer one product.
+    Also: the stored capability secret wins over a changed environment value.
 - **When there is budget** — a targeted pentest of the update + signing chain only.

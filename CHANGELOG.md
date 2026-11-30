@@ -6,6 +6,76 @@ follow [Semantic Versioning](https://semver.org/spec/v2.0.0.html).
 
 ## [Unreleased]
 
+## [1.0.8] - 2026-11-30
+
+### Added
+
+- **Storage limits, and deleting a release.** A release records the bytes it keeps in storage
+  (manifest, image, deltas, SBOM), and an account may carry a storage limit: a publish that
+  would pass it is refused before anything is stored, saying what is kept and what the release
+  needs. `client storage` shows the account's use and limit; `client release delete` removes a
+  release's artifacts, refused while a rollout offers it or a pin names it. Its row stays, so
+  its history still reads and its version is still the product's anti-rollback floor. Operators
+  set a limit with `client account storage-limit`.
+- **`openmv_backup`: a little state that survives a reset**, in each board's backup memory (the
+  RT1062's from v6 is its EEPROM, not yet tested on hardware). It holds the install hold, so a
+  failed release is still held back after a reset under an armed watchdog, and, while a watchdog
+  is armed, the Wi-Fi network for recovery, which `boot.py` writes to `/flash` before the app
+  runs.
+- **`client webhook test`** sends one endpoint a test ping.
+
+### Security
+
+- **`keys retire`, `keys add` and `keys provision` check every key in `keys/trusted_keys.json`
+  against root 0 first.** The file is committed, and a key slipped into it came out of `keys
+  retire` certified by the root.
+- **`keys/keykeeper.json` is never its own anchor.** Every sync and every build verifies its
+  chain from `[ota].keykeeper_pin` (the hosted pin when none is set); an edited file is refused.
+- **A signed check-in replayed to another server worker, or after a restart, is refused**: the
+  newest time each camera signed is kept in the database, not in the process. A stale signature
+  no longer takes the day's refusal audit, which let one replayed capture hide a day of forged
+  ones.
+- **A resumed download must start at the byte it asked for**, and the installer keeps only the
+  five response headers it reads.
+- **Tenant boundaries on the server**: a root-account token's `/fleet/bases` counted every
+  tenant's fleet; a product-limited token listed the account's other cohort labels. Both read
+  their own now.
+- **An instance checks a bounded number of publishes at once** (`max_concurrent_publishes`, 2);
+  more are a 503 to try again. An upstream's answer is read to a cap, and a webhook send still
+  going at its deadline is ended.
+- **The audit chain covers every field of an entry**, its account included, and the server's
+  command line writes the audit row the admin API writes for the same act.
+- **The client's address can come from a header only the edge sets** (`client_ip_header`), so
+  the per-address limits cannot be dodged with `X-Forwarded-For`.
+- **Host**: `keys restore` opens and checks every key before it writes one; a key backup never
+  replaces one of other keys; what a server, a camera or a USB device wrote shows inert on a
+  terminal; a download's temporary file is named at random; gzip from elsewhere is inflated to
+  a bound; `--keys-from` copies only the source's own key files.
+
+### Fixed
+
+- **A full install under the 100 ms watchdog no longer bites it** on the H7 Plus and the N6:
+  the decompressor's byte reads allocated on every byte (garbage that forced collections), and
+  one read could run for over 100 ms unfed.
+- **With a watchdog armed, the first check-in on Wi-Fi no longer writes `/flash`.** That write
+  erases flash inside one call; on the N6 the watchdog bit inside it, and once left `/flash`'s
+  root directory erased.
+- **An install that failed before its commit counts as the camera's failure**, so a rollout
+  whose cameras fail that way pauses.
+- **A deleted release is not a product's newest**, nor one a camera is behind, and the advisory
+  scan keeps the findings of one the fleet still runs.
+- **Rollouts**: a supersede is audited by the rollout that landed (a create that lost the cohort
+  twice named one that never existed), and a change on a ramp holds to the stage it read.
+- **A firmware tree's version parts must each fit in a byte**: 4.256.0 packed as 5.0.0.
+
+### Changed
+
+- **The OTA firmware of two boards drops imlib methods to fit beside the boot stub**: the
+  OpenMV Cam H7 drops `find_keypoints`, `match_descriptor`, `load_descriptor` and
+  `save_descriptor`; the AE3 drops `find_datamatrices`. A release that calls one is refused at
+  build.
+- **Server instances starting together migrate one at a time.**
+
 ### Added
 
 - **`project keys retire`: a revoked key is refused by the fleet.** Cameras have checked a

@@ -724,6 +724,18 @@ def test_read_response():
     assert r.read_some(10) == b"BODY!"     # positioned at the body
 
 
+def test_read_response_keeps_only_the_headers_it_reads():
+    """Each kept line is up to the reader's buffer: 64 headers of a few KiB each were heap the
+    server chose. The five anything reads are kept; the rest are counted and dropped."""
+    raw = (b"HTTP/1.1 206 Partial Content\r\nServer: x\r\nX-Pad: " + b"p" * 3000 + b"\r\n"
+           b"Content-Range: bytes 10-19/20\r\nDate: Sun, 29 Nov 2026 00:00:00 GMT\r\n"
+           b"Content-Length: 10\r\n\r\n")
+    code, headers = inst("_read_response")(_R(_recv_of(raw)))
+    assert code == 206
+    assert set(headers) == {b"content-range", b"date", b"content-length"}
+    assert headers[b"content-range"] == b"bytes 10-19/20"
+
+
 def test_read_response_ignores_non_header_line():
     raw = b"HTTP/1.1 204 No Content\r\nnocolonhere\r\n\r\n"
     code, headers = inst("_read_response")(_R(_recv_of(raw)))

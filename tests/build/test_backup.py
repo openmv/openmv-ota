@@ -230,3 +230,30 @@ def test_an_eeprom_that_never_finishes_a_write_says_so():
     _reset(regs, kb._Eeprom(_I2C(busy=99), lambda ms: None), persistent=True)
     with pytest.raises(OSError, match="did not finish"):
         kb.set("x", 1)
+
+
+def test_the_kept_network_is_openmv_otas_and_outlives_a_reset():
+    """run() keeps the recovery settings here while a watchdog is armed; boot.py writes them."""
+    _mem, region = _bytes()
+    _reset(region)
+    assert kb.network() is None
+    kb.set("app", 1)
+    cfg = {"interface": "wifi", "wifi.ssid": "Home", "wifi.psk": "enc:00"}
+    kb.set_network(cfg)
+    kb.set_network(cfg)                                         # unchanged: nothing written
+    _reset(region)
+    assert kb.network() == cfg and kb.get("app") == 1           # the app's keys stay beside it
+    with pytest.raises(ValueError, match="openmv_ota's"):
+        kb.set("_net", {})                                      # not the app's to set
+    kb.set_network(None)
+    kb.set_network(None)                                        # already gone: nothing written
+    _reset(region)
+    assert kb.network() is None and kb.get("app") == 1
+
+
+def test_no_store_keeps_no_network():
+    _mem, region = _words(4)
+    _reset(region)
+    assert kb.network() is None
+    with pytest.raises(OSError, match="no backup store"):
+        kb.set_network({"wifi.ssid": "Home"})

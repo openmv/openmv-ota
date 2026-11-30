@@ -895,11 +895,31 @@ def _remembered(cfg, ssid, psk, uid, netcfg):
     return out
 
 
-def _remember_network():  # pragma: no cover  (device: /flash)  # hil-residual-fn: the decision is host-tested (_remembered); this is the file I/O around it
+def _save_network(cfg, armed, write, keep):
+    """Save the recovery settings ``cfg``: ``write`` them to /flash, or, with a watchdog ``armed``,
+    ``keep`` them in backup memory for the next boot to write (``keep`` None: the board has no
+    store). Returns ``"saved"``, ``"kept"`` or None (not saved).
+
+    NO FAT WRITE WITH A WATCHDOG ARMED: it erases flash sectors inside one call, and relax()
+    cannot feed through an erase. On the N6 the 100 ms watchdog bit inside this write after
+    every first check-in, so it was tried again on every boot, and a bite left /flash's root
+    directory erased. Every reset disarms the watchdog, and boot.py writes what was kept before
+    the app can arm it again."""
+    if not armed:
+        write(cfg)
+        return "saved"
+    if keep is None:
+        return None
+    keep(cfg)
+    return "kept"
+
+
+def _remember_network():  # pragma: no cover  (device: /flash)  # hil-residual-fn: the decisions are host-tested (_remembered, _save_network); this is the file I/O around them
     """Save the stashed Wi-Fi network for recovery, once; never raises, never logs the PSK.
     The BACKUP is written first, as recovery's own rewrite does, so a reset mid-write costs one
     copy, not both; each write is closed and synced, because an unclosed write followed by a
-    reset was lost on the bench."""
+    reset was lost on the bench. With a watchdog armed it is kept for the next boot instead
+    (see _save_network)."""
     global _net
     net, _net = _net, None
     if net is None:
@@ -921,13 +941,34 @@ def _remember_network():  # pragma: no cover  (device: /flash)  # hil-residual-f
         cfg = _remembered(cfg, net[0], net[1], uid, netcfg)
         if cfg is None:
             return
-        text = netcfg.render(cfg)
-        with _wdt_relax():                        # a FAT write can erase a flash sector
-            for path in (netcfg.BACKUP, netcfg.PATH):
-                with open(path, "w") as f:
-                    f.write(text)
-                os.sync()
-        log.info("wifi: saved the network for recovery")
+
+        def write(cfg):  # hil-residual-fn: the unarmed save, witnessed by its caller's `wifi: saved the network for recovery` (the audit is intraprocedural)
+            text = netcfg.render(cfg)
+            with _wdt_relax():                    # a FAT write can erase a flash sector
+                for path in (netcfg.BACKUP, netcfg.PATH):
+                    with open(path, "w") as f:
+                        f.write(text)
+                    os.sync()
+
+        keep = None
+        armed = getattr(_wdt, "_wdt", None) is not None
+        if armed:
+            try:
+                import openmv_backup
+                if openmv_backup.capacity():
+
+                    def keep(cfg):  # hil-residual-fn: the armed save, witnessed by the next boot's `boot: saved the network for recovery` (boot.net_saved), which writes only what this kept
+                        with _wdt_relax():        # the JSON encode allocates; a collect is fed
+                            openmv_backup.set_network(cfg)
+            except ImportError:
+                pass
+        how = _save_network(cfg, armed, write, keep)
+        if how == "saved":
+            log.info("wifi: saved the network for recovery")
+        elif how == "kept":
+            log.info("wifi: kept the network for recovery; the next boot saves it")
+        else:
+            log.warning("wifi: the network is not saved for recovery while a watchdog is armed")
     except Exception as e:
         log.warning("wifi: could not save the network for recovery (%s)" % type(e).__name__)
 

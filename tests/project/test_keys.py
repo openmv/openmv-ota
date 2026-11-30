@@ -456,3 +456,42 @@ def test_keys_add_cli(tmp_path, make_firmware, make_sdk, capsys, monkeypatch):
     assert "Commit keys/trusted_keys.json and keys/backends.json." in out
     assert main(["project", "keys", "status", str(root)]) == 0
     assert "2 remaining" in capsys.readouterr().out
+
+
+def test_a_key_slipped_into_the_trusted_set_is_not_certified_by_retire_or_add(tmp_path,
+                                                                             make_firmware,
+                                                                             make_sdk):
+    """`retire` re-certifies every live key and `add` reads the epoch from the set: both trust
+    `keys/trusted_keys.json`, a committed file. A key added there by hand (its certificate
+    copied from another key, or made up) must stop them, not come out signed by root 0."""
+    from openmv_ota.ota.algorithms import algorithm_for
+    from openmv_ota.ota.keys import (
+        TrustedKey,
+        generate_private_key,
+        public_point_hex,
+        read_trusted_keys,
+        write_trusted_keys,
+    )
+    root = _ota_project(tmp_path, make_firmware, make_sdk, ota_keys=3, factory_keys=1)
+    path = proj.ProjectPaths(root).trusted_keys
+    good = read_trusted_keys(path)
+    keys_mod.revoke_key(root, 0x0101)
+    planted = TrustedKey(0x0200, good[0].alg, "ota",
+                         public_point_hex(generate_private_key(algorithm_for(good[0].alg))
+                                          .public_key()),
+                         cert=good[-1].cert)                    # another key's certificate
+    write_trusted_keys(path, read_trusted_keys(path) + [planted])
+    before = path.read_bytes()
+    with pytest.raises(ProjectError, match="0x0200 .* not one root 0 certified"):
+        keys_mod.retire_revoked(root)
+    with pytest.raises(ProjectError, match="0x0200 .* not one root 0 certified"):
+        keys_mod.add_keys(root, n_ota=1)
+    assert path.read_bytes() == before                          # nothing was signed or written
+
+    ota = next(k for k in good if k.role == "ota")              # a real key under another role
+    write_trusted_keys(path, [TrustedKey(ota.key_id, ota.alg, "factory", ota.pubkey,
+                                         cert=ota.cert) if k.key_id == ota.key_id else k
+                              for k in good])
+    keys_mod.revoke_key(root, 0x0102)
+    with pytest.raises(ProjectError, match="0x%04x .*another key or role" % ota.key_id):
+        keys_mod.retire_revoked(root)

@@ -311,9 +311,15 @@ def _scan_account(state, account_id: str, actor: str) -> dict:
     ms = state.metastore
     rels = ms.releases_with_devices(account_id)
     new: list[dict] = []
-    findings = 0
+    findings = scanned = 0
     for rel in rels:
+        if rel.get("deleted_at"):
+            # Cameras still run it, but its SBOM went with its artifacts: nothing to scan, and
+            # what it was found to carry stands (in scope below, so not cleared) until they
+            # move off it.
+            continue
         out = _scan_release(state, rel, actor)
+        scanned += 1
         findings += out["findings"]
         new.extend(out["new"])
     in_scope = {r["release_id"] for r in rels}
@@ -328,4 +334,4 @@ def _scan_account(state, account_id: str, actor: str) -> dict:
                         account_id=account_id, product_id=product_id)
         _audit_cleared(state, rid, result["cleared_findings"], "out_of_rotation", actor,
                        account_id, product_id)
-    return {"releases_scanned": len(rels), "findings": findings, "new": new}
+    return {"releases_scanned": scanned, "findings": findings, "new": new}

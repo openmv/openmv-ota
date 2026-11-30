@@ -125,6 +125,9 @@ On the hosted server the keykeeper's pin is built in. A self-hosted server adds
 openmv-ota project keys keykeeper sync .    # fetch and verify keykeeper's keys; commit keys/keykeeper.json
 ```
 
+The file follows keykeeper's rotations, and every sync and every build verifies its chain
+from the pin again: a `keys/keykeeper.json` edited by hand is refused, not trusted.
+
 Each release then gets one fresh key, **sealed** to keykeeper together with your account
 and your desk keys. When a camera is offered the release, the update server asks
 keykeeper for a **lockbox**: the release key, wrapped for that camera's own exchange key. Keykeeper makes one only for a camera
