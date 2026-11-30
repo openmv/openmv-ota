@@ -31,6 +31,7 @@ import os
 import re
 import shlex
 import shutil
+import struct
 import subprocess
 import sys
 from dataclasses import dataclass, field
@@ -259,6 +260,8 @@ def _build_one(p, repo: Path, name: str, out_dir: Path, *, jobs, incremental,
         layout = get_board(name).stub
         if ota and layout is not None and layout.text2_dest is not None:
             _relink_text2(repo, name, build_args, layout, p.sdk_home)
+        if ota and layout is not None:
+            _check_stub_link(repo, name, layout)
         outputs = _collect_outputs(repo, name, out_dir)
         outputs += _copy_wifi_blobs(repo, name, out_dir)
         from . import stub as stub_mod                  # a stub board's firmware ships with its stub
@@ -930,6 +933,42 @@ def _install_crypt_module(repo: Path, name: str) -> Path | None:
     dst.parent.mkdir(parents=True, exist_ok=True)
     dst.write_text(_flash_crypt_sources(name), encoding="utf-8")
     return dst
+
+
+def _lowest_flash_address(elf: Path, lo: int, hi: int) -> int | None:
+    """The lowest address an allocated section of a 32-bit little-endian ELF starts at in
+    ``[lo, hi)``, or None when none does."""
+    data = elf.read_bytes()
+    shoff, = struct.unpack_from("<I", data, 32)
+    shentsize, shnum = struct.unpack_from("<HH", data, 46)
+    starts = []
+    for i in range(shnum):
+        _name, _type, flags, addr, _offset, size = struct.unpack_from("<6I", data, shoff + i * shentsize)
+        if flags & 0x2 and size and lo <= addr < hi:          # SHF_ALLOC
+            starts.append(addr)
+    return min(starts, default=None)
+
+
+def _check_stub_link(repo: Path, name: str, stub) -> None:
+    """A stub board's firmware is written at the stub's destination, so it has to be linked
+    there. The overlay moves the board's flash origin, but openmv's ``tools/gen_linker.py``
+    builds the linker script from ``boards/<board>/board_config.h`` unless it reads
+    ``OMV_BOARD_CONFIG_DIR``: the firmware then links at the stock origin, every address in
+    it is off by the stub's size, and the stub jumps into the wrong bytes -- the camera never
+    starts. Refused here, before anything can flash it. A build that left no ELF has nothing
+    to check."""
+    bdir = repo / "build" / name / "bin"
+    elf = next((e for e in (bdir / "firmware_M55_HP.elf", bdir / "firmware.elf") if e.is_file()),
+               None)
+    if elf is None:
+        return
+    low = _lowest_flash_address(elf, stub.origin, stub.firmware_dest + stub.firmware_max)
+    if low is not None and low != stub.firmware_dest:
+        raise BuildError("%s: the OTA firmware is linked at 0x%08X, but the boot stub runs it from "
+                         "0x%08X: flashed, the camera would not start. The firmware checkout's "
+                         "tools/gen_linker.py reads boards/%s/board_config.h, not the OTA build's "
+                         "overlay (OMV_BOARD_CONFIG_DIR): build from an openmv with that fix"
+                         % (name, low, stub.firmware_dest, name), exit_code=1)
 
 
 def _check_bootloader_room(name: str, boot: Path) -> None:

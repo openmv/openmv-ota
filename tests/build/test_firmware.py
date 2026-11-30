@@ -1578,3 +1578,76 @@ def test_a_linked_device_module_fails_the_firmware_build(make_project, monkeypat
     log.symlink_to(secret)
     with pytest.raises(BuildError, match="is a link"):
         fw.build_firmware(root, firmware=repo, keep_build_dir=True)
+
+
+# --- the stub link guard ---------------------------------------------------------------------
+
+def _elf(sections):
+    """A 32-bit little-endian ELF that is only a section header table: ``sections`` are
+    ``(flags, addr, size)``. Enough for the guard, which reads nothing else."""
+    import struct
+    shoff, shentsize = 52, 40
+    header = bytearray(52)
+    header[:6] = b"\x7fELF\x01\x01"
+    struct.pack_into("<I", header, 32, shoff)
+    struct.pack_into("<HH", header, 46, shentsize, len(sections))
+    table = b"".join(struct.pack("<10I", 0, 1, flags, addr, 0, size, 0, 0, 4, 0)
+                     for flags, addr, size in sections)
+    return bytes(header) + table
+
+
+def test_lowest_flash_address_counts_allocated_sections_in_the_window(tmp_path):
+    elf = tmp_path / "f.elf"
+    elf.write_bytes(_elf([(0x6, 0x70090000, 0x100),      # text: allocated, in the window
+                          (0x2, 0x70090400, 0x40),       # rodata
+                          (0x0, 0x70080000, 0x10),       # not allocated (a debug section)
+                          (0x2, 0x70080000, 0),          # allocated but empty
+                          (0x3, 0x24000000, 0x80)]))     # RAM: outside the window
+    assert fw._lowest_flash_address(elf, 0x70080000, 0x70400000) == 0x70090000
+    assert fw._lowest_flash_address(elf, 0x08000000, 0x08100000) is None
+
+
+def test_stub_link_guard_refuses_a_firmware_linked_at_the_stock_origin(tmp_path):
+    """openmv's gen_linker without the OMV_BOARD_CONFIG_DIR fix links the OTA firmware where the
+    stock one goes, under the stub: the stub would jump into code shifted by its own size."""
+    from openmv_ota.romfs.boards import get_board
+    stub = get_board("OPENMV_N6").stub
+    bdir = tmp_path / "build" / "OPENMV_N6" / "bin"
+    fw._check_stub_link(tmp_path, "OPENMV_N6", stub)              # no ELF: nothing to check
+    bdir.mkdir(parents=True)
+    (bdir / "firmware.elf").write_bytes(_elf([(0x6, stub.firmware_dest, 0x1000)]))
+    fw._check_stub_link(tmp_path, "OPENMV_N6", stub)              # linked where the stub runs it
+    (bdir / "firmware.elf").write_bytes(_elf([(0x6, stub.origin, 0x1000)]))
+    with pytest.raises(BuildError, match="linked at 0x%08X, but the boot stub runs it from 0x%08X"
+                       % (stub.origin, stub.firmware_dest)) as e:
+        fw._check_stub_link(tmp_path, "OPENMV_N6", stub)
+    assert "OMV_BOARD_CONFIG_DIR" in str(e.value)
+
+
+def test_stub_link_guard_reads_the_main_core_on_the_ae3(tmp_path):
+    """The AE3 builds one ELF per core: the main (HP) core's is the one the stub runs."""
+    from openmv_ota.romfs.boards import get_board
+    stub = get_board("OPENMV_AE3").stub
+    bdir = tmp_path / "build" / "OPENMV_AE3" / "bin"
+    bdir.mkdir(parents=True)
+    (bdir / "firmware_M55_HP.elf").write_bytes(_elf([(0x6, stub.origin, 0x1000)]))
+    (bdir / "firmware.elf").write_bytes(_elf([(0x6, stub.firmware_dest, 0x1000)]))
+    with pytest.raises(BuildError, match="OPENMV_AE3: the OTA firmware is linked at"):
+        fw._check_stub_link(tmp_path, "OPENMV_AE3", stub)
+
+
+def test_a_mislinked_ota_build_is_refused_before_anything_is_collected(make_project, monkeypatch):
+    from openmv_ota.romfs.boards import get_board
+    stub = get_board("OPENMV_N6").stub
+    fake = _fake_make(["bin/firmware.bin"])
+
+    def make(repo, args):
+        fake(repo, args)
+        if "clean" not in args:
+            (Path(repo) / "build" / "OPENMV_N6" / "bin" / "firmware.elf").write_bytes(
+                _elf([(0x6, stub.origin, 0x1000)]))
+    monkeypatch.setattr(fw, "_run_make", make)
+    monkeypatch.setattr(fw, "_collect_outputs", lambda *a: pytest.fail("collected a mislinked firmware"))
+    root, repo, _app = make_project(ota=True)
+    with pytest.raises(BuildError, match="the camera would not start"):
+        fw.build_firmware(root, firmware=repo)
