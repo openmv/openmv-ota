@@ -757,7 +757,9 @@ def test_every_client_verb_accepts_json(capsys):
         return (r.stdout or "") + (r.stderr or "")
 
     def subs(t):
-        m = re.search(r"\{([a-z,_]+)\}", t)
+        # a verb may carry a hyphen (`storage-limit`): without it in the class the group's
+        # choices did not match, and `client account` read as a verb with none under it
+        m = re.search(r"\{([a-z,_-]+)\}", t)
         return m.group(1).split(",") if m else []
 
     cmds = []
