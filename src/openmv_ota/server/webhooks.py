@@ -199,6 +199,8 @@ class _Deadline:
     def trace(self, event: str, info: dict) -> None:
         if event in ("connection.connect_tcp.complete", "connection.start_tls.complete"):
             self._stream = info.get("return_value")      # TLS wraps (detaches) the plain one
+            if self.expired:                             # the deadline passed while connecting
+                self._cut()
 
     def __enter__(self):
         self._timer.start()
@@ -210,7 +212,22 @@ class _Deadline:
 
     def _expire(self) -> None:
         self.expired = True
-        sock = self._stream.get_extra_info("socket") if self._stream is not None else None
+        self._cut()
+
+    def _cut(self) -> None:
+        """Make the send's next read fail, and wake the one blocked now. Both are needed: the
+        shutdown wakes a read with nothing to come, but Linux still delivers data that arrives
+        after a SHUT_RD, so against an endpoint that keeps dripping the blocked read returns
+        its next byte and the send went on -- the read after it is the one that fails."""
+        stream = self._stream
+        if stream is None:
+            return
+
+        def refuse(*_args, **_kwargs):
+            import httpcore
+            raise httpcore.ReadError("the send passed its deadline")
+        stream.read = refuse
+        sock = stream.get_extra_info("socket")
         if sock is not None:
             try:
                 # the plain socket's shutdown: an SSLSocket's own drops its TLS state under

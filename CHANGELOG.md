@@ -16,6 +16,10 @@ follow [Semantic Versioning](https://semver.org/spec/v2.0.0.html).
 - **`client release publish` says a release reaches the firmware on every board with a boot
   stub.** It read the manifest's stub floor, which the build leaves at 0, and so said "app
   only" for releases whose firmware the stub went on to install.
+- **A webhook send still going at its deadline is ended every time.** The deadline shut the
+  socket, but Linux still delivers data that arrives after a shutdown, so an endpoint that kept
+  dripping bytes kept the send -- and the delivery worker -- going. The send's next read now
+  fails, and a connection made after the deadline passed is cut as it arrives.
 
 ## [1.0.9] - 2026-11-30
 
