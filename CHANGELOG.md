@@ -6,6 +6,8 @@ follow [Semantic Versioning](https://semver.org/spec/v2.0.0.html).
 
 ## [Unreleased]
 
+## [1.0.9] - 2026-11-30
+
 ### Fixed
 
 - **`openmv-ota --version` said 1.0.0 from 1.0.1 on**, and so did what else reads it: an
