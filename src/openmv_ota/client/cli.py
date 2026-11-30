@@ -1067,10 +1067,13 @@ def cmd_publish(args: argparse.Namespace) -> int:
                                   sbom=sbom_bytes, display_name=args.name)
         body = _manifest_body(manifest)
         # Where the fact matters most: someone publishing a firmware fix expects it to reach
-        # the fleet. A manifest with no stub floor carries no firmware component -- this
-        # board has no boot stub, so its cameras take the app alone.
-        reaches = ("app + firmware" if body.get("min_stub", 0) > 0
-                   else "app only (no boot stub on %s)" % body.get("board", args.board))
+        # the fleet. On a board with a boot stub every release carries the firmware, which the
+        # stub installs; without one, cameras take the app alone. (Not the manifest's
+        # min_stub: that is a floor on the stub, 0 when any stub can install the image.)
+        from openmv_ota.romfs.boards import get_board
+        board = body.get("board", args.board)
+        reaches = ("app + firmware" if get_board(board).stub is not None
+                   else "app only (no boot stub on %s)" % board)
         lines = ["published %s  version %s  (%s; reaches %s)"
                  % (res["release_id"], res.get("version"), ", ".join(res["representations"]),
                     reaches)]

@@ -13,6 +13,9 @@ follow [Semantic Versioning](https://semver.org/spec/v2.0.0.html).
   `board_config.h` instead of the OTA build's overlay (`OMV_BOARD_CONFIG_DIR`), the firmware of
   every board with a boot stub linked at the stock origin, and a camera flashed with it never
   started.
+- **`client release publish` says a release reaches the firmware on every board with a boot
+  stub.** It read the manifest's stub floor, which the build leaves at 0, and so said "app
+  only" for releases whose firmware the stub went on to install.
 
 ## [1.0.9] - 2026-11-30
 
