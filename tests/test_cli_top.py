@@ -2,6 +2,9 @@
 
 from __future__ import annotations
 
+import tomllib
+from pathlib import Path
+
 import pytest
 
 from openmv_ota import __version__
@@ -11,6 +14,13 @@ from openmv_ota.cli import build_parser, main
 def test_version(capsys):
     assert main(["--version"]) == 0
     assert capsys.readouterr().out.strip() == __version__
+
+
+def test_version_is_the_package_version():
+    # --version, an SBOM's tool entry and the User-Agent all read __version__; 1.0.1-1.0.8
+    # shipped saying 1.0.0 because nothing tied it to the version the release is cut from
+    pyproject = Path(__file__).resolve().parents[1] / "pyproject.toml"
+    assert __version__ == tomllib.loads(pyproject.read_text())["project"]["version"]
 
 
 def test_no_command_prints_help(capsys):

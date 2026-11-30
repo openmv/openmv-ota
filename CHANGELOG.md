@@ -6,6 +6,12 @@ follow [Semantic Versioning](https://semver.org/spec/v2.0.0.html).
 
 ## [Unreleased]
 
+### Fixed
+
+- **`openmv-ota --version` said 1.0.0 from 1.0.1 on**, and so did what else reads it: an
+  SBOM's tool entry, the client's User-Agent, a generated project's `generated_by` and the
+  server's API docs.
+
 ## [1.0.8] - 2026-11-30
 
 ### Added
