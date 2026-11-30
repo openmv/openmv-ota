@@ -245,6 +245,9 @@ def _build_one(p, repo: Path, name: str, out_dir: Path, *, jobs, incremental,
             overlay = _board_overlay(repo, name, tmp)
             if overlay is not None:
                 build_args.append("OMV_BOARD_CONFIG_DIR=%s/" % overlay.as_posix())
+                genlink = _gen_linker_for_overlay(repo, tmp)
+                if genlink is not None:
+                    build_args.append("GENLINK=%s" % genlink)
             cmod = _install_verify_module(repo)
             kmod = _install_key_store_module(repo, name)
             xmod = _install_crypt_module(repo, name)
@@ -935,6 +938,40 @@ def _install_crypt_module(repo: Path, name: str) -> Path | None:
     return dst
 
 
+# openmv's tools/gen_linker.py, before it read OMV_BOARD_CONFIG_DIR (the line the fix replaces).
+_GENLINK_STOCK = 'board_dir = f"boards/{args.board}"'
+_GENLINK_FIXED = ('board_dir = os.environ.get("OMV_BOARD_CONFIG_DIR", "").rstrip("/") '
+                  'or f"boards/{args.board}"')
+
+
+def _gen_linker_for_overlay(repo: Path, tmp: Path) -> str | None:
+    """The linker-script generator the build runs, as a ``GENLINK`` value (a path from the
+    firmware's ``tools/``), when the firmware's own one would ignore the overlay; None when it
+    reads it already.
+
+    The overlay moves the board's flash origin, and the Makefile exports
+    ``OMV_BOARD_CONFIG_DIR`` to every step of the build -- but openmv's ``tools/gen_linker.py``
+    read ``boards/<board>/board_config.h`` regardless, so the firmware linked at the stock
+    origin (see :func:`_check_stub_link`). Until the checkout carries the fix, the build runs
+    a copy with it, written in the wrapper directory: the firmware tree is not edited, and the
+    Makefile's ``GENLINK`` is a plain ``:=``, so the command line wins. A checkout that has the
+    fix runs its own; one whose generator is neither is refused, not guessed at."""
+    src = repo / "tools" / "gen_linker.py"
+    if not src.is_file():
+        return None                         # no generated linker scripts: nothing to carry
+    text = src.read_text(encoding="utf-8")
+    if "OMV_BOARD_CONFIG_DIR" in text:
+        return None
+    if text.count(_GENLINK_STOCK) != 1 or "\nimport os\n" not in text:
+        raise BuildError("tools/gen_linker.py in the firmware checkout reads neither the OTA "
+                         "build's board overlay (OMV_BOARD_CONFIG_DIR) nor the board directory "
+                         "the way this tool can correct; the firmware would link where the boot "
+                         "stub does not run it", exit_code=2)
+    dst = tmp / "gen_linker.py"
+    dst.write_text(text.replace(_GENLINK_STOCK, _GENLINK_FIXED), encoding="utf-8")
+    return os.path.relpath(dst, repo / "tools")
+
+
 def _lowest_flash_address(elf: Path, lo: int, hi: int) -> int | None:
     """The lowest address an allocated section of a 32-bit little-endian ELF starts at in
     ``[lo, hi)``, or None when none does."""
@@ -965,10 +1002,10 @@ def _check_stub_link(repo: Path, name: str, stub) -> None:
     low = _lowest_flash_address(elf, stub.origin, stub.firmware_dest + stub.firmware_max)
     if low is not None and low != stub.firmware_dest:
         raise BuildError("%s: the OTA firmware is linked at 0x%08X, but the boot stub runs it from "
-                         "0x%08X: flashed, the camera would not start. The firmware checkout's "
-                         "tools/gen_linker.py reads boards/%s/board_config.h, not the OTA build's "
-                         "overlay (OMV_BOARD_CONFIG_DIR): build from an openmv with that fix"
-                         % (name, low, stub.firmware_dest, name), exit_code=1)
+                         "0x%08X: flashed, the camera would not start. Its linker script did not "
+                         "follow the OTA build's board overlay (OMV_BOARD_CONFIG_DIR) -- the "
+                         "firmware's build no longer generates it the way this tool expects"
+                         % (name, low, stub.firmware_dest), exit_code=1)
 
 
 def _check_bootloader_room(name: str, boot: Path) -> None:

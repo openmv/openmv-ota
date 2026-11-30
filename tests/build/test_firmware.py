@@ -1651,3 +1651,57 @@ def test_a_mislinked_ota_build_is_refused_before_anything_is_collected(make_proj
     root, repo, _app = make_project(ota=True)
     with pytest.raises(BuildError, match="the camera would not start"):
         fw.build_firmware(root, firmware=repo)
+
+
+# --- carrying openmv's gen_linker fix ---------------------------------------------------------
+
+_STOCK_GENLINK = (
+    "import argparse\nimport os\nimport sys\n\n\ndef main():\n"
+    "    board_dir = f\"boards/{args.board}\"\n"
+    "    cpp_flags += [f\"-I{board_dir}\"]\n")
+
+
+def test_the_build_runs_a_gen_linker_that_follows_the_overlay(tmp_path):
+    """openmv's generator read boards/<board>/board_config.h whatever the overlay said; until
+    the checkout has the fix, the build runs a corrected copy from its own wrapper dir."""
+    repo, tmp = tmp_path / "fw", tmp_path / "fw" / "build" / "openmv-ota-OPENMV_N6"
+    (repo / "tools").mkdir(parents=True)
+    tmp.mkdir(parents=True)
+    assert fw._gen_linker_for_overlay(repo, tmp) is None             # no generator at all
+    (repo / "tools" / "gen_linker.py").write_text(_STOCK_GENLINK)
+    rel = fw._gen_linker_for_overlay(repo, tmp)
+    assert rel == "../build/openmv-ota-OPENMV_N6/gen_linker.py"
+    copy = (repo / "tools" / rel).resolve().read_text()
+    assert fw._GENLINK_FIXED in copy and fw._GENLINK_STOCK not in copy
+    assert (repo / "tools" / "gen_linker.py").read_text() == _STOCK_GENLINK   # the tree untouched
+
+
+def test_a_gen_linker_that_has_the_fix_runs_as_is(tmp_path):
+    (tmp_path / "tools").mkdir()
+    (tmp_path / "tools" / "gen_linker.py").write_text(
+        _STOCK_GENLINK.replace(fw._GENLINK_STOCK, fw._GENLINK_FIXED))
+    assert fw._gen_linker_for_overlay(tmp_path, tmp_path) is None
+
+
+def test_a_gen_linker_it_cannot_correct_is_refused(tmp_path):
+    (tmp_path / "tools").mkdir()
+    (tmp_path / "tools" / "gen_linker.py").write_text("import os\nboard_dir = somewhere_else()\n")
+    with pytest.raises(BuildError, match="the way this tool can correct"):
+        fw._gen_linker_for_overlay(tmp_path, tmp_path)
+
+
+def test_an_ota_stub_build_passes_the_corrected_generator_to_make(make_project, monkeypatch):
+    fake = _fake_make(["bin/firmware.bin"])
+    monkeypatch.setattr(fw, "_run_make", fake)
+    monkeypatch.setattr(fw, "_relink_text2", lambda *a: None)
+    seen = []
+    monkeypatch.setattr(fw, "_gen_linker_for_overlay",
+                        lambda repo, tmp: seen.append(tmp) or "../build/x/gen_linker.py")
+    root, repo, _app = make_project(ota=True)
+    try:
+        fw.build_firmware(root, firmware=repo)
+    except BuildError:
+        pass                    # what follows the make (the stub, ...) is not under test here
+    build = next(c for c in fake.calls if "clean" not in c)
+    assert "GENLINK=../build/x/gen_linker.py" in build
+    assert seen == [repo / "build" / "openmv-ota-OPENMV_N6"]      # written beside the overlay

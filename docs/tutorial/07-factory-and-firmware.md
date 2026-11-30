@@ -127,6 +127,13 @@ The project's OTA flag steers the build automatically:
   only the main core carries any of this — the helper core runs no OTA.
 
   On a board with a **boot stub** (the N6, the AE3, the RT1062, the H7 Plus, the Pure Thermal and the Arduino boards) the
+  firmware runs from just past the stub, so it is linked there, from a temporary copy of the
+  board directory with the flash origin moved (`make OMV_BOARD_CONFIG_DIR=<copy>`). openmv's
+  linker-script generator, `tools/gen_linker.py`, reads `boards/<board>/board_config.h` instead
+  of that copy on a checkout without its fix, so on such a checkout the build runs a corrected
+  copy of the generator from the same temporary directory; the firmware tree is not touched.
+  After the link the build checks the firmware starts where the stub runs it, and stops if not:
+  flashed, it would never start. The
   build also produces `<board>-stub.bin`, the stub's whole flash sector: its code, then
   a signed footer that names the code's hash, the stub version and the product id under
   the project's factory key — the key that signs the factory image the stub is flashed

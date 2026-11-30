@@ -8,11 +8,13 @@ follow [Semantic Versioning](https://semver.org/spec/v2.0.0.html).
 
 ### Fixed
 
-- **`build firmware` refuses an OTA firmware not linked where the boot stub runs it.** With an
-  openmv checkout whose `tools/gen_linker.py` builds the linker script from the stock
-  `board_config.h` instead of the OTA build's overlay (`OMV_BOARD_CONFIG_DIR`), the firmware of
+- **`build firmware` links a stub board's firmware where the stub runs it, on openmv master
+  too.** openmv's `tools/gen_linker.py` builds the linker script from the stock
+  `board_config.h`, not the OTA build's overlay (`OMV_BOARD_CONFIG_DIR`), so the firmware of
   every board with a boot stub linked at the stock origin, and a camera flashed with it never
-  started.
+  started. Until openmv has the fix, the build runs a corrected copy of the generator (the
+  firmware tree is not touched), and it refuses any firmware that still does not start where
+  the stub runs it.
 - **`client release publish` says a release reaches the firmware on every board with a boot
   stub.** It read the manifest's stub floor, which the build leaves at 0, and so said "app
   only" for releases whose firmware the stub went on to install.
