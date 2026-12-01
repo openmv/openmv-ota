@@ -17,7 +17,13 @@ file's own history has the longer design notes behind each line.
   under the caller's relax. Found on #195's AE3 leg (2026-11-29, 22:05:58), which polled 137
   times instead of the usual 44 and took one bite; the ten runs before it polled about 440
   times armed and took none. Opt-in only (the watchdog is off by default, and in the AE3 pilot
-  app). Bench it: which call holds, and whether relax()'s ISR is serviced inside it.
+  app). Benched 2026-12-01: 300 signed check-ins against the hosted server, the check-in replayed
+  segment by segment with a 50 Hz hard soft-timer (relax()'s own mechanism) recording its longest
+  gap: 22 ms at most in any segment (DNS, connect, TLS, sign, request), none near 100 ms. Nothing
+  in the check-in holds interrupts off. The likelier cause is relax()'s 60 s bound ending a call
+  that stalled -- DNS has no socket timeout -- which is the watchdog recovering a park, as
+  designed; that leg's 3x polling says its network was in trouble. Left open until a bite is
+  caught with its last log lines: if it is the bound, bounding DNS ends it sooner and cleaner.
 - **Device lockdown** — debug-port and boot protection for the N6, the AE3 and the RT1062
   (residual-threats: planned; not offered on the STM32H7 boards); until then bench/bus
   access is accepted. It is also what makes a camera's
