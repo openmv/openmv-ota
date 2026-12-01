@@ -6,6 +6,23 @@ follow [Semantic Versioning](https://semver.org/spec/v2.0.0.html).
 
 ## [Unreleased]
 
+## [1.0.11] - 2026-12-01
+
+### Fixed
+
+- **`flash` says when it may not open a camera over USB, instead of waiting a minute.** On a Linux
+  computer with no udev rule for the cameras, dfu-util sees the camera in its bootloader but
+  cannot open it, and says so only on stderr, which the wait for the bootloader discarded: it
+  waited a minute and then asked whether the camera was attached. It now stops at that error and
+  says what to do (OpenMV IDE's udev rules, then plug the camera in again).
+
+### Documentation
+
+- The README and the tutorial install the tools into a venv (Ubuntu, Debian and Homebrew's Python
+  refuse a system-wide `pip install`), and say what a fresh computer needs: on Linux, OpenMV IDE's
+  installer for the udev rules and build tools, plus git and Python's venv; on macOS, the command
+  line tools.
+
 ## [1.0.10] - 2026-12-01
 
 ### Added
