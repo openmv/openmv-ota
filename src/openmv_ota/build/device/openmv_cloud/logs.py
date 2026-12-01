@@ -65,7 +65,7 @@ import json
 import logging
 
 from . import csi as _csi          # for csi.Stream only (console as a Live stream)
-from ._lib import (_datalake_conn, _drain_disk, _level, _open_disk, _session_id, _start_collector,
+from ._lib import (_collect, _datalake_conn, _drain_disk, _level, _open_disk, _session_id, _start_collector,
                    _timestamp, budget, limits)
 
 _STREAM_NAME = "console"
@@ -465,7 +465,6 @@ def _hear_ota(ota, make_handler):
 
 async def _flusher(console, stream):  # pragma: no cover  (device loop)
     import asyncio
-    import gc
     stream._ensure_started()
     while True:
         try:
@@ -477,7 +476,7 @@ async def _flusher(console, stream):  # pragma: no cover  (device loop)
         except Exception:
             # one bad tick -- a MemoryError building the envelope on a full heap -- must not
             # end the live console for the rest of the boot; NOT logged (it would recurse)
-            gc.collect()
+            _collect()
         await asyncio.sleep_ms(_FLUSH_MS)  # type: ignore[attr-defined]
 
 
@@ -533,7 +532,6 @@ async def _datalake_flusher(sid, outbox):  # pragma: no cover  (device loop)
     cycle pays no handshake and a long spool drain no more than one. That is what allows a
     small ``batch_bytes`` at no extra cost."""
     global _cycles
-    import gc
     while True:
         await _tick(_DATALAKE_FLUSH_MS)
         try:
@@ -543,7 +541,7 @@ async def _datalake_flusher(sid, outbox):  # pragma: no cover  (device loop)
             # heap it is a MemoryError -- used to end this task for good: the console went
             # quiet until a reboot while everything else kept running (a Nicla, for hours).
             # The records stay queued; the next tick tries again. NOT logged (recursion).
-            gc.collect()
+            _collect()
         finally:
             _cycles += 1
 

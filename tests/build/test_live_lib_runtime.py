@@ -424,6 +424,36 @@ def test_response_content_length_and_drop_cases():
     assert _resp(b"HTTP/1.1 200 OK\r\nContent-Le") is None             # headers incomplete
 
 
+def test_gc_poll_scales_with_what_a_heap_walk_costs():
+    # mem_alloc() walks the whole heap: 0.2 ms on an H7, 19 ms on an AE3, 64 ms on an N6. A small
+    # heap is looked at every _GC_POLL_MS; a big one seldom enough that looking stays ~2% of the time
+    assert _lib._gc_poll_ms(0) == _lib._gc_poll_ms(1) == _lib._GC_POLL_MS == 500
+    assert _lib._gc_poll_ms(19) == 19 * _lib._GC_POLL_SHARE == 950
+    assert _lib._gc_poll_ms(64) == 3200
+
+
+def test_relax_is_the_runtimes_and_a_no_op_without_it(monkeypatch):
+    import sys
+    import types
+    seen = []
+
+    class _R:
+        def __enter__(self):
+            seen.append("in")
+
+        def __exit__(self, *a):
+            seen.append("out")
+    monkeypatch.setitem(sys.modules, "openmv_ota", types.SimpleNamespace(_wdt_relax=_R))
+    with _lib._relax():
+        pass
+    _lib._collect()                        # a collect runs inside it
+    assert seen == ["in", "out", "in", "out"]
+    monkeypatch.setitem(sys.modules, "openmv_ota", types.SimpleNamespace())   # the CLI package
+    assert _lib._relax() is _lib._NO_RELAX
+    with _lib._relax() as r:
+        assert r is _lib._NO_RELAX
+
+
 def test_gc_step_is_two_percent_of_the_heap_with_a_floor():
     assert _lib._gc_step(328 * 1024, 0) == 328 * 1024 // 50
     assert _lib._gc_step(64 * 1024, 0) == _lib._GC_MIN

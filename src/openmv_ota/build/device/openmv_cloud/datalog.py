@@ -227,7 +227,7 @@ async def _flusher():  # pragma: no cover  (device loop)
     """Drain every topic: its disk spool first, then its RAM tier. Every topic rides the
     one shared datalake connection, so N topics cost no handshake at all once it is up."""
     import asyncio
-    import gc
+    from ._lib import _collect
     while True:
         await asyncio.sleep_ms(_FLUSH_MS)  # type: ignore[attr-defined]
         try:
@@ -235,7 +235,7 @@ async def _flusher():  # pragma: no cover  (device loop)
         except Exception:
             # one cycle that raises (box.take() on a full heap is a MemoryError) must not end
             # telemetry for the rest of the boot: the records stay queued for the next tick
-            gc.collect()
+            _collect()
 
 
 async def _cycle():  # pragma: no cover  (device network)
