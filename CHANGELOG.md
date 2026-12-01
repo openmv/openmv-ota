@@ -10,6 +10,12 @@ follow [Semantic Versioning](https://semver.org/spec/v2.0.0.html).
 
 ### Fixed
 
+- **An Arduino Giga takes firmware updates.** Its factory option bytes boot the Cortex-M4 at
+  every reset, from the start of flash bank 2 -- the middle of an OTA firmware -- and while the
+  boot stub rewrote bank 2 for an update the install failed: every update that changed the
+  firmware was refused, and the camera reinstalled its old firmware on every boot. `boot.py` now
+  clears that option bit (BCM4) once, at a Giga's first boot; the Portenta and the Nicla Vision,
+  the same chip, leave the factory with it clear.
 - **`flash` says when it may not open a camera over USB, instead of waiting a minute.** On a Linux
   computer with no udev rule for the cameras, dfu-util sees the camera in its bootloader but
   cannot open it, and says so only on stderr, which the wait for the bootloader discarded: it
