@@ -315,12 +315,38 @@ def _tls_ctx(ssl):
     return openmv_ota.tls_configure(ctx, ssl, _ca())
 
 
+_CONNECT_S = 15      # socket timeout while connecting: bounds DNS, the connect and the handshake
+
+
 async def _open(host, port, tls):  # pragma: no cover
+    """A connected stream to ``host``, past its TLS handshake.
+
+    DNS, the connect and the handshake are synchronous C calls, and the handshake's key exchange
+    and certificate checks take hundreds of milliseconds on these cores. asyncio's
+    ``open_connection`` resolves on the event loop and leaves the handshake to the first reads
+    and writes, so with an app's watchdog armed (100 ms on most boards) the first upload over
+    Wi-Fi reset the camera, every boot. They run here the way the check-in runs them: on a
+    blocking socket under the runtime's relax() (ISR-fed, bounded), and asyncio gets the stream
+    only once they are done. The event loop waits meanwhile -- a frame or two of live video --
+    as it did for the handshake before, only now the watchdog is fed through it."""
     import asyncio
-    if tls:
-        import ssl
-        return await asyncio.open_connection(host, port, ssl=_tls_ctx(ssl))
-    return await asyncio.open_connection(host, port)
+    import socket
+    import openmv_ota
+    with openmv_ota._wdt_relax():
+        ai = socket.getaddrinfo(host, port, 0, socket.SOCK_STREAM)[0]
+        s = socket.socket(ai[0], ai[1], ai[2])
+        try:
+            s.settimeout(_CONNECT_S)
+            s.connect(ai[-1])
+            if tls:
+                import ssl
+                s = _tls_ctx(ssl).wrap_socket(s, server_hostname=host)
+        except BaseException:
+            s.close()
+            raise
+    s.setblocking(False)
+    stream = asyncio.StreamReader(s)       # MicroPython: one Stream reads and writes
+    return stream, stream
 
 
 async def _read_head(reader, limit=_HEAD_MAX):
