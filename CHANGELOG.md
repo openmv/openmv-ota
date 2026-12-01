@@ -6,6 +6,30 @@ follow [Semantic Versioning](https://semver.org/spec/v2.0.0.html).
 
 ## [Unreleased]
 
+## [1.0.10] - 2026-12-01
+
+### Added
+
+- **`project new --watchdog`** arms the camera's hardware watchdog, so a camera that stalls resets
+  instead of hanging until someone power-cycles it. `device/openmv_wdt.py` is scaffolded switched
+  on, and `app/main.py` is the plain app plus a task that arms the watchdog once the camera is set
+  up and feeds it every 20 ms. The website's Getting started page offers the same app.
+
+### Fixed
+
+- **An app with its watchdog armed no longer resets every few seconds.** `openmv_cloud` opened
+  its connections with DNS and the TLS handshake on the event loop, unfed, so the first upload
+  reset the camera on every boot; they now run under the watchdog's `relax()`, as the check-in's
+  do. Its garbage collector walked and collected the heap unfed: a walk takes 64 ms on an N6's
+  25 MB heap and a collect up to 144 ms, against a 100 ms window. Both now run under `relax()`,
+  and the collector looks at the heap only as often as keeps the walk under 2% of the time.
+  Proven with the watchdog armed on an N6, AE3, H7 Plus, Nicla Vision and Portenta H7: on each,
+  three OTA firmware updates in a row, then the camera up for minutes without a reset.
+- **`build firmware` builds a firmware checkout whose `tools/gen_linker.py` has a fix of its own**
+  (the H7 Plus's Wi-Fi branch passes the board directory as an argument). 1.0.9 refused any
+  generator it did not recognize; such a generator now runs as it is, and the check of where the
+  firmware actually linked still refuses one that ignores the OTA build's overlay.
+
 ## [1.0.9] - 2026-11-30
 
 ### Fixed

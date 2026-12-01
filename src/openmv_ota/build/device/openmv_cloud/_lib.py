@@ -315,12 +315,37 @@ def _tls_ctx(ssl):
     return openmv_ota.tls_configure(ctx, ssl, _ca())
 
 
+_CONNECT_S = 15      # socket timeout while connecting: bounds DNS, the connect and the handshake
+
+
 async def _open(host, port, tls):  # pragma: no cover
+    """A connected stream to ``host``, past its TLS handshake.
+
+    DNS, the connect and the handshake are synchronous C calls, and the handshake's key exchange
+    and certificate checks take hundreds of milliseconds on these cores. asyncio's
+    ``open_connection`` resolves on the event loop and leaves the handshake to the first reads
+    and writes, so with an app's watchdog armed (100 ms on most boards) the first upload over
+    Wi-Fi reset the camera, every boot. They run here the way the check-in runs them: on a
+    blocking socket under the runtime's relax() (ISR-fed, bounded), and asyncio gets the stream
+    only once they are done. The event loop waits meanwhile -- a frame or two of live video --
+    as it did for the handshake before, only now the watchdog is fed through it."""
     import asyncio
-    if tls:
-        import ssl
-        return await asyncio.open_connection(host, port, ssl=_tls_ctx(ssl))
-    return await asyncio.open_connection(host, port)
+    import socket
+    with _relax():
+        ai = socket.getaddrinfo(host, port, 0, socket.SOCK_STREAM)[0]
+        s = socket.socket(ai[0], ai[1], ai[2])
+        try:
+            s.settimeout(_CONNECT_S)
+            s.connect(ai[-1])
+            if tls:
+                import ssl
+                s = _tls_ctx(ssl).wrap_socket(s, server_hostname=host)
+        except BaseException:
+            s.close()
+            raise
+    s.setblocking(False)
+    stream = asyncio.StreamReader(s)       # MicroPython: one Stream reads and writes
+    return stream, stream
 
 
 async def _read_head(reader, limit=_HEAD_MAX):
@@ -776,7 +801,8 @@ def _start_collector():  # pragma: no cover  (device: spawns a task)
         _gc_task = asyncio.create_task(_collector())
 
 
-_GC_POLL_MS = 500    # how often the collector looks at the heap
+_GC_POLL_MS = 500    # how often the collector looks at the heap, at the most
+_GC_POLL_SHARE = 50  # ...and never more than 1/50th of the time spent looking (see _gc_poll_ms)
 _GC_MIN = 4096       # never collect for less garbage than this
 
 
@@ -784,6 +810,46 @@ def _gc_step(heap_total, configured):
     """How much allocation the collector lets pile up before it collects: ``configured``
     (``limits.gc_bytes``), else 2% of the heap and at least ``_GC_MIN``. Pure."""
     return configured if configured else max(_GC_MIN, heap_total // 50)
+
+
+def _gc_poll_ms(walk_ms):
+    """How often the collector looks at the heap, given what one look costs: ``gc.mem_alloc()``
+    walks the whole heap's allocation table, 0.2 ms on an H7 but 64 ms on an N6's 25 MB heap
+    (19 ms on an AE3's 4 MB). Every _GC_POLL_MS on a small heap; on a big one, seldom enough
+    that looking stays under 1/_GC_POLL_SHARE of the time -- a big heap fills slowly. Pure."""
+    return max(_GC_POLL_MS, walk_ms * _GC_POLL_SHARE)
+
+
+class _NoRelax:
+    def __enter__(self):
+        return self
+
+    def __exit__(self, *args):
+        return False
+
+
+_NO_RELAX = _NoRelax()   # made once: a collect after a MemoryError must not have to allocate
+
+
+def _relax():
+    """The OTA runtime's watchdog relax() (ISR-fed, bounded; a no-op with the watchdog off),
+    for a heap walk or a collect: on a multi-MB heap one is longer than an armed watchdog's
+    window -- a collect with 800 KiB of garbage measures 144 ms on an N6, 80 ms on an AE3.
+    Without the runtime (on the host ``openmv_ota`` is the CLI package) there is no watchdog
+    to feed: a context that does nothing."""
+    try:
+        import openmv_ota
+        return openmv_ota._wdt_relax()
+    except (ImportError, AttributeError):
+        return _NO_RELAX
+
+
+def _collect():
+    """``gc.collect()`` under :func:`_relax`. The collect after a MemoryError is the slowest
+    there is: it sweeps a full heap."""
+    import gc
+    with _relax():
+        gc.collect()
 
 
 async def _collector():  # pragma: no cover  (device loop)
@@ -796,20 +862,30 @@ async def _collector():  # pragma: no cover  (device loop)
     8 KiB block with half the heap free (measured on an H7). Collecting a few KiB at a time
     keeps the graph flat (garbage never exceeds ~2% of the heap) and the live objects packed
     at the bottom, so the big blocks stay available. Measured at 3.8 ms per collect on an H7
-    with ~190 KiB live; a board that allocates less collects less often."""
+    with ~190 KiB live; a board that allocates less collects less often.
+
+    Each look and each collect runs under the watchdog's relax(): on a big heap they are longer
+    than an armed watchdog's 100 ms window (an N6 walks its 25 MB heap in 64 ms and collects
+    2% of it in ~110), and the camera reset every few seconds. How often it looks scales with
+    what a look costs (:func:`_gc_poll_ms`)."""
     import asyncio
     import gc
-    gc.collect()
-    total = gc.mem_alloc() + gc.mem_free()
-    floor = gc.mem_alloc()
+    import time
+    with _relax():
+        gc.collect()
+        t = time.ticks_ms()
+        total = gc.mem_alloc() + gc.mem_free()
+        poll = _gc_poll_ms(time.ticks_diff(time.ticks_ms(), t) // 2)
+        floor = gc.mem_alloc()
     while True:
-        await asyncio.sleep_ms(_GC_POLL_MS)
-        a = gc.mem_alloc()
-        if a < floor:
-            floor = a                                # something else collected
-        elif a - floor >= _gc_step(total, limits.gc_bytes):
-            gc.collect()
-            floor = gc.mem_alloc()
+        await asyncio.sleep_ms(poll)
+        with _relax():
+            a = gc.mem_alloc()
+            if a < floor:
+                floor = a                            # something else collected
+            elif a - floor >= _gc_step(total, limits.gc_bytes):
+                gc.collect()
+                floor = gc.mem_alloc()
 
 
 async def _watchdog():  # pragma: no cover  (device loop)

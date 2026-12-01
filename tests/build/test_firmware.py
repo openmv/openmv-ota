@@ -1683,11 +1683,15 @@ def test_a_gen_linker_that_has_the_fix_runs_as_is(tmp_path):
     assert fw._gen_linker_for_overlay(tmp_path, tmp_path) is None
 
 
-def test_a_gen_linker_it_cannot_correct_is_refused(tmp_path):
+def test_a_gen_linker_it_does_not_recognize_runs_as_is(tmp_path):
+    # the H7 Plus's WINC branch reads the overlay through an argument the port passes: built
+    # as it is, and _check_stub_link refuses the firmware only if it links in the wrong place
     (tmp_path / "tools").mkdir()
-    (tmp_path / "tools" / "gen_linker.py").write_text("import os\nboard_dir = somewhere_else()\n")
-    with pytest.raises(BuildError, match="the way this tool can correct"):
-        fw._gen_linker_for_overlay(tmp_path, tmp_path)
+    (tmp_path / "tools" / "gen_linker.py").write_text(
+        "import os\nboard_dir = (args.board_dir or f\"boards/{args.board}\").rstrip(\"/\")\n")
+    assert fw._gen_linker_for_overlay(tmp_path, tmp_path) is None
+    (tmp_path / "tools" / "gen_linker.py").write_text(_STOCK_GENLINK.replace("import os\n", ""))
+    assert fw._gen_linker_for_overlay(tmp_path, tmp_path) is None
 
 
 def test_an_ota_stub_build_passes_the_corrected_generator_to_make(make_project, monkeypatch):

@@ -96,7 +96,7 @@ import json
 import os
 import struct
 
-from ._lib import _UA, _json_values, _level, _open, _read_capped, _read_head, _split_url, limits
+from ._lib import _UA, _collect, _json_values, _level, _open, _read_capped, _read_head, _split_url, limits
 
 # The relay's own messages are a handful of values ({"type": "start"}, {"watch": true,
 # "viewers": 3}); a frame or /poll body of more is not one, and is refused before the parser
@@ -897,7 +897,6 @@ async def _relay_task(stream):  # pragma: no cover
     backoff -- the app never sees a network error, just live_active staying
     False."""
     import asyncio
-    import gc
     streak = 0                                   # consecutive failures since the last connect
     reader = writer = None
     while True:
@@ -920,7 +919,7 @@ async def _relay_task(stream):  # pragma: no cover
         stream._writer = None
         reader = writer = None                   # drop the dead connection's objects...
         stream._session.streaming = False        # a dead socket streams to no one
-        gc.collect()                             # ...and reclaim them before the next handshake
+        _collect()                               # ...and reclaim them before the next handshake
         await asyncio.sleep(pause)
 
 

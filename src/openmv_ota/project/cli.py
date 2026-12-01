@@ -47,6 +47,10 @@ def register(project_parser: argparse.ArgumentParser):
     p_new.add_argument("--ota", action="store_true",
                        help="over-the-air project: two A/B slots per partition (one slot, "
                             "single-image, where a partition cannot hold two)")
+    p_new.add_argument("--watchdog", action="store_true",
+                       help="with --ota: arm the camera's watchdog (device/openmv_wdt.py's "
+                            "ENABLED on, and an app/main.py that feeds it), so a camera that "
+                            "stalls resets instead of hanging until someone power-cycles it")
     p_new.add_argument("--ca", metavar="PEM",
                        help="TLS roots the device trusts for OTA downloads (a PEM file, copied "
                             "into the project as certs/ and frozen into the firmware). Unset: "
@@ -456,12 +460,16 @@ def cmd_new(args: argparse.Namespace) -> int:
             now=_now(),
             key_passphrase=_new_key_passphrase(args),
             dev=args.dev,
+            watchdog=args.watchdog,
         )
     except ProjectError as e:
         print("error: %s" % e, file=sys.stderr)
         return e.exit_code
     _warn(warnings)
     history.record(args.dir, "project-new", when=_now(), boards=args.board, ota=args.ota)
+    if args.watchdog:
+        print("Watchdog on: device/openmv_wdt.py has ENABLED = True (built into the firmware), "
+              "and app/main.py arms it after setup and feeds it every 20 ms.")
     print("Created project in %s" % args.dir)
     print("Scaffolded app/ (main.py, settings.json with your app version).")
     if any(rb.get("role") == "coprocessor" for rb in lock.targets.get("resolved", [])):

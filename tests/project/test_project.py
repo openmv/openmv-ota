@@ -970,7 +970,69 @@ def test_ota_project_scaffolds_the_cloud_wired_main(tmp_path, make_firmware, mak
         assert gone not in main, gone
 
 
-def _run_ota_main(monkeypatch, cam_cls, trial=False, joins=1):
+def test_the_watchdog_main_is_the_main_plus_the_watchdog():
+    """``project new --watchdog``'s app (the website shows it too) is the plain one plus the
+    watchdog: an import, the heap walk under relax(), the feeding task and the line that starts
+    it once the camera is set up -- nothing else, so the two cannot drift apart."""
+    import difflib
+    diff = [d for d in difflib.ndiff(proj._APP_MAIN_OTA.splitlines(), proj._APP_MAIN_OTA_WDT.splitlines())
+            if d[:2] in ("+ ", "- ")]
+    assert [d[2:] for d in diff if d[0] == "-"] == ["        used, free = gc.mem_alloc(), gc.mem_free()"]
+    added = [d[2:].split("#")[0].rstrip() for d in diff if d[0] == "+"]
+    assert added == [
+        "import openmv_wdt",
+        "        with openmv_wdt.relax():",
+        "            used, free = gc.mem_alloc(), gc.mem_free()",
+        "", "",
+        "async def watchdog():",
+        "    openmv_wdt.start()",
+        "    while True:",
+        "        openmv_wdt.feed()",
+        "        await asyncio.sleep_ms(20)",
+        "        asyncio.create_task(watchdog())",
+    ]
+    assert max(len(line) for line in proj._APP_MAIN_OTA_WDT.splitlines()) <= 99
+    assert proj._APP_MAIN_OTA_WDT.count("https://ota.cloud.openmv.io") == 1
+
+
+def test_the_watchdog_main_arms_after_setup_and_walks_the_heap_relaxed(monkeypatch):
+    # armed before the camera reset, the 100 ms window would not survive it; a heap walk is 64 ms
+    # on an N6's 25 MB heap and the graph takes two, so unrelaxed it reset the camera every 5 s
+    calls, posted, errors = _run_ota_main(monkeypatch, _Cam, main=proj._APP_MAIN_OTA_WDT)
+    assert errors == [] and ("confirm",) in calls and ("heap", {"used_pct": 30.0}) in posted
+    assert calls.index(("pixformat", "RGB565")) < calls.index(("wdt start",)) \
+        < calls.index(("wdt feed",))
+    walks = [c for c in calls if c[0] == "heap walk"]
+    assert walks and all(relaxed for _, relaxed in walks)
+    # the plain app walks it unrelaxed (no watchdog to feed) and never touches openmv_wdt
+    calls, _posted, _errors = _run_ota_main(monkeypatch, _Cam)
+    assert ("heap walk", False) in calls and not any(c[0].startswith("wdt") for c in calls)
+
+
+def test_project_new_watchdog_arms_the_app_and_the_firmware(tmp_path, make_firmware, make_sdk):
+    root, _ = _create(tmp_path, make_firmware, make_sdk, ota=True, ota_keys=2, factory_keys=1,
+                      watchdog=True)
+    assert (proj.ProjectPaths(root).app_dir / "main.py").read_text() == proj._APP_MAIN_OTA_WDT
+    wdt = (root / "device" / "openmv_wdt.py").read_text()
+    shipped = (proj._DEVICE_SRC_DIR / "openmv_wdt.py").read_text()
+    assert shipped.count(proj._WDT_OFF) == 1                   # the one line the switch edits
+    assert "\nENABLED = True  " in wdt and wdt.replace("\nENABLED = True  ", proj._WDT_OFF) == shipped
+    assert (root / "device" / "openmv_log.py").read_text() == \
+        (proj._DEVICE_SRC_DIR / "openmv_log.py").read_text()
+
+
+def test_project_new_without_watchdog_leaves_it_off(tmp_path, make_firmware, make_sdk):
+    root, _ = _create(tmp_path, make_firmware, make_sdk, ota=True, ota_keys=2, factory_keys=1)
+    assert (root / "device" / "openmv_wdt.py").read_text() == \
+        (proj._DEVICE_SRC_DIR / "openmv_wdt.py").read_text()
+
+
+def test_watchdog_goes_with_ota(tmp_path, make_firmware, make_sdk):
+    with pytest.raises(ProjectError, match="goes with --ota"):
+        _create(tmp_path, make_firmware, make_sdk, watchdog=True)
+
+
+def _run_ota_main(monkeypatch, cam_cls, trial=False, joins=1, main=None):
     """Execute the template's own logic on CPython with stand-in device modules, using camera
     ``cam_cls``; returns (calls, posted, errors). Catches a NameError or a bad call that
     compile() cannot. The run ends when something raises SystemExit (the stub camera after a
@@ -1024,7 +1086,22 @@ def _run_ota_main(monkeypatch, cam_cls, trial=False, joins=1):
         def error(self, fmt, *a):
             errors.append(fmt % a)
 
-    gc_mod = types.SimpleNamespace(mem_alloc=lambda: 300, mem_free=lambda: 700)
+    relaxed = []                        # open openmv_wdt.relax() regions
+
+    class _Relax:
+        def __enter__(self):
+            relaxed.append(True)
+
+        def __exit__(self, *a):
+            relaxed.pop()
+
+    def _walk(value):                   # gc.mem_alloc/mem_free: each walks the whole heap
+        def walk():
+            calls.append(("heap walk", bool(relaxed)))
+            return value
+        return walk
+
+    gc_mod = types.SimpleNamespace(mem_alloc=_walk(300), mem_free=_walk(700))
     # MicroPython's asyncio, on a loop made BEFORE `asyncio` is swapped in sys.modules
     loop = asyncio.new_event_loop()
     aio = types.SimpleNamespace(run=loop.run_until_complete, create_task=loop.create_task,
@@ -1039,6 +1116,9 @@ def _run_ota_main(monkeypatch, cam_cls, trial=False, joins=1):
                                             confirm=lambda: calls.append(("confirm",)),
                                             status=lambda: {"trial": trial}),
         "machine": types.SimpleNamespace(reset=_reset),
+        "openmv_wdt": types.SimpleNamespace(start=lambda: calls.append(("wdt start",)),
+                                            feed=lambda: calls.append(("wdt feed",)),
+                                            relax=lambda max_ms=None: _Relax()),
         "openmv_cloud": types.SimpleNamespace(
             csi=types.SimpleNamespace(CSI=lambda: cam_cls(calls), RGB565="RGB565",
                                       GRAYSCALE="GRAYSCALE", QVGA="QVGA"),
@@ -1050,7 +1130,7 @@ def _run_ota_main(monkeypatch, cam_cls, trial=False, joins=1):
         monkeypatch.setitem(sys.modules, k, v)
     try:
         with pytest.raises(SystemExit):
-            exec(compile(proj._APP_MAIN_OTA, "main.py", "exec"), {"__name__": "__main__"})
+            exec(compile(main or proj._APP_MAIN_OTA, "main.py", "exec"), {"__name__": "__main__"})
     finally:
         monkeypatch.undo()
         pending = asyncio.all_tasks(loop)

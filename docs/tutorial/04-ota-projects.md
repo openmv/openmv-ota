@@ -101,6 +101,7 @@ How the floor survives is the one place the two modes differ:
 | Flag | Effect |
 |---|---|
 | `--ota` | Declare the project over-the-air: split each partition into slots and provision the signing keys. |
+| `--watchdog` | Arm the camera's hardware watchdog, so a camera that stalls resets instead of hanging until someone power-cycles it: `device/openmv_wdt.py` is scaffolded with `ENABLED = True` (built into the firmware), and `app/main.py` arms it once the camera is set up and feeds it every 20 ms. Goes with `--ota`. |
 | `--ca PEM` | TLS roots the device trusts for OTA downloads, copied into the project and frozen into the firmware. Unset fetches the public Mozilla bundle when every board's firmware can carry it (N6, AE3, RT1062); otherwise it scaffolds the hosted OpenMV Cloud's roots as `certs/root.pem`. The H7 needs neither, and connects unverified without it; the M4 and M7 have no network updates. |
 
 ## Files an OTA project adds
@@ -199,7 +200,8 @@ module, shared by `boot.py`, the installer, and this lib, and exposed to your ap
 as `openmv_ota.log`; edit it to enable + pick your board's UART, then rebuild
 firmware. **`openmv_wdt.py`** is a watchdog helper — `openmv_wdt.feed()` from your
 main loop, `with openmv_wdt.relax():` around long blocking ops (a timer ISR feeds
-through them) — and `install()` uses it automatically.
+through them) — and `install()` uses it automatically. `new --watchdog` scaffolds it
+switched on, with an app that arms and feeds it.
 
 ## What a release reaches on each board
 

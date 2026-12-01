@@ -996,18 +996,17 @@ def _gen_linker_for_overlay(repo: Path, tmp: Path) -> str | None:
     origin (see :func:`_check_stub_link`). Until the checkout carries the fix, the build runs
     a copy with it, written in the wrapper directory: the firmware tree is not edited, and the
     Makefile's ``GENLINK`` is a plain ``:=``, so the command line wins. A checkout that has the
-    fix runs its own; one whose generator is neither is refused, not guessed at."""
+    fix runs its own, and so does one whose generator this does not recognize -- a branch can
+    carry a fix of its own (a ``--board-dir`` argument the port passes, on the H7 Plus's WINC
+    branch): what the build links is checked after it (:func:`_check_stub_link`), so a
+    generator that still ignores the overlay is refused there, on what it actually did."""
     src = repo / "tools" / "gen_linker.py"
     if not src.is_file():
         return None                         # no generated linker scripts: nothing to carry
     text = src.read_text(encoding="utf-8")
-    if "OMV_BOARD_CONFIG_DIR" in text:
-        return None
-    if text.count(_GENLINK_STOCK) != 1 or "\nimport os\n" not in text:
-        raise BuildError("tools/gen_linker.py in the firmware checkout reads neither the OTA "
-                         "build's board overlay (OMV_BOARD_CONFIG_DIR) nor the board directory "
-                         "the way this tool can correct; the firmware would link where the boot "
-                         "stub does not run it", exit_code=2)
+    if ("OMV_BOARD_CONFIG_DIR" in text or text.count(_GENLINK_STOCK) != 1
+            or "\nimport os\n" not in text):
+        return None                         # its own, fixed or not: the link check judges
     dst = tmp / "gen_linker.py"
     dst.write_text(text.replace(_GENLINK_STOCK, _GENLINK_FIXED), encoding="utf-8")
     return os.path.relpath(dst, repo / "tools")

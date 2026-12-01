@@ -36,6 +36,18 @@ def test_new_ota(tmp_path, make_firmware, make_sdk, capsys):
     assert "mode:        OTA" in capsys.readouterr().out
 
 
+def test_new_ota_watchdog(tmp_path, make_firmware, make_sdk, capsys):
+    rc, root, _ = _new(tmp_path, make_firmware, make_sdk, "--ota", "--watchdog")
+    assert rc == 0 and "Watchdog on: device/openmv_wdt.py has ENABLED = True" in capsys.readouterr().out
+    assert (root / "app" / "main.py").read_text() == proj._APP_MAIN_OTA_WDT
+    assert "\nENABLED = True " in (root / "device" / "openmv_wdt.py").read_text()
+
+
+def test_new_watchdog_without_ota_is_refused(tmp_path, make_firmware, make_sdk, capsys):
+    rc, _root, _ = _new(tmp_path, make_firmware, make_sdk, "--watchdog")
+    assert rc == 1 and "--watchdog arms the OTA app's watchdog" in capsys.readouterr().err
+
+
 def test_new_ota_with_key_passphrase_file(tmp_path, make_firmware, make_sdk):
     pf = tmp_path / "kp"
     pf.write_text("my-real-passphrase")

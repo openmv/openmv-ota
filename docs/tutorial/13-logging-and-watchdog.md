@@ -55,7 +55,8 @@ levels, filtering, and API are the standard `logging` ones.
 
 A real app should run a watchdog so a hang reboots the device instead of bricking it.
 Like the logger, there's an opt-in helper — `device/openmv_wdt.py`, frozen as
-**`openmv_wdt`**, **off by default**, yours to edit. Turn it on and rebuild firmware:
+**`openmv_wdt`**, **off by default**, yours to edit. `project new --ota --watchdog` scaffolds it
+switched on; in an existing project, turn it on and rebuild firmware:
 
 ```python
 ENABLED    = True   # master switch (off by default — every openmv_wdt call is then a no-op)
@@ -74,10 +75,10 @@ if your app never deep-sleeps.)
 
 ### The feed contract
 
-Five rules. The **`main.py` that `openmv-ota project new --ota` scaffolds already follows all of
-them** (it arms after camera setup, feeds per captured frame, and health-gates `confirm()`), and the
-OTA install path is engineered to as well — that's what lets an update complete under an armed 100 ms
-watchdog, proven on N6 + RT1060 hardware:
+Five rules. The **`main.py` that `openmv-ota project new --ota --watchdog` scaffolds follows
+them**: it arms after the camera is set up, feeds from its own task every 20 ms, and walks the heap
+for its graph inside `relax()`. The OTA install path is engineered to follow them as well — that's
+what lets an update complete under an armed 100 ms watchdog, proven on N6 + RT1060 hardware:
 
 1. **Arm after setup, not at import.** Call `openmv_wdt.start()` once — when your slow one-time
    setup (camera reset, network bring-up) is *done* and you're entering the steady loop. Arming at
@@ -117,6 +118,13 @@ helper makes that timer **once**, in `start()` before the watchdog is armed, and
 for the life of the app: entering `relax()` allocates nothing, so no automatic garbage
 collection can land in the unfed gap between two regions (that gap is how an H7 Plus bit
 its 100 ms window right after a TLS handshake).
+
+**The heap is a long op on a big heap.** `gc.mem_alloc()` and `gc.mem_free()` each walk the whole
+heap: 64 ms on an N6's 25 MB heap, 19 ms on an AE3's 4 MB, against a 100 ms window. A
+`gc.collect()` with 800 KiB of garbage takes 144 ms on the N6 and 80 ms on the AE3. Put your own
+calls to them in `relax()`, as the scaffolded app does for its heap graph. `openmv_cloud`
+collects its garbage the same way, and looks at the heap only as often as keeps that walk
+under 2% of the time.
 
 **`install()` and `sync()` already do this, minimally** — each `relax()`es *only* the long
 flash erases and its own garbage collections (which it can't feed from a loop) and `feed()`s the watchdog **per chunk** through the surrounding loops (`install`
