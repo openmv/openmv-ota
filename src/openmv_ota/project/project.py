@@ -418,6 +418,7 @@ def create_project(
     dev: bool = False,
     keys_from: Path | None = None,
     new_keys: bool = False,
+    watchdog: bool = False,
 ) -> tuple[lock_mod.Lock, list[str]]:
     repo = firmware.expanduser().resolve()
     if not gitrepo.is_git_repo(repo):
@@ -430,6 +431,9 @@ def create_project(
     if new_keys and not ota:
         raise ProjectError("--new-keys replaces an OTA project's signing keys: it goes with "
                            "--ota", exit_code=1)
+    if watchdog and not ota:
+        raise ProjectError("--watchdog arms the OTA app's watchdog: it goes with --ota",
+                           exit_code=1)
     if not ota and paths.trusted_keys.exists():
         # rewritten without [ota], the config forgets which key signs, and the keys stay
         raise ProjectError("%s holds signing keys: this is an OTA project -- pass --ota"
@@ -560,13 +564,13 @@ def create_project(
         # with the SOURCE's passphrase, and the build resolver has to find it either way.
         dp = passphrase_mod.dev_passphrase_path(root)
         write_private(dp, key_passphrase.encode("utf-8"))
-    _scaffold_app(paths, app_version, config.ota, vendor)  # starter app/ (cloud-wired for OTA)
+    _scaffold_app(paths, app_version, config.ota, vendor, watchdog)  # starter app/ (cloud-wired for OTA)
     if _boards_have_coprocessor(boards):  # a slaved second core (e.g. AE3's M55_HE)
         _scaffold_coprocessor(paths, app_version)
     if config.ota:  # the device OTA runtime lib (status/confirm/sync) for the app to use
         _scaffold_runtime_lib(paths, boards, bundle=not (config.ca or "").strip()
                               and _boards_with_bundle(boards))
-        _scaffold_device_files(paths)
+        _scaffold_device_files(paths, watchdog)
         _scaffold_compliance(paths)   # CRA/RED fill-in templates -- per-product paperwork
     _scaffold_license(paths, vendor or name)   # proprietary default; replace freely
     _write_local(paths, repo, sdk_home_override)
@@ -931,15 +935,109 @@ asyncio.run(main())
 '''
 
 
+# `project new --watchdog`: the same app with the watchdog armed (its firmware is built with
+# device/openmv_wdt.py's ENABLED on). The website's Getting started page shows this one too, when
+# its watchdog box is ticked -- edit both together, and keep it _APP_MAIN_OTA plus these lines.
+_APP_MAIN_OTA_WDT = '''\
+# main.py -- your app. Its version + settings live in settings.json; modules go in lib/.
+import asyncio
+import gc
+import logging
+
+import machine
+import network
+import openmv_ota
+import openmv_wdt
+from openmv_cloud import csi, datalog, logs
+
+USE_LAN = False                       # True: Ethernet instead of Wi-Fi
+WIFI_SSID = "SSID"                    # your Wi-Fi network
+WIFI_PASSWORD = "PASSWORD"
+CHECK_IN_S = 300                      # how often to check for updates, in seconds
+
+logs.enable()                         # the console on the device page
+datalog.enable()                      # telemetry to the datalake (the heap graph)
+log = logging.getLogger("app")
+VERSION = openmv_ota.identity().get("app_version")
+
+
+async def bring_up_network():
+    while True:                       # a join that fails is never retried by itself: start over
+        if USE_LAN:
+            nic = network.LAN()
+            nic.active(True)
+        else:                         # WLAN, or WINC on the H7 Plus Wi-Fi shield
+            nic = openmv_ota.wifi(WIFI_SSID, WIFI_PASSWORD)
+        for _ in range(150):          # 30 s
+            if nic.isconnected():
+                return nic
+            await asyncio.sleep_ms(200)
+        log.warning("network not up after 30 s, joining again")
+
+
+async def heartbeat():
+    count = 0
+    while True:
+        log.info("app version %s, count %d", VERSION, count)
+        count += 1
+        await asyncio.sleep(60)       # every log line uploads: once a second was 5 MB a day
+
+
+async def heap_graph():
+    while True:
+        with openmv_wdt.relax():      # each walks the whole heap: 64 ms on an N6, past the window
+            used, free = gc.mem_alloc(), gc.mem_free()
+        datalog.post("heap", {"used_pct": round(100 * used / (used + free), 1)})
+        await asyncio.sleep(5)
+
+
+async def watchdog():                 # armed, a 100 ms stall resets the camera: put a longer
+    openmv_wdt.start()                # step of your own in `with openmv_wdt.relax():`
+    while True:
+        openmv_wdt.feed()
+        await asyncio.sleep_ms(20)
+
+
+async def main():
+    await bring_up_network()
+    # Your OTA server. recover= runs if check-ins keep failing, so it must recreate the NIC.
+    asyncio.create_task(openmv_ota.run("https://ota.cloud.openmv.io", poll_after_s=CHECK_IN_S,
+                                       recover=bring_up_network))
+    asyncio.create_task(heartbeat())
+    asyncio.create_task(heap_graph())
+    try:
+        cam = csi.CSI()               # the camera, with live video built in
+        cam.reset()
+        try:
+            cam.pixformat(csi.RGB565)
+        except RuntimeError:          # mono sensors (HM01B0, HM0360) have no color
+            cam.pixformat(csi.GRAYSCALE)
+        cam.framesize(csi.QVGA)
+        asyncio.create_task(watchdog())   # after the slow setup, which a 100 ms window can't fit
+        openmv_ota.confirm()          # this version works: keep it (else it rolls back)
+        while True:
+            await cam.snapshot()
+    except Exception as e:            # an app bug must not stop updates: ship the fix OTA
+        log.error("app crashed: %r", e)
+        if openmv_ota.status().get("trial"):
+            machine.reset()           # a new update that crashes: reboot so it rolls back
+        await asyncio.Event().wait()  # keep running so the update can land
+
+
+asyncio.run(main())
+'''
+
+
 def _scaffold_app(paths: ProjectPaths, app_version: str, ota: bool = False,
-                  vendor: str | None = None) -> None:
+                  vendor: str | None = None, watchdog: bool = False) -> None:
     """Scaffold a starter ``app/`` for any project: the user-editable settings file
     (version + vendor), a placeholder ``main.py``, and a ``lib/`` directory for the
     app's own importable modules. Useful for every project — the app reads its own
     settings on-device — and for OTA the build also reads the version from here.
     ``ota`` picks the starter ``main.py``: the cloud-wired one-liner for OTA
-    projects, a bare loop otherwise. Existing files are left alone, so re-running
-    ``new --force`` never clobbers the user's app."""
+    projects, a bare loop otherwise; ``watchdog`` the OTA one that arms the watchdog.
+    Existing files are left alone, so re-running ``new --force`` never clobbers the user's
+    app."""
     paths.app_dir.mkdir(parents=True, exist_ok=True)
     if not paths.app_settings.exists():
         # --vendor seeds settings.json because settings.json is what the build reads into
@@ -948,7 +1046,8 @@ def _scaffold_app(paths: ProjectPaths, app_version: str, ota: bool = False,
         paths.app_settings.write_text(json.dumps(settings, indent=2) + "\n", encoding="utf-8")
     main_py = paths.app_dir / "main.py"
     if not main_py.exists():
-        main_py.write_text(_APP_MAIN_OTA if ota else _APP_MAIN, encoding="utf-8")
+        main = (_APP_MAIN_OTA_WDT if watchdog else _APP_MAIN_OTA) if ota else _APP_MAIN
+        main_py.write_text(main, encoding="utf-8")
     lib_dir = paths.app_dir / "lib"
     if not lib_dir.exists():
         # A starter directory for the app's own library modules. The .gitkeep keeps
@@ -1180,17 +1279,23 @@ def _scaffold_runtime_lib(paths: ProjectPaths, boards: list[str], bundle: bool) 
             manifest.write_text(json.dumps(entries, indent=2) + "\n", encoding="utf-8")
 
 
-def _scaffold_device_files(paths: ProjectPaths) -> None:
+_WDT_OFF = "\nENABLED = False "     # openmv_wdt's master switch, as it ships
+
+
+def _scaffold_device_files(paths: ProjectPaths, watchdog: bool = False) -> None:
     """Scaffold the editable device modules frozen into the firmware -- the logger
     (``openmv_log``) and the watchdog helper (``openmv_wdt``), both shared by the
-    installer and your app and both off until you edit + rebuild. Left alone if present."""
+    installer and your app and both off until you edit + rebuild; ``watchdog`` turns the
+    watchdog's master switch on. Left alone if present."""
     d = paths.root / "device"
     d.mkdir(parents=True, exist_ok=True)
     for name in _DEVICE_MODULES:
         out = d / name
         if not out.exists():
-            out.write_text((_DEVICE_SRC_DIR / name).read_text(encoding="utf-8"),
-                           encoding="utf-8")
+            text = (_DEVICE_SRC_DIR / name).read_text(encoding="utf-8")
+            if watchdog and name == "openmv_wdt.py":
+                text = text.replace(_WDT_OFF, "\nENABLED = True  ", 1)   # one line: tests
+            out.write_text(text, encoding="utf-8")
 
 
 _COMPLIANCE_SRC_DIR = Path(__file__).resolve().parent / "compliance_templates"
