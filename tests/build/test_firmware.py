@@ -385,7 +385,7 @@ def test_a_link_where_the_build_writes_in_the_firmware_tree_is_refused(make_proj
     # the build's own guard: the clean check refuses most of these first (a link git does not
     # ignore is an untracked file), but not one inside the ignored build/
     from openmv_ota.project import project as proj
-    monkeypatch.setattr(fw, "load_project", lambda project, firmware=None:
+    monkeypatch.setattr(fw, "load_project", lambda project, firmware=None, verify=True:
                         proj.load_project(project, firmware, verify=False))
     with pytest.raises(BuildError, match="is a link"):
         fw.build_firmware(root, firmware=repo, boards=["OPENMV_N6"])
