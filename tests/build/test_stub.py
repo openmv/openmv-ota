@@ -277,3 +277,22 @@ def test_a_broken_trusted_keys_file_is_a_build_error(make_project, monkeypatch):
     ProjectPaths(root).trusted_keys.write_text("{not json")
     with pytest.raises(BuildError, match="trusted_keys"):
         stub_mod.build_stub(root, firmware=repo)
+
+
+def test_the_stub_parks_the_cortex_m4_on_every_h747_board_and_only_there():
+    """A Giga ships with the STM32H747's BCM4 option bit set: its Cortex-M4 booted into the middle
+    of the firmware the stub was installing, and every firmware update failed. The stub clears the
+    bit on the H747 boards (port.c park_cm4); a board without an M4 has no such bit."""
+    import re
+    boards = stub_mod.STUB_DIR / "boards"
+    parked = sorted(d.name for d in boards.iterdir()
+                    if re.search(r"(?m)^#define STUB_PARK_CM4\s+\(1\)",
+                                 (d / "stub_config.h").read_text()))
+    assert parked == ["ARDUINO_GIGA", "ARDUINO_NICLA_VISION", "ARDUINO_PORTENTA_H7"]
+    port = (stub_mod.STUB_DIR / "ports" / "stm32" / "port.c").read_text()
+    body = port.split("static void park_cm4(void) {", 1)[1].split("\n}\n", 1)[0]
+    assert "FLASH->OPTSR_PRG = cur & ~FLASH_OPTSR_BCM4;" in body           # that bit, nothing else
+    assert "!= 0xAAU" in body and "FLASH_OPTSR_OPT_BUSY" in body           # RDP 0, nothing pending
+    assert "NVIC_SystemReset();" in body                                   # this boot's M4 runs
+    init = port.split("int port_init(void) {", 1)[1]
+    assert init.index("park_cm4();") < init.index("for (size_t i = 0; i < STUB_PINS_COUNT")

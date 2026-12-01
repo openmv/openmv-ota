@@ -111,6 +111,35 @@ static void gpio_clock(GPIO_TypeDef *gpio) {
     #endif
 }
 
+#if defined(STUB_PARK_CM4) && defined(FLASH_OPTSR_BCM4)
+// An STM32H747 option bit, BCM4, boots the Cortex-M4 at every reset from the start of flash
+// bank 2 (its BOOT_CM4 address, 0x08100000): the middle of the firmware the stub installs. An
+// Arduino Giga leaves the factory with it set (OPTSR 0x0bc6aaf0, read off the bench Giga; the
+// Portenta and the Nicla Vision, 0x0b86aaf0). The M4 then ran whatever firmware bytes sat there
+// while the stub rewrote them: every update that changed the firmware failed to install
+// (CAUSE_INSTALL) and the old firmware was reinstalled, boot after boot. Nothing OpenMV runs uses
+// the M4. So the stub clears that one bit -- at readout protection level 0, with no option change
+// pending, nothing else written -- and resets at once: this boot's M4 is already running, and
+// the next boot, and every one after it, starts without it. Once per board.
+static void park_cm4(void) {
+    uint32_t cur = FLASH->OPTSR_CUR;
+    if (!(cur & FLASH_OPTSR_BCM4) || (cur & FLASH_OPTSR_OPT_BUSY)
+        || ((cur & FLASH_OPTSR_RDP_Msk) >> FLASH_OPTSR_RDP_Pos) != 0xAAU
+        || FLASH->OPTSR_PRG != cur) {
+        return;
+    }
+    if (HAL_FLASH_OB_Unlock() != HAL_OK) {
+        return;
+    }
+    FLASH->OPTSR_PRG = cur & ~FLASH_OPTSR_BCM4;
+    HAL_StatusTypeDef ok = HAL_FLASH_OB_Launch();
+    HAL_FLASH_OB_Lock();
+    if (ok == HAL_OK && !(FLASH->OPTSR_CUR & FLASH_OPTSR_BCM4)) {
+        NVIC_SystemReset();
+    }
+}
+#endif
+
 int port_init(void) {
     // The bootloader left the caches off; make sure nothing stale survives the copy.
     if (SCB->CCR & SCB_CCR_IC_Msk) {
@@ -134,6 +163,9 @@ int port_init(void) {
     SystemCoreClockUpdate();
     HAL_Init();
     HAL_NVIC_SetPriority(SysTick_IRQn, 0, 0);
+    #if defined(STUB_PARK_CM4) && defined(FLASH_OPTSR_BCM4)
+    park_cm4();                                 // first: before the M4 can disturb an install
+    #endif
     #if defined(STM32H7)
     SCB->SHCSR |= SCB_SHCSR_BUSFAULTENA_Msk;    // a bad flash read is a BusFault, not a HardFault
     #endif
