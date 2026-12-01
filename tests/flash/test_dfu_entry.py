@@ -41,7 +41,7 @@ class _Clock:
 
 def test_dfu_listed_matches_the_vid_pid_in_a_dfu_util_listing(monkeypatch):
     monkeypatch.undo()                                   # the conftest stub answers True
-    monkeypatch.setattr(fl.runner, "output", lambda argv: _LISTING)
+    monkeypatch.setattr(fl.runner, "run_quiet", lambda argv: (0, _LISTING))
     assert fl._dfu_listed("dfu-util", "37c5:9206") is True
     assert fl._dfu_listed("dfu-util", "37C5:9206") is True          # case-insensitive
     assert fl._dfu_listed("dfu-util", "2341:035b") is False
@@ -49,10 +49,29 @@ def test_dfu_listed_matches_the_vid_pid_in_a_dfu_util_listing(monkeypatch):
 
 def test_dfu_listed_treats_a_failed_scan_as_nothing_listed(monkeypatch):
     monkeypatch.undo()
+    monkeypatch.setattr(fl.runner, "run_quiet", lambda argv: (74, _LISTING))
+    assert fl._dfu_listed("dfu-util", "37c5:9206") is False
 
-    def boom(argv):
-        raise FlashError("dfu-util failed: exit 74")
-    monkeypatch.setattr(fl.runner, "output", boom)
+    def missing(argv):
+        raise FlashError("dfu-util not found -- is it installed?")
+    monkeypatch.setattr(fl.runner, "run_quiet", missing)
+    assert fl._dfu_listed("dfu-util", "37c5:9206") is False
+
+
+# What dfu-util 0.11 prints for a device it may not open (dfu_util.c, probe_devices).
+_NO_ACCESS = ("dfu-util 0.11-dev\n\n"
+              "dfu-util: Cannot open DFU device 37c5:96e3 found on devnum 7 (LIBUSB_ERROR_ACCESS)\n")
+
+
+def test_a_camera_this_user_may_not_open_ends_the_wait_with_the_fix(monkeypatch):
+    """A fresh Linux box: the AE3 is attached and in its bootloader, but no udev rule lets this
+    user open it. Waited out, that was a minute and then "is it attached?"."""
+    monkeypatch.undo()
+    monkeypatch.setattr(fl.runner, "run_quiet", lambda argv: (0, _NO_ACCESS))
+    with pytest.raises(FlashError, match=r"not allowed to open it over USB \(LIBUSB_ERROR_ACCESS\)") as e:
+        fl._dfu_listed("dfu-util", "37c5:96e3")
+    assert "udev" in str(e.value) and "OpenMV IDE" in str(e.value) and e.value.exit_code == 1
+    # another device dfu-util could not open is none of this camera's business
     assert fl._dfu_listed("dfu-util", "37c5:9206") is False
 
 

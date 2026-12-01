@@ -147,12 +147,25 @@ _DFU_SETTLE_S = 0.3       # once listed, let the bootloader finish enumerating b
 
 
 def _dfu_listed(tool: str, usb: str) -> bool:
-    """Whether ``dfu-util -l`` lists a DFU device with id ``usb`` right now."""
+    """Whether ``dfu-util -l`` lists a DFU device with id ``usb`` right now.
+
+    A device this user may not open is NOT listed: dfu-util sees it, cannot open it, and says
+    so only on stderr. Waited out, that was a minute and then "is it attached?" -- on a fresh
+    Linux box, whose camera is attached and in its bootloader but has no udev rule. So the
+    access error ends the wait at once, with the fix."""
     try:
-        out = runner.output([tool, "-l"])
+        code, out = runner.run_quiet([tool, "-l"])
     except FlashError:
-        return False                             # a scan that failed lists nothing
-    return ("[%s]" % usb.lower()) in out.lower()
+        return False                             # no dfu-util: a scan that lists nothing
+    low = out.lower()
+    if "cannot open dfu device %s" % usb.lower() in low and "libusb_error_access" in low:
+        raise FlashError(
+            "the camera is in its bootloader (%s), but this user is not allowed to open it over "
+            "USB (LIBUSB_ERROR_ACCESS). On Linux that takes udev rules: install OpenMV IDE with "
+            "its .run installer and leave its udev box ticked (or copy its 99-openmv*.rules into "
+            "/etc/udev/rules.d/ and run `sudo udevadm control --reload-rules && sudo udevadm "
+            "trigger`), then unplug the camera and plug it back in" % usb, exit_code=1)
+    return code == 0 and ("[%s]" % usb.lower()) in low
 
 
 def _await_dfu(tool: str, usb: str, timeout: float = _DFU_WAIT_S) -> bool:
