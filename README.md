@@ -121,11 +121,28 @@ camera.
 
 ## Installation
 
-All tools install together, from [PyPI](https://pypi.org/project/openmv-ota/):
+All tools install together, from [PyPI](https://pypi.org/project/openmv-ota/), into a Python
+environment of their own: Ubuntu, Debian and Homebrew's Python refuse a system-wide
+`pip install`.
 
 ```bash
+python3 -m venv ~/openmv-venv
+. ~/openmv-venv/bin/activate        # again in each new terminal
 pip install openmv-ota
 ```
+
+Building firmware needs git, make and a C compiler, and flashing needs your user to reach the
+camera over USB. On Linux, [OpenMV IDE](https://openmv.io/pages/download)'s `.run` installer sets
+up both when its two root-install boxes are left ticked: udev rules for the cameras, and on
+Ubuntu the build tools. Then add git and Python's venv (and `build-essential` on Debian, where
+the IDE skips the build tools):
+
+```bash
+sudo apt install -y git python3-venv
+```
+
+On macOS, `xcode-select --install` brings git, make and the compiler; Python 3.11 or newer
+comes from python.org or Homebrew.
 
 For development, install from a checkout:
 
