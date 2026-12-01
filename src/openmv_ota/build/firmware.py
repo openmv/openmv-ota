@@ -26,11 +26,14 @@ clean checkout could never build firmware without this step.
 
 from __future__ import annotations
 
+import contextlib
 import hashlib
 import os
 import re
 import shlex
 import shutil
+import signal
+import struct
 import subprocess
 import sys
 from dataclasses import dataclass, field
@@ -42,6 +45,7 @@ from openmv_ota.project.outdir import check_path, output_dir
 from openmv_ota.project.project import CLOUD_ROOTS, ProjectPaths
 from openmv_ota.romfs.boards import get_board
 
+from . import carry
 from .errors import BuildError
 
 MAKE = "make"
@@ -116,6 +120,7 @@ def build_firmware(
     allow_dev_key: bool = False,
 ) -> list[FirmwareResult]:
     project = Path(project)
+    _restore_carried(project, firmware)
     try:
         p = load_project(project, firmware=firmware)  # verify=True: refuses on drift
     except ProjectError as e:
@@ -132,12 +137,45 @@ def build_firmware(
     repo = p.firmware_path
     out_dir.mkdir(parents=True, exist_ok=True)
     payload = _payload_keys(p, names, key_passphrase_file)
-    return [
-        _build_one(p, repo, name, out_dir, jobs=jobs, incremental=incremental,
-                   keep_build_dir=keep_build_dir, payload_keys=payload.get(name, {}),
-                   key_passphrase_file=key_passphrase_file, allow_dev_key=allow_dev_key)
-        for name in names
-    ]
+    with _sigterm_unwinds():
+        return [
+            _build_one(p, repo, name, out_dir, jobs=jobs, incremental=incremental,
+                       keep_build_dir=keep_build_dir, payload_keys=payload.get(name, {}),
+                       key_passphrase_file=key_passphrase_file, allow_dev_key=allow_dev_key)
+            for name in names
+        ]
+
+
+def _restore_carried(project: Path, firmware) -> None:
+    """Reverse the carried fixes an interrupted OTA build left in the firmware checkout, before
+    the clean check that would otherwise refuse it (see :mod:`.carry`)."""
+    try:
+        repo = load_project(project, firmware=firmware, verify=False).firmware_path
+    except ProjectError:
+        return                                  # the verified load says what is wrong
+    for name in carry.restore(repo):
+        print("restored the firmware checkout: an interrupted build left %s applied" % name,
+              file=sys.stderr)
+
+
+def _raise_exit(signum, _frame):
+    raise SystemExit(128 + signum)
+
+
+@contextlib.contextmanager
+def _sigterm_unwinds():
+    """A SIGTERM during the build unwinds it like Ctrl-C, through every ``finally``: the
+    modules dropped into the firmware tree and the carried fixes are taken out again instead
+    of left for the next build's clean check to refuse."""
+    try:
+        old = signal.signal(signal.SIGTERM, _raise_exit)
+    except ValueError:                          # not the main thread: signals are not ours
+        yield
+        return
+    try:
+        yield
+    finally:
+        signal.signal(signal.SIGTERM, old)
 
 
 def _payload_keys(p, names: list[str], key_passphrase_file) -> dict[str, dict[int, bytes]]:
@@ -229,6 +267,7 @@ def _build_one(p, repo: Path, name: str, out_dir: Path, *, jobs, incremental,
     cmod: Path | None = None
     kmod: Path | None = None
     xmod: Path | None = None
+    carried: list = []
     # A link where the build writes in the firmware tree takes the write where it points: the
     # generated _ota_config.py with the payload keys, and the frozen modules make compiles it
     # into. The tree's build/ is git-ignored, so the clean check does not see a link there.
@@ -244,13 +283,18 @@ def _build_one(p, repo: Path, name: str, out_dir: Path, *, jobs, incremental,
             overlay = _board_overlay(repo, name, tmp)
             if overlay is not None:
                 build_args.append("OMV_BOARD_CONFIG_DIR=%s/" % overlay.as_posix())
+                genlink = _gen_linker_for_overlay(repo, tmp)
+                if genlink is not None:
+                    build_args.append("GENLINK=%s" % genlink)
             cmod = _install_verify_module(repo)
             kmod = _install_key_store_module(repo, name)
             xmod = _install_crypt_module(repo, name)
             speed = _mbedtls_speed_arg(p, repo, name, tmp)
             if speed is not None:
                 build_args.append(speed)
-        digest = _inputs_digest(tmp, build_args, [cmod, kmod, xmod])
+        if ota:
+            carried = carry.apply(repo)
+        digest = _inputs_digest(tmp, build_args, [cmod, kmod, xmod] + [f for _, f in carried])
         if not incremental or _stale_inputs(repo, name, digest):
             _run_make(repo, ["TARGET=%s" % name, "clean"])
         _ensure_mpy_cross(repo)
@@ -259,6 +303,8 @@ def _build_one(p, repo: Path, name: str, out_dir: Path, *, jobs, incremental,
         layout = get_board(name).stub
         if ota and layout is not None and layout.text2_dest is not None:
             _relink_text2(repo, name, build_args, layout, p.sdk_home)
+        if ota and layout is not None:
+            _check_stub_link(repo, name, layout)
         outputs = _collect_outputs(repo, name, out_dir)
         outputs += _copy_wifi_blobs(repo, name, out_dir)
         from . import stub as stub_mod                  # a stub board's firmware ships with its stub
@@ -273,7 +319,8 @@ def _build_one(p, repo: Path, name: str, out_dir: Path, *, jobs, incremental,
         return FirmwareResult(name, outputs, ota=ota,
                               build_dir=tmp if (ota and keep_build_dir) else None)
     finally:
-        for mod in (cmod, kmod, xmod):             # restore the firmware tree
+        carry.unapply(repo, carried)               # restore the firmware tree
+        for mod in (cmod, kmod, xmod):
             if mod is not None:
                 mod.unlink(missing_ok=True)
 
@@ -930,6 +977,76 @@ def _install_crypt_module(repo: Path, name: str) -> Path | None:
     dst.parent.mkdir(parents=True, exist_ok=True)
     dst.write_text(_flash_crypt_sources(name), encoding="utf-8")
     return dst
+
+
+# openmv's tools/gen_linker.py, before it read OMV_BOARD_CONFIG_DIR (the line the fix replaces).
+_GENLINK_STOCK = 'board_dir = f"boards/{args.board}"'
+_GENLINK_FIXED = ('board_dir = os.environ.get("OMV_BOARD_CONFIG_DIR", "").rstrip("/") '
+                  'or f"boards/{args.board}"')
+
+
+def _gen_linker_for_overlay(repo: Path, tmp: Path) -> str | None:
+    """The linker-script generator the build runs, as a ``GENLINK`` value (a path from the
+    firmware's ``tools/``), when the firmware's own one would ignore the overlay; None when it
+    reads it already.
+
+    The overlay moves the board's flash origin, and the Makefile exports
+    ``OMV_BOARD_CONFIG_DIR`` to every step of the build -- but openmv's ``tools/gen_linker.py``
+    read ``boards/<board>/board_config.h`` regardless, so the firmware linked at the stock
+    origin (see :func:`_check_stub_link`). Until the checkout carries the fix, the build runs
+    a copy with it, written in the wrapper directory: the firmware tree is not edited, and the
+    Makefile's ``GENLINK`` is a plain ``:=``, so the command line wins. A checkout that has the
+    fix runs its own; one whose generator is neither is refused, not guessed at."""
+    src = repo / "tools" / "gen_linker.py"
+    if not src.is_file():
+        return None                         # no generated linker scripts: nothing to carry
+    text = src.read_text(encoding="utf-8")
+    if "OMV_BOARD_CONFIG_DIR" in text:
+        return None
+    if text.count(_GENLINK_STOCK) != 1 or "\nimport os\n" not in text:
+        raise BuildError("tools/gen_linker.py in the firmware checkout reads neither the OTA "
+                         "build's board overlay (OMV_BOARD_CONFIG_DIR) nor the board directory "
+                         "the way this tool can correct; the firmware would link where the boot "
+                         "stub does not run it", exit_code=2)
+    dst = tmp / "gen_linker.py"
+    dst.write_text(text.replace(_GENLINK_STOCK, _GENLINK_FIXED), encoding="utf-8")
+    return os.path.relpath(dst, repo / "tools")
+
+
+def _lowest_flash_address(elf: Path, lo: int, hi: int) -> int | None:
+    """The lowest address an allocated section of a 32-bit little-endian ELF starts at in
+    ``[lo, hi)``, or None when none does."""
+    data = elf.read_bytes()
+    shoff, = struct.unpack_from("<I", data, 32)
+    shentsize, shnum = struct.unpack_from("<HH", data, 46)
+    starts = []
+    for i in range(shnum):
+        _name, _type, flags, addr, _offset, size = struct.unpack_from("<6I", data, shoff + i * shentsize)
+        if flags & 0x2 and size and lo <= addr < hi:          # SHF_ALLOC
+            starts.append(addr)
+    return min(starts, default=None)
+
+
+def _check_stub_link(repo: Path, name: str, stub) -> None:
+    """A stub board's firmware is written at the stub's destination, so it has to be linked
+    there. The overlay moves the board's flash origin, but openmv's ``tools/gen_linker.py``
+    builds the linker script from ``boards/<board>/board_config.h`` unless it reads
+    ``OMV_BOARD_CONFIG_DIR``: the firmware then links at the stock origin, every address in
+    it is off by the stub's size, and the stub jumps into the wrong bytes -- the camera never
+    starts. Refused here, before anything can flash it. A build that left no ELF has nothing
+    to check."""
+    bdir = repo / "build" / name / "bin"
+    elf = next((e for e in (bdir / "firmware_M55_HP.elf", bdir / "firmware.elf") if e.is_file()),
+               None)
+    if elf is None:
+        return
+    low = _lowest_flash_address(elf, stub.origin, stub.firmware_dest + stub.firmware_max)
+    if low is not None and low != stub.firmware_dest:
+        raise BuildError("%s: the OTA firmware is linked at 0x%08X, but the boot stub runs it from "
+                         "0x%08X: flashed, the camera would not start. Its linker script did not "
+                         "follow the OTA build's board overlay (OMV_BOARD_CONFIG_DIR) -- the "
+                         "firmware's build no longer generates it the way this tool expects"
+                         % (name, low, stub.firmware_dest), exit_code=1)
 
 
 def _check_bootloader_room(name: str, boot: Path) -> None:

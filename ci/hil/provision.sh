@@ -95,39 +95,9 @@ if [ ! -f "$PROJ/openmv-ota.lock.json" ] \
   # superproject's clean never enters and a single -f refuses to remove -- and `git status` then
   # reports ` M lib/micropython` forever, so `build firmware` refuses the "dirty" tree.
   git -C "$FW" submodule foreach -q --recursive 'git clean -qffdx'
-  # Upstream fixes the bench needs before openmv has them. Each is one fix as a patch file -- a
-  # PR's commits squashed, so it reverse-applies as a unit once openmv has it -- not a fetch by
-  # SHA (a merged PR branch gets garbage-collected and the fetch dies with "bad object").
-  # ci/hil/patches/micropython/ goes into lib/micropython (rebased onto openmv's fork where it
-  # differs) and ci/hil/patches/openmv/ into the firmware repo itself: the openmv side an
-  # upstream fix needs, e.g. a call in openmv's own main.c. All applied and committed BEFORE
-  # `project new` locks the tree, so the lock captures them and the checkout stays clean. A patch
-  # whose change is already there (it reverse-applies) is skipped, so each one goes quiet once
-  # openmv has it -- delete it then. One that neither applies nor is there stops provisioning:
-  # refresh it, or delete it if the fix has landed in another form.
-  IDENT=(-c user.name=openmv-ota -c user.email=build@openmv.io)
-  carry() {                                   # carry <repo> <patch>: 0 = applied, 1 = already there
-    if git -C "$1" apply --check -R "$2" 2>/dev/null; then
-      log "already have $(basename "$2")"
-      return 1
-    fi
-    log "carry $(basename "$2")"
-    if ! git -C "$1" "${IDENT[@]}" am -q "$2"; then
-      git -C "$1" am --abort 2>/dev/null || true
-      log "ERROR: $(basename "$2") neither applies nor is already in the tree -- refresh it, or delete it if the fix has landed"
-      exit 1
-    fi
-  }
-  for p in "$CHECKOUT"/ci/hil/patches/micropython/*.patch; do
-    [ -e "$p" ] || continue
-    if carry "$FW/lib/micropython" "$p"; then
-      git -C "$FW" "${IDENT[@]}" commit -q lib/micropython -m "carry $(basename "$p" .patch)"
-    fi
-  done
-  for p in "$CHECKOUT"/ci/hil/patches/openmv/*.patch; do
-    [ -e "$p" ] || continue
-    carry "$FW" "$p" || true
-  done
+  # No patches here: the upstream fixes an OTA firmware needs before openmv has them are carried
+  # by `build firmware` itself (openmv_ota/data/firmware_carry/, applied for the build and
+  # reversed after it), so the bench builds openmv as a customer's checkout has it.
   # `project new` below carries micropython#19348 (ranged romfs erase) into lib/micropython for
   # a v5.0 OTA firmware -- the tool guarantees it, so this script (and any real user) needs no
   # custom step; the lock captures the patched, committed-clean tree.

@@ -4,7 +4,7 @@ build-backend = "setuptools.build_meta"
 
 [project]
 name = "openmv-ota"
-version = "1.0.8"
+version = "1.0.9"
 description = "Secure over-the-air updates for OpenMV cameras: signed, encrypted releases, staged rollouts, and automatic rollback."
 readme = "PYPI.md"   # the PyPI page; README.md is the repository's
 requires-python = ">=3.11"
@@ -65,6 +65,7 @@ where = ["src"]
     "data/*.json",
     "data/*.pem",                # the hosted OpenMV Cloud trust anchors (certs/root.pem)
     "data/firmware/**/*",
+    "data/firmware_carry/**/*",  # upstream fixes `build firmware` applies until openmv has them
     "data/flashloaders/**/*",    # prebuilt i.MX RT sdphost/blhost flashloaders
     "data/n6_bootloader/*",      # static N6 CubeProgrammer FSBL/loader + FlashLayout.tsv
     "build/device/*.c",          # the ECDSA verify C module dropped into modules/

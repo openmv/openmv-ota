@@ -83,14 +83,22 @@ def _rewrite_manifest(build, board, reps):
                                             signature=b"\x00" * 64)))
 
 
-def test_publish_says_the_firmware_rides_along_on_a_stub_board(wired, tmp_path, capsys):
-    """A manifest with a stub floor carries a firmware component the boot stub installs: the
-    publish line says the release reaches the firmware, where someone shipping a firmware
-    fix is looking."""
+@pytest.mark.parametrize("min_stub", [0, 1])
+def test_publish_says_the_firmware_rides_along_on_a_stub_board(wired, tmp_path, capsys, min_stub):
+    """On a board with a boot stub every release carries the firmware the stub installs: the
+    publish line says the release reaches it, where someone shipping a firmware fix is
+    looking -- whatever the manifest's stub floor (the build leaves it 0: any stub)."""
     project = tmp_path / "proj"
-    _build_release(project, min_stub=1)
+    _build_release(project, min_stub=min_stub)
     assert main(["client", "release", "publish", str(project), "-b", "OPENMV_N6"]) == 0
     assert "; reaches app + firmware)" in capsys.readouterr().out
+
+
+def test_publish_says_the_app_alone_reaches_a_board_without_a_stub(wired, tmp_path, capsys):
+    project = tmp_path / "proj"
+    _build_release(project, board="OPENMV4")
+    assert main(["client", "release", "publish", str(project), "-b", "OPENMV4"]) == 0
+    assert "; reaches app only (no boot stub on OPENMV4))" in capsys.readouterr().out
 
 
 def test_publish_and_rollout(wired, tmp_path, capsys):
@@ -100,7 +108,7 @@ def test_publish_and_rollout(wired, tmp_path, capsys):
     assert main(["client", "release", "publish", str(project), "-b", "OPENMV_N6", "--cohort", "beta", "--percent", "5", "--name", "First light"]) == 0
     out = capsys.readouterr().out
     assert "published rel_" in out and "rollout ro_" in out
-    assert "; reaches app only (no boot stub on OPENMV_N6))" in out   # this manifest has no stub floor
+    assert "; reaches app + firmware)" in out   # the N6 has a boot stub
     releases = store.list_releases(BID)
     assert len(releases) == 1 and store.list_rollouts(BID)[0]["cohort"] == "beta"
     assert releases[0]["key_id"] == _CERT_KEY_ID   # the manifest's certified key, recorded

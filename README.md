@@ -68,11 +68,12 @@ make room for it.
 
 | Camera | Delta updates | Recovers with no app | Server certificate checked | Signed check-ins | Left out of the OTA firmware |
 |---|---|---|---|---|---|
-| OpenMV N6, AE3, Cam RT1062 | yes | yes | yes | yes | nothing |
+| OpenMV N6, Cam RT1062 | yes | yes | yes | yes | nothing |
+| OpenMV AE3 | yes | yes | yes | yes | `find_datamatrices` |
 | OpenMV Pure Thermal | yes | yes | yes | yes | nothing |
 | OpenMV Cam H7 Plus | yes | yes | yes | yes | `find_datamatrices` |
 | Arduino Portenta H7, Giga, Nicla Vision | yes | yes | yes | yes | nothing |
-| OpenMV Cam H7 | no (one slot) | yes | with your own CA (`[ota].ca`) | yes | `find_datamatrices`, `find_barcodes`, `find_displacement`, `find_lbp`, `linpolar`, `logpolar`, `get_similarity` |
+| OpenMV Cam H7 | no (one slot) | yes | with your own CA (`[ota].ca`) | yes | `find_datamatrices`, `find_barcodes`, `find_displacement`, `find_lbp`, `linpolar`, `logpolar`, `get_similarity`, `find_keypoints`, `match_descriptor`, `load_descriptor`, `save_descriptor` |
 | OpenMV Cam M7 | updated over USB | updated over USB | updated over USB | updated over USB | `find_datamatrices` |
 | OpenMV Cam M4 | updated over USB | updated over USB | updated over USB | updated over USB | `lens_corr` |
 

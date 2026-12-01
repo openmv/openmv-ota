@@ -457,6 +457,31 @@ def test_a_send_still_going_at_its_deadline_has_its_socket_shut():
     srv.close()
 
 
+def test_a_connection_made_after_the_deadline_is_cut_as_it_arrives():
+    """The deadline can pass while the send is still connecting: the connection it then hands
+    over is cut on arrival -- its reads fail and its socket is shut -- not left to run."""
+    import socket
+
+    import httpcore
+    dl = wh._Deadline(60)
+    dl._expire()                                     # nothing to cut yet
+    mine, theirs = socket.socketpair()
+
+    class Stream:
+        def read(self, *_a):                         # pragma: no cover - replaced by the cut
+            return b"x"
+
+        def get_extra_info(self, name):
+            return mine if name == "socket" else None
+    stream = Stream()
+    dl.trace("connection.connect_tcp.complete", {"return_value": stream})
+    with pytest.raises(httpcore.ReadError, match="deadline"):
+        stream.read(1)
+    assert theirs.recv(1) == b""                     # shut: the far end sees the close
+    mine.close()
+    theirs.close()
+
+
 def test_a_deadline_that_never_saw_a_connection_or_finds_it_closed_is_quiet():
     wh._Deadline(1)._expire()                                     # nothing connected yet
 

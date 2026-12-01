@@ -6,8 +6,31 @@ follow [Semantic Versioning](https://semver.org/spec/v2.0.0.html).
 
 ## [Unreleased]
 
+## [1.0.9] - 2026-11-30
+
 ### Fixed
 
+- **`build firmware` links a stub board's firmware where the stub runs it, on openmv master
+  too.** openmv's `tools/gen_linker.py` builds the linker script from the stock
+  `board_config.h`, not the OTA build's overlay (`OMV_BOARD_CONFIG_DIR`), so the firmware of
+  every board with a boot stub linked at the stock origin, and a camera flashed with it never
+  started. Until openmv has the fix, the build runs a corrected copy of the generator (the
+  firmware tree is not touched), and it refuses any firmware that still does not start where
+  the stub runs it.
+- **An OTA firmware build carries the upstream fixes an OTA camera needs before openmv's
+  MicroPython fork takes them**: the Nicla Vision's QSPI clock at 66 MHz (installs wedged the
+  flash at 100 MHz), the SDIO wait that keeps the Arduino boards' Wi-Fi from failing to start
+  (micropython#19752), and the RT1062's `machine.reset_cause()` (micropython#19619). Each is
+  applied for the build and reversed after it, and skipped once the checkout has it. A build
+  killed by SIGTERM now takes them -- and the modules it drops in the firmware tree -- back out,
+  and the next build cleans up after one that could not.
+- **`client release publish` says a release reaches the firmware on every board with a boot
+  stub.** It read the manifest's stub floor, which the build leaves at 0, and so said "app
+  only" for releases whose firmware the stub went on to install.
+- **A webhook send still going at its deadline is ended every time.** The deadline shut the
+  socket, but Linux still delivers data that arrives after a shutdown, so an endpoint that kept
+  dripping bytes kept the send -- and the delivery worker -- going. The send's next read now
+  fails, and a connection made after the deadline passed is cut as it arrives.
 - **`openmv-ota --version` said 1.0.0 from 1.0.1 on**, and so did what else reads it: an
   SBOM's tool entry, the client's User-Agent, a generated project's `generated_by` and the
   server's API docs.
