@@ -44,6 +44,9 @@ openmv-swd-ids'.
   the build. Without it every stub board's OTA firmware links at the stock origin (a camera that
   never starts). Until openmv has it, `build firmware` runs a corrected copy of the generator
   (`_gen_linker_for_overlay`); once it lands that goes quiet, and the copy can be deleted.
+- **Delete the carried MicroPython fixes once openmv's fork has them** — `build firmware` applies
+  `src/openmv_ota/data/firmware_carry/` (micropython#19619, #19752, #19775 and openmv's mimxrt
+  `main.c` hooks) to each OTA build until then; each goes quiet when the checkout has it.
 - **Pre-launch cleanup** — revoke the test OTA tokens used for board bring-up; log the
   client out on the HIL nodes (`~/cloudtest/xdg`, the AE3's `~/.config/openmv-ota`).
 

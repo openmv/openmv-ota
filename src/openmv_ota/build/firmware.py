@@ -26,11 +26,13 @@ clean checkout could never build firmware without this step.
 
 from __future__ import annotations
 
+import contextlib
 import hashlib
 import os
 import re
 import shlex
 import shutil
+import signal
 import struct
 import subprocess
 import sys
@@ -43,6 +45,7 @@ from openmv_ota.project.outdir import check_path, output_dir
 from openmv_ota.project.project import CLOUD_ROOTS, ProjectPaths
 from openmv_ota.romfs.boards import get_board
 
+from . import carry
 from .errors import BuildError
 
 MAKE = "make"
@@ -117,6 +120,7 @@ def build_firmware(
     allow_dev_key: bool = False,
 ) -> list[FirmwareResult]:
     project = Path(project)
+    _restore_carried(project, firmware)
     try:
         p = load_project(project, firmware=firmware)  # verify=True: refuses on drift
     except ProjectError as e:
@@ -133,12 +137,45 @@ def build_firmware(
     repo = p.firmware_path
     out_dir.mkdir(parents=True, exist_ok=True)
     payload = _payload_keys(p, names, key_passphrase_file)
-    return [
-        _build_one(p, repo, name, out_dir, jobs=jobs, incremental=incremental,
-                   keep_build_dir=keep_build_dir, payload_keys=payload.get(name, {}),
-                   key_passphrase_file=key_passphrase_file, allow_dev_key=allow_dev_key)
-        for name in names
-    ]
+    with _sigterm_unwinds():
+        return [
+            _build_one(p, repo, name, out_dir, jobs=jobs, incremental=incremental,
+                       keep_build_dir=keep_build_dir, payload_keys=payload.get(name, {}),
+                       key_passphrase_file=key_passphrase_file, allow_dev_key=allow_dev_key)
+            for name in names
+        ]
+
+
+def _restore_carried(project: Path, firmware) -> None:
+    """Reverse the carried fixes an interrupted OTA build left in the firmware checkout, before
+    the clean check that would otherwise refuse it (see :mod:`.carry`)."""
+    try:
+        repo = load_project(project, firmware=firmware, verify=False).firmware_path
+    except ProjectError:
+        return                                  # the verified load says what is wrong
+    for name in carry.restore(repo):
+        print("restored the firmware checkout: an interrupted build left %s applied" % name,
+              file=sys.stderr)
+
+
+def _raise_exit(signum, _frame):
+    raise SystemExit(128 + signum)
+
+
+@contextlib.contextmanager
+def _sigterm_unwinds():
+    """A SIGTERM during the build unwinds it like Ctrl-C, through every ``finally``: the
+    modules dropped into the firmware tree and the carried fixes are taken out again instead
+    of left for the next build's clean check to refuse."""
+    try:
+        old = signal.signal(signal.SIGTERM, _raise_exit)
+    except ValueError:                          # not the main thread: signals are not ours
+        yield
+        return
+    try:
+        yield
+    finally:
+        signal.signal(signal.SIGTERM, old)
 
 
 def _payload_keys(p, names: list[str], key_passphrase_file) -> dict[str, dict[int, bytes]]:
@@ -230,6 +267,7 @@ def _build_one(p, repo: Path, name: str, out_dir: Path, *, jobs, incremental,
     cmod: Path | None = None
     kmod: Path | None = None
     xmod: Path | None = None
+    carried: list = []
     # A link where the build writes in the firmware tree takes the write where it points: the
     # generated _ota_config.py with the payload keys, and the frozen modules make compiles it
     # into. The tree's build/ is git-ignored, so the clean check does not see a link there.
@@ -254,7 +292,9 @@ def _build_one(p, repo: Path, name: str, out_dir: Path, *, jobs, incremental,
             speed = _mbedtls_speed_arg(p, repo, name, tmp)
             if speed is not None:
                 build_args.append(speed)
-        digest = _inputs_digest(tmp, build_args, [cmod, kmod, xmod])
+        if ota:
+            carried = carry.apply(repo)
+        digest = _inputs_digest(tmp, build_args, [cmod, kmod, xmod] + [f for _, f in carried])
         if not incremental or _stale_inputs(repo, name, digest):
             _run_make(repo, ["TARGET=%s" % name, "clean"])
         _ensure_mpy_cross(repo)
@@ -279,7 +319,8 @@ def _build_one(p, repo: Path, name: str, out_dir: Path, *, jobs, incremental,
         return FirmwareResult(name, outputs, ota=ota,
                               build_dir=tmp if (ota and keep_build_dir) else None)
     finally:
-        for mod in (cmod, kmod, xmod):             # restore the firmware tree
+        carry.unapply(repo, carried)               # restore the firmware tree
+        for mod in (cmod, kmod, xmod):
             if mod is not None:
                 mod.unlink(missing_ok=True)
 

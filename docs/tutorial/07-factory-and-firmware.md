@@ -133,7 +133,16 @@ The project's OTA flag steers the build automatically:
   of that copy on a checkout without its fix, so on such a checkout the build runs a corrected
   copy of the generator from the same temporary directory; the firmware tree is not touched.
   After the link the build checks the firmware starts where the stub runs it, and stops if not:
-  flashed, it would never start. The
+  flashed, it would never start.
+
+  An OTA firmware build also **carries the upstream fixes** an OTA camera needs that openmv's
+  MicroPython fork has not taken yet: the Nicla Vision's QSPI flash at 66 MHz (at 100 MHz it
+  wedges under the sustained erase and program an install does), the SDIO wait that keeps the
+  Arduino boards' Wi-Fi firmware load from failing while their QSPI leaves memory-mapped mode,
+  and the RT1062's `machine.reset_cause()`. Each is a patch applied to the checkout for the build
+  and reversed after it; one the checkout already has is skipped, so each goes quiet as openmv
+  takes it, and a build that was killed half way is cleaned up by the next one before it checks
+  the tree is clean. The
   build also produces `<board>-stub.bin`, the stub's whole flash sector: its code, then
   a signed footer that names the code's hash, the stub version and the product id under
   the project's factory key — the key that signs the factory image the stub is flashed

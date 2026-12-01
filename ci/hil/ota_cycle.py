@@ -1898,7 +1898,7 @@ def bench_main_py(board, net, app="confirm"):
         # whole MCU hangs (UART silent after `sync: nothing bundled`, USB dead, the core past
         # halting). Fleet: 4 of 50 Nicla scenarios, none in the 140 before the seal went in.
         # Bench, 80 pin-reset boots each: 6 hangs with the seal first, 0 with micropython#19752
-        # in the firmware (carried in ci/hil/patches/micropython/ until openmv's fork has it).
+        # in the firmware (`build firmware` carries it until openmv's fork has it).
         # The seal stays behind the bring-up all the same: it is where every signed check-in
         # already uses the keys, and the fleet should not lean on one window staying shut.
         "    try:\n"

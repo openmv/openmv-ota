@@ -15,6 +15,13 @@ follow [Semantic Versioning](https://semver.org/spec/v2.0.0.html).
   started. Until openmv has the fix, the build runs a corrected copy of the generator (the
   firmware tree is not touched), and it refuses any firmware that still does not start where
   the stub runs it.
+- **An OTA firmware build carries the upstream fixes an OTA camera needs before openmv's
+  MicroPython fork takes them**: the Nicla Vision's QSPI clock at 66 MHz (installs wedged the
+  flash at 100 MHz), the SDIO wait that keeps the Arduino boards' Wi-Fi from failing to start
+  (micropython#19752), and the RT1062's `machine.reset_cause()` (micropython#19619). Each is
+  applied for the build and reversed after it, and skipped once the checkout has it. A build
+  killed by SIGTERM now takes them -- and the modules it drops in the firmware tree -- back out,
+  and the next build cleans up after one that could not.
 - **`client release publish` says a release reaches the firmware on every board with a boot
   stub.** It read the manifest's stub floor, which the build leaves at 0, and so said "app
   only" for releases whose firmware the stub went on to install.
