@@ -8,7 +8,7 @@ cameras in stages. Each camera downloads, verifies, and installs the update, and
 goes back to the last release that worked if the new one won't start.
 
 ```bash
-pip install openmv-ota
+pip install -U openmv-ota
 ```
 
 Requires Python 3.11 or newer. One install gives you every tool, as a single

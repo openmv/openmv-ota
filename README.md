@@ -128,7 +128,7 @@ environment of their own: Ubuntu, Debian and Homebrew's Python refuse a system-w
 ```bash
 python3 -m venv ~/openmv-venv
 . ~/openmv-venv/bin/activate        # again in each new terminal
-pip install openmv-ota
+pip install -U openmv-ota           # -U also upgrades an earlier install
 ```
 
 Building firmware needs git, make and a C compiler, and flashing needs your user to reach the
