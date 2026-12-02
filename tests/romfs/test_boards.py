@@ -129,7 +129,9 @@ def test_the_stm32h7_boards_share_one_stub_layout():
         assert stub.text2_prefer == () and stub.text2_exclude == ()
         drops = B.get_board(name).ota_firmware_drops
         if name == "OPENMV4P":
-            assert drops == {"IMLIB_ENABLE_DATAMATRICES": "find_datamatrices"}
+            assert drops == {"IMLIB_ENABLE_DATAMATRICES": "find_datamatrices",
+                             "IMLIB_ENABLE_FIND_DISPLACEMENT": "find_displacement",
+                             "IMLIB_ENABLE_FIND_LBP": "find_lbp"}
         else:
             assert drops == {}, name
     # the boards whose OTA firmware stopped fitting when the firmware's TFLM library grew
@@ -140,9 +142,17 @@ def test_the_stm32h7_boards_share_one_stub_layout():
         "IMLIB_ENABLE_DATAMATRICES": "find_datamatrices"}
     # the M4 was 88 bytes over once the boot script reset the import path
     assert B.get_board("OPENMV2").ota_firmware_drops == {"IMLIB_ENABLE_LENS_CORR": "lens_corr"}
-    # the AE3's main core, 9 KB over once openmv master took ml_ops and a ulab update (2026-11-28)
+    # the AE3's main core, 9 KB over once openmv master took ml_ops and a ulab update (2026-11-28),
+    # and 3.3 KB more once it took TrueType fonts (2026-12-01), as was the H7 Plus (3.7 KB)
     assert B.get_board("OPENMV_AE3").ota_firmware_drops == {
-        "IMLIB_ENABLE_DATAMATRICES": "find_datamatrices"}
+        "IMLIB_ENABLE_DATAMATRICES": "find_datamatrices",
+        "IMLIB_ENABLE_FIND_DISPLACEMENT": "find_displacement", "IMLIB_ENABLE_FIND_LBP": "find_lbp"}
+    # the M4, 9.4 KB over with TrueType fonts and nothing left in imlib it can do without: its
+    # add-on and network drivers come out of the frozen set instead (an app ships its own)
+    assert B.get_board("OPENMV2").ota_frozen_drops == {
+        "rtsp.py": "rtsp", "mqtt.py": "mqtt", "modbus.py": "modbus", "ssd1306.py": "ssd1306",
+        "bno055.py": "bno055", "vl53l1x.py": "vl53l1x", "tb6612.py": "tb6612"}
+    assert not any(B.get_board(n).ota_frozen_drops for n in B.board_names() if n != "OPENMV2")
     # the H7, 24 bytes over once the frozen installer's byte reads stopped allocating (2026-11-29):
     # AGAST goes, and find_keypoints() with it, and the descriptors (kept alone, without
     # keypoints, they do not compile)

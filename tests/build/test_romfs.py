@@ -2095,3 +2095,30 @@ def test_a_repeatable_build_names_its_own_build_time(monkeypatch):
         monkeypatch.setenv("SOURCE_DATE_EPOCH", bad)
         with pytest.raises(BuildError, match="SOURCE_DATE_EPOCH"):
             build_mod._built_now()
+
+
+def test_an_app_that_imports_a_driver_the_m4_ota_firmware_left_out_is_refused(tmp_path):
+    """The M4's OTA firmware does not freeze rtsp, mqtt or its add-on drivers: an app that imports
+    one would fail on the camera with an ImportError, unless it ships its own copy in lib/."""
+    app = tmp_path / "app"
+    (app / "lib").mkdir(parents=True)
+    (app / "main.py").write_text(
+        "import sensor\n# import rtsp is gone here\ns = 'import mqtt'\n"
+        "import os, mqtt as m\nfrom ssd1306 import SSD1306\nimport rpc\n")
+    (app / "lib" / "helper.py").write_text("def f():\n    import bno055\n")
+    with pytest.raises(BuildError) as ei:
+        build_mod._refuse_dropped_imports(app, "OPENMV2")
+    msg = str(ei.value)
+    assert "OPENMV2's OTA firmware does not freeze bno055 or mqtt or ssd1306" in msg
+    assert "main.py:4: mqtt" in msg and "main.py:5: ssd1306" in msg
+    assert "lib/helper.py:2: bno055" in msg
+    assert "main.py:2" not in msg and "main.py:3" not in msg and "rpc" not in msg
+    assert "copy it from the firmware tree's scripts/libraries/" in msg
+    for m in ("mqtt.py", "ssd1306.mpy", "bno055"):                 # shipped: a file, an .mpy, a package
+        p = app / "lib" / m
+        p.mkdir() if "." not in m else p.write_text("")
+    build_mod._refuse_dropped_imports(app, "OPENMV2")              # now nothing to report
+    build_mod._refuse_dropped_imports(app, "OPENMV4")              # a board that drops no module
+    (app / "broken.py").write_text("import rtsp\ndef f(:\n")
+    build_mod._refuse_dropped_imports(app, "OPENMV2")              # unparsable: mpy-cross says so
+    build_mod._refuse_dropped_imports(tmp_path / "missing", "OPENMV2")

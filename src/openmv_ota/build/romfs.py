@@ -471,12 +471,56 @@ def build_romfs(
     for t in mains:
         if p.config.ota:
             _refuse_dropped_calls(app_dir, t.name)
+            _refuse_dropped_imports(app_dir, t.name)
         inject = _runtime_inject(out_dir, t.name, [c for c in coprocs if c.name == t.name])
         results.append(_build_one(
             p, t, app_dir, out_dir, ctx, mpy_cmd, ota_signer, app_version, vendor,
             convert_models=convert_models, mpy_extra=list(mpy_extra or []),
             allow_oversize=allow_oversize, keep_build_dir=keep_build_dir, inject=inject))
     return results
+
+
+def _refuse_dropped_imports(app_dir: Path, board: str) -> None:
+    """Refuse an app that imports a module this board's OTA firmware does not freeze, and does
+    not ship one of its own in ``app/lib/``.
+
+    ``build firmware`` leaves some of the board's frozen drivers out (``ota_frozen_drops`` --
+    the OpenMV Cam M4's ``rtsp``, ``mqtt`` and the add-on drivers) so the firmware fits. An app
+    that needs one carries it in ``app/lib/``; one that imports it without would fail only on
+    the camera, with an ImportError. Parsed, not grepped: a comment or a string that names the
+    module is not an import."""
+    import ast
+
+    dropped = set(boards_mod.get_board(board).ota_frozen_drops.values())
+    lib = app_dir / "lib"
+    missing = {m for m in dropped
+               if not any((lib / n).exists() for n in (m + ".py", m + ".mpy", m))}
+    if not missing or not app_dir.is_dir():
+        return
+    hits: list[str] = []
+    for f in sorted(app_dir.rglob("*.py")):
+        try:
+            tree = ast.parse(f.read_text(encoding="utf-8"), filename=str(f))
+        except (OSError, SyntaxError, UnicodeDecodeError, ValueError):
+            continue                     # mpy-cross reports an unreadable or broken file
+        for node in ast.walk(tree):
+            if isinstance(node, ast.Import):
+                names = [a.name for a in node.names]
+            elif isinstance(node, ast.ImportFrom) and not node.level and node.module:
+                names = [node.module]
+            else:
+                continue
+            for name in names:
+                top = name.split(".")[0]
+                if top in missing:
+                    hits.append("%s:%d: %s" % (f.relative_to(app_dir).as_posix(), node.lineno, top))
+    if hits:
+        raise BuildError(
+            "%s's OTA firmware does not freeze %s -- left out so the firmware fits -- but the "
+            "app imports it:\n  %s\nShip it in app/lib/: copy it from the firmware tree's "
+            "scripts/libraries/" % (board, " or ".join(sorted({h.rsplit(": ", 1)[1] for h in hits})),
+                                     "\n  ".join(hits)),
+            exit_code=1)
 
 
 def _refuse_dropped_calls(app_dir: Path, board: str) -> None:

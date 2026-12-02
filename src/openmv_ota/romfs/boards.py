@@ -201,6 +201,11 @@ class BoardConfig:
                                          # installs with ~650 bytes to spare; see
                                          # build/pystrip.drop_network_runtime
     ota_firmware_drops: dict[str, str] = field(default_factory=dict)
+    ota_frozen_drops: dict[str, str] = field(default_factory=dict)
+                                         # {file the board's manifest freezes: module}: left
+                                         # out of the OTA firmware so it fits; an app that
+                                         # needs one ships it in app/lib/ (build romfs refuses
+                                         # an app that imports one it does not ship)
     ota_firmware_small_tflm: bool = False
                                          # build the OTA firmware with the firmware's
                                          # MICROPY_PY_ML_TFLM_SMALL: no comparison ops,
@@ -404,6 +409,7 @@ def load_boards() -> dict[str, BoardConfig]:
             tls_verify=bool(b.get("tls_verify", True)),
             ota_runtime_drops_network=bool(b.get("ota_runtime_drops_network", False)),
             ota_firmware_drops=dict(b.get("ota_firmware_drops", {})),
+            ota_frozen_drops=dict(b.get("ota_frozen_drops", {})),
             ota_firmware_small_tflm=bool(b.get("ota_firmware_small_tflm", False)),
             stub=_stub(name, b.get("stub")),
             cloud=_cloud_level(name, b.get("cloud")),

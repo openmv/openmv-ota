@@ -23,6 +23,15 @@ follow [Semantic Versioning](https://semver.org/spec/v2.0.0.html).
   waited a minute and then asked whether the camera was attached. It now stops at that error and
   says what to do (OpenMV IDE's udev rules, then plug the camera in again).
 
+- **An OTA firmware fits again on openmv master.** Its TrueType fonts (openmv#3321) grew the
+  firmware past the OTA code region on three boards: the AE3's main core by 3.3 KB, the H7 Plus
+  by 3.7 KB and the OpenMV Cam M4 by 9.4 KB. The AE3's and the H7 Plus's OTA firmware also turn
+  off `find_displacement()` and `find_lbp()`. The M4, with nothing left in imlib it can do
+  without, leaves its add-on and network drivers (`rtsp`, `mqtt`, `modbus`, `ssd1306`,
+  `bno055`, `vl53l1x`, `tb6612`) out of the frozen set, from a copy of its manifest; an app
+  that needs one ships it in `app/lib/`, and `build romfs` refuses one that imports a driver it
+  does not ship.
+
 ### Documentation
 
 - The README and the tutorial install the tools into a venv (Ubuntu, Debian and Homebrew's Python

@@ -449,11 +449,45 @@ def _write_wrapper_manifest(p, repo: Path, name: str,
         # `$(MCU_CORE)` names the directory holding every module above, for the helper core
         # it names the empty one beside it.
         freezes = ['freeze("%s/$(MCU_CORE)")\n' % tmp.as_posix()]
-    board_manifest = repo / "boards" / name / "manifest.py"
+    board_manifest = _board_manifest(repo, name, tmp)
     (tmp / "manifest.py").write_text(
         'include("%s")\n' % board_manifest.as_posix() + "".join(freezes),
         encoding="utf-8")
     return tmp
+
+
+def _board_manifest(repo: Path, name: str, tmp: Path) -> Path:
+    """The board's own manifest, or -- on a board with ``ota_frozen_drops`` -- a copy beside the
+    wrapper with those modules' ``freeze()`` lines commented out, so they are left out of the
+    OTA firmware (the OpenMV Cam M4's frozen drivers, once the firmware's TrueType text grew its
+    font code 9 KB past the 832 KB code region). The firmware tree is not touched. A copy can
+    only stand in for a manifest that names its files through the port's path variables
+    (``$(OMV_LIB_DIR)``, ``$(MPY_DIR)``) or absolute paths: a relative path would resolve against
+    the copy's directory, so such a manifest is refused rather than built wrong."""
+    src = repo / "boards" / name / "manifest.py"
+    drops = get_board(name).ota_frozen_drops
+    if not drops:
+        return src
+    try:
+        text = src.read_text(encoding="utf-8")
+    except OSError:
+        raise BuildError("boards/%s/manifest.py not found in the firmware checkout; the OTA "
+                         "firmware build needs it to leave out %s"
+                         % (name, ", ".join(sorted(drops))), exit_code=2) from None
+    if re.search(r'(?m)^[ \t]*(include|freeze|module|package|require)\s*\(\s*"(?![$/])', text):
+        raise BuildError("boards/%s/manifest.py names a path relative to its own directory, which "
+                         "a copy cannot keep; the OTA firmware build cannot leave out %s"
+                         % (name, ", ".join(sorted(drops))), exit_code=2)
+    for file in drops:
+        text, n = re.subn(r'(?m)^([ \t]*freeze\s*\(\s*"[^"]*"\s*,\s*"%s"\s*\).*)$' % re.escape(file),
+                          r"# \1  # left out by openmv-ota: the OTA firmware has no room", text)
+        if not n:
+            raise BuildError("boards/%s/manifest.py does not freeze %s, which the OTA firmware "
+                             "build leaves out on this board -- the firmware changed under the "
+                             "board table" % (name, file), exit_code=2)
+    out = tmp / "board_manifest.py"
+    out.write_text(text, encoding="utf-8")
+    return out
 
 
 def _board_overlay(repo: Path, name: str, tmp: Path) -> Path | None:

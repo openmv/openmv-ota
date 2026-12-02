@@ -1709,3 +1709,55 @@ def test_an_ota_stub_build_passes_the_corrected_generator_to_make(make_project, 
     build = next(c for c in fake.calls if "clean" not in c)
     assert "GENLINK=../build/x/gen_linker.py" in build
     assert seen == [repo / "build" / "openmv-ota-OPENMV_N6"]      # written beside the overlay
+
+
+# --- frozen modules an OTA firmware leaves out ------------------------------------------------
+
+_M4_MANIFEST = ('include("$(MPY_DIR)/extmod/asyncio")\n'
+                'freeze ("$(OMV_LIB_DIR)/", "_boot.py")\n'
+                'freeze ("$(OMV_LIB_DIR)/", "rpc.py")\n'
+                + "".join('freeze ("$(OMV_LIB_DIR)/", "%s.py")\n' % m
+                          for m in ("rtsp", "mqtt", "modbus", "ssd1306", "bno055", "vl53l1x",
+                                    "tb6612")))
+
+
+def test_the_m4_ota_firmware_leaves_its_add_on_drivers_out(tmp_path):
+    """The OpenMV Cam M4 ran 9.4 KB past its 832 KB code region once the firmware took
+    TrueType fonts; its add-on and network drivers come out of a copy of its manifest, rpc and
+    the rest stay, and the firmware tree is not touched."""
+    repo = tmp_path / "fw"
+    (repo / "boards" / "OPENMV2").mkdir(parents=True)
+    (repo / "boards" / "OPENMV2" / "manifest.py").write_text(_M4_MANIFEST)
+    out = fw._board_manifest(repo, "OPENMV2", tmp_path)
+    assert out == tmp_path / "board_manifest.py"
+    text = out.read_text()
+    for m in ("rtsp", "mqtt", "modbus", "ssd1306", "bno055", "vl53l1x", "tb6612"):
+        assert '# freeze ("$(OMV_LIB_DIR)/", "%s.py")  # left out by openmv-ota' % m in text
+    assert '\nfreeze ("$(OMV_LIB_DIR)/", "rpc.py")\n' in text
+    assert '\nfreeze ("$(OMV_LIB_DIR)/", "_boot.py")\n' in text
+    assert (repo / "boards" / "OPENMV2" / "manifest.py").read_text() == _M4_MANIFEST
+    # a board that leaves nothing out includes its own manifest
+    assert fw._board_manifest(repo, "OPENMV4", tmp_path) == repo / "boards" / "OPENMV4" / "manifest.py"
+
+
+def test_a_manifest_that_disagrees_with_the_table_or_cannot_move_is_refused(tmp_path):
+    repo = tmp_path / "fw"
+    bd = repo / "boards" / "OPENMV2"
+    bd.mkdir(parents=True)
+    with pytest.raises(BuildError, match="manifest.py not found"):
+        fw._board_manifest(repo, "OPENMV2", tmp_path)
+    (bd / "manifest.py").write_text(_M4_MANIFEST.replace('"mqtt.py"', '"other.py"'))
+    with pytest.raises(BuildError, match="does not freeze mqtt.py"):
+        fw._board_manifest(repo, "OPENMV2", tmp_path)
+    (bd / "manifest.py").write_text('include("manifest_common.py")\n' + _M4_MANIFEST)
+    with pytest.raises(BuildError, match="relative to its own directory"):
+        fw._board_manifest(repo, "OPENMV2", tmp_path)
+
+
+def test_the_wrapper_manifest_includes_the_trimmed_copy(make_project):
+    root, repo, _app = make_project(boards=("OPENMV2",), ota=True, ca="tiny")
+    from openmv_ota.project.project import load_project
+    tmp = fw._write_wrapper_manifest(load_project(root, firmware=repo, verify=False), repo,
+                                     "OPENMV2", {})
+    assert (tmp / "manifest.py").read_text().startswith(
+        'include("%s")' % (tmp / "board_manifest.py").as_posix())
