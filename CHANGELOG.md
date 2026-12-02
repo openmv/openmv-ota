@@ -20,8 +20,10 @@ follow [Semantic Versioning](https://semver.org/spec/v2.0.0.html).
 - **`flash` says when it may not open a camera over USB, instead of waiting a minute.** On a Linux
   computer with no udev rule for the cameras, dfu-util sees the camera in its bootloader but
   cannot open it, and says so only on stderr, which the wait for the bootloader discarded: it
-  waited a minute and then asked whether the camera was attached. It now stops at that error and
-  says what to do (OpenMV IDE's udev rules, then plug the camera in again).
+  waited a minute and then asked whether the camera was attached. Once that error has held for
+  5 seconds it now stops and says what to do (OpenMV IDE's udev rules, then plug the camera in
+  again). A shorter one is waited out: dfu-util says the same thing for the moment after a camera
+  enters its bootloader, before udev has applied its rules to it.
 
 - **An OTA firmware fits again on openmv master.** Its TrueType fonts (openmv#3321) grew the
   firmware past the OTA code region on three boards: the AE3's main core by 3.3 KB, the H7 Plus

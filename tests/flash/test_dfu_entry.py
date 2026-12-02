@@ -63,16 +63,62 @@ _NO_ACCESS = ("dfu-util 0.11-dev\n\n"
               "dfu-util: Cannot open DFU device 37c5:96e3 found on devnum 7 (LIBUSB_ERROR_ACCESS)\n")
 
 
+_ACCESS_THEN_LISTED = _NO_ACCESS.replace("96e3", "9206")
+
+
+def _scans(monkeypatch, *outs):
+    """run_quiet answers each `dfu-util -l` with the next of ``outs``; the last one repeats."""
+    outs = list(outs)
+    monkeypatch.setattr(fl.runner, "run_quiet",
+                        lambda argv: (0, outs.pop(0) if len(outs) > 1 else outs[0]))
+
+
 def test_a_camera_this_user_may_not_open_ends_the_wait_with_the_fix(monkeypatch):
     """A fresh Linux box: the AE3 is attached and in its bootloader, but no udev rule lets this
-    user open it. Waited out, that was a minute and then "is it attached?"."""
+    user open it. Waited out, that was a minute and then "is it attached?". An access error that
+    holds for _DFU_DENIED_S ends the wait well inside that minute, with the fix."""
     monkeypatch.undo()
-    monkeypatch.setattr(fl.runner, "run_quiet", lambda argv: (0, _NO_ACCESS))
+    clock = _Clock(monkeypatch)
+    monkeypatch.setattr(fl, "_dfu_denied_since", None)
+    _scans(monkeypatch, _NO_ACCESS)
     with pytest.raises(FlashError, match=r"not allowed to open it over USB \(LIBUSB_ERROR_ACCESS\)") as e:
-        fl._dfu_listed("dfu-util", "37c5:96e3")
+        fl._await_dfu("dfu-util", "37c5:96e3")
     assert "udev" in str(e.value) and "OpenMV IDE" in str(e.value) and e.value.exit_code == 1
+    assert fl._DFU_DENIED_S <= clock.t < fl._DFU_DENIED_S + 1     # not at the first scan, not a minute
     # another device dfu-util could not open is none of this camera's business
-    assert fl._dfu_listed("dfu-util", "37c5:9206") is False
+    assert fl._await_dfu("dfu-util", "37c5:9206", timeout=1) is False
+
+
+def test_an_access_error_while_udev_catches_up_is_waited_out(monkeypatch):
+    """The HIL N6, caught in its bootloader by an nRST pulse: the first scans say
+    LIBUSB_ERROR_ACCESS until udev has applied its rules, then the device lists. Failing on the
+    first of those scans failed a recovery that 1.0.10 had waited through."""
+    monkeypatch.undo()
+    clock = _Clock(monkeypatch)
+    monkeypatch.setattr(fl, "_dfu_denied_since", None)
+    _scans(monkeypatch, *[_ACCESS_THEN_LISTED] * 20, _LISTING)
+    assert fl._await_dfu("dfu-util", "37c5:9206") is True
+    assert clock.t < fl._DFU_DENIED_S
+
+
+def test_only_an_unbroken_access_error_counts(monkeypatch):
+    """A scan in between that does not say it (the device gone, a failed scan) starts the count
+    again: a bootloader that drops off USB and comes back is a new device for udev, too."""
+    monkeypatch.undo()
+    _Clock(monkeypatch)
+    monkeypatch.setattr(fl, "_dfu_denied_since", None)
+    almost = int(fl._DFU_DENIED_S / fl._DFU_POLL_S) - 2           # scans inside the allowance
+    _scans(monkeypatch, *[_ACCESS_THEN_LISTED] * almost, "", *[_ACCESS_THEN_LISTED] * almost,
+           _LISTING)
+    assert fl._await_dfu("dfu-util", "37c5:9206") is True
+
+
+def test_a_new_wait_does_not_inherit_an_old_access_error(monkeypatch):
+    monkeypatch.undo()
+    _Clock(monkeypatch)
+    monkeypatch.setattr(fl, "_dfu_denied_since", -60.0)            # an earlier wait, a minute ago
+    _scans(monkeypatch, _ACCESS_THEN_LISTED, _LISTING)
+    assert fl._await_dfu("dfu-util", "37c5:9206") is True
 
 
 def test_await_dfu_polls_until_listed_then_settles(monkeypatch):

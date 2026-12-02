@@ -144,6 +144,15 @@ class _Built:
 _DFU_WAIT_S = 60          # a DFU device to appear (covers a bootloader entered by hand, or an nRST catch)
 _DFU_POLL_S = 0.1         # between `dfu-util -l` scans
 _DFU_SETTLE_S = 0.3       # once listed, let the bootloader finish enumerating before the first write
+_DFU_DENIED_S = 5         # LIBUSB_ERROR_ACCESS unbroken this long: no udev rule, not udev's delay
+
+_dfu_denied_since: float | None = None   # when the scans began saying LIBUSB_ERROR_ACCESS, unbroken
+
+
+def _dfu_wait_begins() -> None:
+    """A new wait for a DFU device: an access error seen by an earlier one says nothing now."""
+    global _dfu_denied_since
+    _dfu_denied_since = None
 
 
 def _dfu_listed(tool: str, usb: str) -> bool:
@@ -151,20 +160,32 @@ def _dfu_listed(tool: str, usb: str) -> bool:
 
     A device this user may not open is NOT listed: dfu-util sees it, cannot open it, and says
     so only on stderr. Waited out, that was a minute and then "is it attached?" -- on a fresh
-    Linux box, whose camera is attached and in its bootloader but has no udev rule. So the
-    access error ends the wait at once, with the fix."""
+    Linux box, whose camera is attached and in its bootloader but has no udev rule. So an access
+    error that LASTS ends the wait with the fix. One that does not is udev, still applying the
+    rules to a device that has just enumerated: the HIL N6, caught in its bootloader by an nRST
+    pulse, gets LIBUSB_ERROR_ACCESS on the first scans, and failing on the first one failed a
+    recovery that waiting a moment gets through. So the error must hold for _DFU_DENIED_S, with
+    no scan in between that did not say it, before it ends the wait."""
+    global _dfu_denied_since
     try:
         code, out = runner.run_quiet([tool, "-l"])
     except FlashError:
+        _dfu_denied_since = None
         return False                             # no dfu-util: a scan that lists nothing
     low = out.lower()
     if "cannot open dfu device %s" % usb.lower() in low and "libusb_error_access" in low:
+        now = time.monotonic()
+        if _dfu_denied_since is None:
+            _dfu_denied_since = now
+        if now - _dfu_denied_since < _DFU_DENIED_S:
+            return False                         # udev may not have got to it yet: keep looking
         raise FlashError(
             "the camera is in its bootloader (%s), but this user is not allowed to open it over "
             "USB (LIBUSB_ERROR_ACCESS). On Linux that takes udev rules: install OpenMV IDE with "
             "its .run installer and leave its udev box ticked (or copy its 99-openmv*.rules into "
             "/etc/udev/rules.d/ and run `sudo udevadm control --reload-rules && sudo udevadm "
             "trigger`), then unplug the camera and plug it back in" % usb, exit_code=1)
+    _dfu_denied_since = None
     return code == 0 and ("[%s]" % usb.lower()) in low
 
 
@@ -172,6 +193,7 @@ def _await_dfu(tool: str, usb: str, timeout: float = _DFU_WAIT_S) -> bool:
     """Poll until the DFU device ``usb`` is listed, then settle; False on timeout. The bounded
     replacement for the first step's ``dfu-util -w`` -- see the module docstring."""
     deadline = time.monotonic() + timeout
+    _dfu_wait_begins()
     while True:
         if _dfu_listed(tool, usb):
             time.sleep(_DFU_SETTLE_S)
@@ -545,6 +567,7 @@ def _touch_into_dfu(board: str, raw: dict, tool: str, serial: str | None,
     usb = raw["usb"]
     deadline = time.monotonic() + _TOUCH_FOR_S
     touches, touched_at, gone = 1, time.monotonic(), False
+    _dfu_wait_begins()
     _touch(raw, cam)
     while time.monotonic() < deadline:
         if _dfu_listed(tool, usb):
