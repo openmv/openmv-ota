@@ -189,19 +189,26 @@ def make_firmware(tmp_path):
                     "#define IMLIB_ENABLE_FIND_LBP\n#define IMLIB_ENABLE_LINPOLAR\n"
                     "#define IMLIB_ENABLE_LOGPOLAR\n#define IMLIB_ENABLE_GET_SIMILARITY\n"
                     "#define IMLIB_ENABLE_AGAST\n#define IMLIB_ENABLE_DESCRIPTOR\n#endif\n")
-            if board == "OPENMV2":       # 88 bytes short as an OTA firmware
+            if board == "OPENMV2":       # 88 bytes short as an OTA firmware, then 9.4 KB
                 (d / "imlib_config.h").write_text(
                     "#ifndef __IMLIB_CONFIG_H__\n#define __IMLIB_CONFIG_H__\n"
                     "#define IMLIB_ENABLE_LENS_CORR\n#endif\n")
-            if board == "OPENMV_AE3":    # its main core, 9 KB short on master of 2026-11-28
+                (d / "manifest.py").write_text(     # the drivers its OTA firmware leaves out
+                    'include("$(MPY_DIR)/extmod/asyncio")\n'
+                    + "".join('freeze ("$(OMV_LIB_DIR)/", "%s.py")\n' % m
+                              for m in ("_boot", "rpc", "rtsp", "mqtt", "modbus", "ssd1306",
+                                        "bno055", "vl53l1x", "tb6612")))
+            if board == "OPENMV_AE3":    # its main core: 9 KB short, then 3.3 KB (TrueType)
                 (d / "imlib_config.h").write_text(
                     "#ifndef __IMLIB_CONFIG_H__\n#define __IMLIB_CONFIG_H__\n"
-                    "#define IMLIB_ENABLE_DATAMATRICES\n#endif\n")
+                    "#define IMLIB_ENABLE_DATAMATRICES\n#define IMLIB_ENABLE_FIND_DISPLACEMENT\n"
+                    "#define IMLIB_ENABLE_FIND_LBP\n#endif\n")
             if board in ("OPENMV4P", "OPENMVPT"):   # the LAB LUT moves to the second region;
-                (d / "imlib_config.h").write_text(   # the H7 Plus also drops datamatrices
+                (d / "imlib_config.h").write_text(   # the H7 Plus also drops three decoders
                     "#ifndef __IMLIB_CONFIG_H__\n#define __IMLIB_CONFIG_H__\n"
                     "#define IMLIB_ENABLE_LAB_LUT\n#define IMLIB_ENABLE_QRCODES\n"
-                    "#define IMLIB_ENABLE_DATAMATRICES\n#endif\n")
+                    "#define IMLIB_ENABLE_DATAMATRICES\n#define IMLIB_ENABLE_FIND_DISPLACEMENT\n"
+                    "#define IMLIB_ENABLE_FIND_LBP\n#endif\n")
         if with_mpy_cross:
             # as the firmware's build leaves it: a file git ignores, not one it tracks
             mc = repo / "lib" / "micropython" / "mpy-cross" / "build"

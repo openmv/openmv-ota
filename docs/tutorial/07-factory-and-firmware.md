@@ -163,12 +163,14 @@ The project's OTA flag steers the build automatically:
   stock firmware for that board keeps them (`find_datamatrices()` aside, which it too ships
   off); an app that calls any of them is
   refused by `build romfs` rather than failing
-  on the camera. The **OpenMV Cam H7 Plus** (`OPENMV4P`) is one step behind: its stock
-  firmware already fills both code regions, so its OTA firmware turns off
-  `find_datamatrices()` alone, the same way, and so do the **OpenMV Cam M7**'s
-  (`OPENMV3`) and the **OpenMV AE3**'s (`OPENMV_AE3`), whose main core's code region was 9 KB
-  short. The **OpenMV Cam M4**'s (`OPENMV2`) turns off `lens_corr()`: its 832 KB
-  code region was 88 bytes short.
+  on the camera. The **OpenMV Cam H7 Plus** (`OPENMV4P`) and the **OpenMV AE3**
+  (`OPENMV_AE3`, its main core) are a few steps behind: their OTA firmware turns off
+  `find_datamatrices()`, `find_displacement()` and `find_lbp()` the same way, and the
+  **OpenMV Cam M7**'s (`OPENMV3`) `find_datamatrices()` alone. The **OpenMV Cam M4**'s
+  (`OPENMV2`) turns off `lens_corr()`, and leaves its add-on and network drivers out of the
+  frozen set: `rtsp`, `mqtt`, `modbus`, `ssd1306`, `bno055`, `vl53l1x` and `tb6612`. An app
+  that needs one ships it in `app/lib/`, copied from the firmware tree's `scripts/libraries/`;
+  `build romfs` refuses an app that imports one it does not ship.
 
   On five boards the OTA firmware is also built with the firmware's small TensorFlow
   Lite Micro op set (`MICROPY_PY_ML_TFLM_SMALL`): the OpenMV Cam M7, the H7 Plus, the

@@ -68,6 +68,10 @@ static const stub_pin_t stub_pins[] = {
 };
 #define STUB_PINS_COUNT             (sizeof(stub_pins) / sizeof(stub_pins[0]))
 
+// The STM32H747's Cortex-M4 must not boot (see park_cm4 in ports/stm32/port.c): a Giga ships with
+// its BCM4 option bit set; a Portenta or a Nicla Vision that does gets the same.
+#define STUB_PARK_CM4               (1)
+
 // Debug UARTs by the firmware's machine.UART id (TX only), on the kernel clock the
 // firmware leaves them on (the APB clock).
 static const stub_uart_t stub_uarts[] = {

@@ -6,6 +6,41 @@ follow [Semantic Versioning](https://semver.org/spec/v2.0.0.html).
 
 ## [Unreleased]
 
+## [1.0.11] - 2026-12-01
+
+### Fixed
+
+- **An Arduino Giga takes firmware updates.** Its factory option bytes boot the Cortex-M4 at
+  every reset, from the start of flash bank 2 -- the middle of an OTA firmware -- and while the
+  boot stub rewrote bank 2 for an update the install failed: every update that changed the
+  firmware was refused, and the camera reinstalled its old firmware on every boot. The boot stub
+  now clears that option bit (BCM4) before it does anything else, and resets once, so even the
+  first install runs with the M4 held. It does the same on the Portenta and the Nicla Vision, the
+  same chip, which leave the factory with the bit clear.
+- **`flash` says when it may not open a camera over USB, instead of waiting a minute.** On a Linux
+  computer with no udev rule for the cameras, dfu-util sees the camera in its bootloader but
+  cannot open it, and says so only on stderr, which the wait for the bootloader discarded: it
+  waited a minute and then asked whether the camera was attached. Once that error has held for
+  5 seconds it now stops and says what to do (OpenMV IDE's udev rules, then plug the camera in
+  again). A shorter one is waited out: dfu-util says the same thing for the moment after a camera
+  enters its bootloader, before udev has applied its rules to it.
+
+- **An OTA firmware fits again on openmv master.** Its TrueType fonts (openmv#3321) grew the
+  firmware past the OTA code region on three boards: the AE3's main core by 3.3 KB, the H7 Plus
+  by 3.7 KB and the OpenMV Cam M4 by 9.4 KB. The AE3's and the H7 Plus's OTA firmware also turn
+  off `find_displacement()` and `find_lbp()`. The M4, with nothing left in imlib it can do
+  without, leaves its add-on and network drivers (`rtsp`, `mqtt`, `modbus`, `ssd1306`,
+  `bno055`, `vl53l1x`, `tb6612`) out of the frozen set, from a copy of its manifest; an app
+  that needs one ships it in `app/lib/`, and `build romfs` refuses one that imports a driver it
+  does not ship.
+
+### Documentation
+
+- The README and the tutorial install the tools into a venv (Ubuntu, Debian and Homebrew's Python
+  refuse a system-wide `pip install`), and say what a fresh computer needs: on Linux, OpenMV IDE's
+  installer for the udev rules and build tools, plus git and Python's venv; on macOS, the command
+  line tools.
+
 ## [1.0.10] - 2026-12-01
 
 ### Added

@@ -69,13 +69,13 @@ make room for it.
 | Camera | Delta updates | Recovers with no app | Server certificate checked | Signed check-ins | Left out of the OTA firmware |
 |---|---|---|---|---|---|
 | OpenMV N6, Cam RT1062 | yes | yes | yes | yes | nothing |
-| OpenMV AE3 | yes | yes | yes | yes | `find_datamatrices` |
+| OpenMV AE3 | yes | yes | yes | yes | `find_datamatrices`, `find_displacement`, `find_lbp` |
 | OpenMV Pure Thermal | yes | yes | yes | yes | nothing |
-| OpenMV Cam H7 Plus | yes | yes | yes | yes | `find_datamatrices` |
+| OpenMV Cam H7 Plus | yes | yes | yes | yes | `find_datamatrices`, `find_displacement`, `find_lbp` |
 | Arduino Portenta H7, Giga, Nicla Vision | yes | yes | yes | yes | nothing |
 | OpenMV Cam H7 | no (one slot) | yes | with your own CA (`[ota].ca`) | yes | `find_datamatrices`, `find_barcodes`, `find_displacement`, `find_lbp`, `linpolar`, `logpolar`, `get_similarity`, `find_keypoints`, `match_descriptor`, `load_descriptor`, `save_descriptor` |
 | OpenMV Cam M7 | updated over USB | updated over USB | updated over USB | updated over USB | `find_datamatrices` |
-| OpenMV Cam M4 | updated over USB | updated over USB | updated over USB | updated over USB | `lens_corr` |
+| OpenMV Cam M4 | updated over USB | updated over USB | updated over USB | updated over USB | `lens_corr`; the frozen `rtsp`, `mqtt`, `modbus`, `ssd1306`, `bno055`, `vl53l1x` and `tb6612` drivers (an app that needs one ships it in `app/lib/`) |
 
 A delta is the difference from the release a camera is running, so it needs a second slot to
 build the new image in. A camera that recovers with no app checks in from its firmware when
@@ -121,11 +121,28 @@ camera.
 
 ## Installation
 
-All tools install together, from [PyPI](https://pypi.org/project/openmv-ota/):
+All tools install together, from [PyPI](https://pypi.org/project/openmv-ota/), into a Python
+environment of their own: Ubuntu, Debian and Homebrew's Python refuse a system-wide
+`pip install`.
 
 ```bash
+python3 -m venv ~/openmv-venv
+. ~/openmv-venv/bin/activate        # again in each new terminal
 pip install openmv-ota
 ```
+
+Building firmware needs git, make and a C compiler, and flashing needs your user to reach the
+camera over USB. On Linux, [OpenMV IDE](https://openmv.io/pages/download)'s `.run` installer sets
+up both when its two root-install boxes are left ticked: udev rules for the cameras, and on
+Ubuntu the build tools. Then add git and Python's venv (and `build-essential` on Debian, where
+the IDE skips the build tools):
+
+```bash
+sudo apt install -y git python3-venv
+```
+
+On macOS, `xcode-select --install` brings git, make and the compiler; Python 3.11 or newer
+comes from python.org or Homebrew.
 
 For development, install from a checkout:
 
