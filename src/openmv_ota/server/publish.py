@@ -27,6 +27,7 @@ from .schemas import Published
 publish = APIRouter(prefix="/api/v1/admin")
 
 MAX_DELTAS = 32            # one per base version still in the field; each is held in memory
+_SLOT_POLL_S = 0.1         # how often a publish waiting for a place looks again
 
 
 # Decompressed bytes are pulled through zlib this many at a time, so no single call can inflate
@@ -252,19 +253,34 @@ async def publish_release(request: Request, background: BackgroundTasks,
     it out, pin it, or read its SBOM.
 
     A publish holds its upload in memory while it is checked, so only
-    `max_concurrent_publishes` run at once on a server instance; one more is a 503 to try
-    again shortly."""
+    `max_concurrent_publishes` run at once on a server instance. One more waits up to
+    `publish_wait_s` for a place to free up, then is a 503 with a `Retry-After`: send it
+    again then (`openmv-ota client release publish` does)."""
     st = request.app.state
-    if st.publishing >= st.settings.max_concurrent_publishes:
+    if not await _publish_place(st):
         raise HTTPException(status_code=503, headers={"Retry-After": "30"},
                             detail="the server is checking %d other publishes; try again in a "
                                    "minute" % st.publishing)
-    st.publishing += 1                     # one event loop: nothing runs between check and count
     try:
         return await _publish(request, background, manifest, image, delta, sbom,
                               allow_republish, display_name, principal)
     finally:
         st.publishing -= 1
+
+
+async def _publish_place(st) -> bool:
+    """Take one of the instance's publish places, waiting up to ``publish_wait_s`` for one.
+    False if none freed up in time. A burst of publishes (a build machine releasing several
+    boards at once) then queues for a few seconds instead of failing outright."""
+    loop = asyncio.get_running_loop()
+    deadline = loop.time() + st.settings.publish_wait_s
+    while True:
+        if st.publishing < st.settings.max_concurrent_publishes:
+            st.publishing += 1             # one event loop: nothing runs between check and count
+            return True
+        if loop.time() >= deadline:
+            return False
+        await asyncio.sleep(_SLOT_POLL_S)
 
 
 async def _publish(request, background, manifest, image, delta, sbom, allow_republish,

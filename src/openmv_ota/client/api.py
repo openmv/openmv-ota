@@ -2,12 +2,22 @@
 
 ``Api`` wraps an ``httpx.Client``-like transport (injectable -- tests pass a FastAPI
 ``TestClient`` for a real client<->server round-trip) and adds the bearer token + error mapping.
-A non-2xx becomes a ``ClientError`` carrying the server's ``detail``.
+A non-2xx becomes a ``ClientError`` carrying the server's ``detail`` -- once a busy server's
+503 (with a Retry-After) has been waited out.
 """
 
 from __future__ import annotations
 
+import sys
+import time
+
 from .errors import ClientError
+
+# A busy server says so: 503 with a Retry-After (an instance checks only a few publishes at
+# once). The CLI waits that out instead of failing the command -- up to _BUSY_WAIT_S in all,
+# each wait at most _BUSY_STEP_MAX_S -- and says what it is doing. Any other 503 is an error.
+_BUSY_WAIT_S = 300
+_BUSY_STEP_MAX_S = 60
 
 
 def _detail(resp) -> str:
@@ -15,6 +25,16 @@ def _detail(resp) -> str:
         return resp.json().get("detail", resp.text)
     except Exception:
         return resp.text
+
+
+def _busy_for(resp) -> float | None:
+    """The seconds a busy server asks us to wait (a 503 with a Retry-After in seconds), or None."""
+    if resp.status_code != 503:
+        return None
+    try:
+        return min(max(float(resp.headers.get("Retry-After", "")), 1.0), _BUSY_STEP_MAX_S)
+    except ValueError:
+        return None
 
 
 class Api:
@@ -25,10 +45,23 @@ class Api:
             client = httpx.Client(base_url=cfg.server_url, timeout=30.0)
         self._client = client
 
-    def _req(self, method: str, path: str, **kw):
+    def _send(self, method: str, path: str, **kw):
+        """One request with the bearer token, sent again while the server says it is busy."""
         headers = kw.pop("headers", {})
         headers["Authorization"] = "Bearer " + self._token
-        resp = self._client.request(method, path, headers=headers, **kw)
+        waited = 0.0
+        while True:
+            resp = self._client.request(method, path, headers=headers, **kw)
+            wait = _busy_for(resp)
+            if wait is None or waited + wait > _BUSY_WAIT_S:
+                return resp
+            print("the server is busy: trying again in %d s (%s)" % (wait, _detail(resp)),
+                  file=sys.stderr)
+            time.sleep(wait)
+            waited += wait
+
+    def _req(self, method: str, path: str, **kw):
+        resp = self._send(method, path, **kw)
         if resp.status_code >= 400:
             raise ClientError("%s %s -> %d: %s" % (method, path, resp.status_code, _detail(resp)),
                               exit_code=1)
@@ -103,9 +136,7 @@ class Api:
 
     def release_manifest(self, release_id: str) -> bytes:
         """The signed manifest, byte-exact as published."""
-        resp = self._client.request(
-            "GET", "/api/v1/admin/releases/%s/manifest" % release_id,
-            headers={"Authorization": "Bearer %s" % self._token})
+        resp = self._send("GET", "/api/v1/admin/releases/%s/manifest" % release_id)
         if resp.status_code >= 400:
             raise ClientError("GET release manifest %s -> %d: %s"
                               % (release_id, resp.status_code, _detail(resp)),
@@ -114,9 +145,7 @@ class Api:
 
     def release_artifact(self, release_id: str, filename: str) -> bytes:
         """One artifact by its manifest-declared filename (full image or a delta)."""
-        resp = self._client.request(
-            "GET", "/api/v1/admin/releases/%s/artifacts/%s" % (release_id, filename),
-            headers={"Authorization": "Bearer %s" % self._token})
+        resp = self._send("GET", "/api/v1/admin/releases/%s/artifacts/%s" % (release_id, filename))
         if resp.status_code >= 400:
             raise ClientError("GET release artifact %s/%s -> %d: %s"
                               % (release_id, filename, resp.status_code, _detail(resp)),
@@ -125,9 +154,7 @@ class Api:
 
     def release_image(self, release_id: str) -> bytes:
         """The raw gzipped image of a retained release -- a delta base."""
-        resp = self._client.request(
-            "GET", "/api/v1/admin/releases/%s/image" % release_id,
-            headers={"Authorization": "Bearer %s" % self._token})
+        resp = self._send("GET", "/api/v1/admin/releases/%s/image" % release_id)
         if resp.status_code >= 400:
             raise ClientError("GET release image %s -> %d: %s"
                               % (release_id, resp.status_code, _detail(resp)), exit_code=1)
@@ -135,9 +162,7 @@ class Api:
 
     def release_sbom(self, release_id: str) -> bytes:
         """The release's CycloneDX SBOM, as uploaded at publish."""
-        resp = self._client.request(
-            "GET", "/api/v1/admin/releases/%s/sbom" % release_id,
-            headers={"Authorization": "Bearer %s" % self._token})
+        resp = self._send("GET", "/api/v1/admin/releases/%s/sbom" % release_id)
         if resp.status_code >= 400:
             raise ClientError("GET release sbom %s -> %d: %s"
                               % (release_id, resp.status_code, _detail(resp)), exit_code=1)

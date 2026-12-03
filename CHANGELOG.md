@@ -6,6 +6,17 @@ follow [Semantic Versioning](https://semver.org/spec/v2.0.0.html).
 
 ## [Unreleased]
 
+## [1.0.12] - 2026-12-03
+
+### Fixed
+
+- **Several publishes at once wait their turn instead of failing.** A server checks two publishes
+  at a time, and answered one more with a 503 to try again in a minute; `client release publish`
+  then failed. A build machine releasing eight boards at once lost most of them. The server now
+  holds one more for up to 10 seconds while a place frees up (`publish_wait_s`), and past that
+  the CLI waits out the server's `Retry-After` and sends the release again, for up to five
+  minutes, saying so. Any other 503 is still an error at once.
+
 ## [1.0.11] - 2026-12-01
 
 ### Fixed

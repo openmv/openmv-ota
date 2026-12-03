@@ -2,8 +2,12 @@
 
 from __future__ import annotations
 
+import asyncio
 import gzip
 import hashlib
+import threading
+import time
+from types import SimpleNamespace
 
 import pytest
 
@@ -15,6 +19,7 @@ from openmv_ota.ota.manifest import DELTA_FORMAT, Manifest, pack_manifest
 from openmv_ota.server.app import create_app
 from openmv_ota.server.auth import hash_token
 from openmv_ota.server.metastore import SqliteMetadataStore
+from openmv_ota.server.publish import _publish_place
 from openmv_ota.server.settings import ServerSettings
 from openmv_ota.server.storage import LocalArtifactStorage
 from openmv_ota.server.verify import Registration
@@ -196,11 +201,12 @@ def test_an_upload_larger_than_the_limit_is_refused_not_read(tmp_path):
 
 def test_only_so_many_publishes_are_checked_at_once(tmp_path):
     """Each publish holds its parts in memory while they are checked (1.7 GiB at the default
-    caps), and nothing bounded how many ran at once. Past the setting: a 503 to try again;
-    a publish that fails still gives its place back."""
+    caps), and nothing bounded how many ran at once. Past the setting, once the wait for a
+    place is over: a 503 to try again; a publish that fails still gives its place back."""
     app, store, storage = _app(tmp_path)
     c = TestClient(app)
     img = b"\xA5" * 64
+    app.state.settings.publish_wait_s = 0                             # no place, no waiting
     app.state.publishing = app.state.settings.max_concurrent_publishes   # that many under way
     r = c.post("/api/v1/admin/releases", headers=AUTH, files=_files(_manifest(_body(img)), _gz(img)))
     assert r.status_code == 503 and r.headers["Retry-After"] == "30"
@@ -211,6 +217,44 @@ def test_only_so_many_publishes_are_checked_at_once(tmp_path):
     assert bad.status_code == 400 and app.state.publishing == 0
     ok = c.post("/api/v1/admin/releases", headers=AUTH, files=_files(_manifest(_body(img)), _gz(img)))
     assert ok.status_code == 200 and app.state.publishing == 0
+
+
+def test_a_publish_waits_for_a_place_to_free_up(tmp_path):
+    """Eight boards published from one build machine at once: the third and later got the 503
+    while the first two were checked, a second or two of work each. One more now waits a few
+    seconds for a place instead, and goes through when one frees up."""
+    app, store, storage = _app(tmp_path)
+    c = TestClient(app)
+    img = b"\xA5" * 64
+    app.state.settings.publish_wait_s = 30
+    app.state.publishing = app.state.settings.max_concurrent_publishes   # every place taken
+    freed = threading.Timer(1.0, lambda: setattr(app.state, "publishing", 0))
+    freed.start()
+    started = time.monotonic()
+    r = c.post("/api/v1/admin/releases", headers=AUTH, files=_files(_manifest(_body(img)), _gz(img)))
+    freed.join()
+    assert r.status_code == 200 and 1.0 <= time.monotonic() - started < 30
+    assert app.state.publishing == 0 and len(store.list_releases()) == 1
+
+
+def test_a_place_is_taken_the_moment_one_frees_up_or_not_at_all():
+    """The wait itself, on its own event loop: a place freed while waiting is taken (and
+    counted); none freed by the deadline is a refusal that takes nothing."""
+    st = SimpleNamespace(publishing=2,
+                         settings=SimpleNamespace(max_concurrent_publishes=2, publish_wait_s=30))
+
+    async def freed_meanwhile():
+        async def finish_one():
+            await asyncio.sleep(0.2)
+            st.publishing -= 1
+        other = asyncio.get_running_loop().create_task(finish_one())
+        took = await _publish_place(st)
+        await other
+        return took
+
+    assert asyncio.run(freed_meanwhile()) is True and st.publishing == 2
+    st.settings.publish_wait_s = 0.2
+    assert asyncio.run(_publish_place(st)) is False and st.publishing == 2
 
 
 def test_publish_no_token_401(tmp_path):

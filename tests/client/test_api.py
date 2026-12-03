@@ -11,11 +11,12 @@ from openmv_ota.client.errors import ClientError
 
 
 class _Resp:
-    def __init__(self, status_code=200, payload=None, text="", content=b"{}"):
+    def __init__(self, status_code=200, payload=None, text="", content=b"{}", headers=None):
         self.status_code = status_code
         self._payload = payload
         self.text = text
         self.content = content
+        self.headers = headers or {}
 
     def json(self):
         if self._payload is None:
@@ -31,6 +32,30 @@ class _Client:
     def request(self, method, path, **kw):
         self.calls.append((method, path, kw))
         return self.resp
+
+
+class _Replies(_Client):
+    """Answers each request with the next reply in turn, the last one from then on."""
+
+    def __init__(self, *replies):
+        super().__init__(replies[-1])
+        self.replies = list(replies)
+
+    def request(self, method, path, **kw):
+        self.calls.append((method, path, kw))
+        return self.replies.pop(0) if len(self.replies) > 1 else self.replies[0]
+
+
+_BUSY = _Resp(503, {"detail": "the server is checking 2 other publishes; try again in a minute"},
+              headers={"Retry-After": "30"})
+
+
+@pytest.fixture
+def naps(monkeypatch):
+    """The waits a busy server put the client through, without sleeping them."""
+    slept: list = []
+    monkeypatch.setattr("openmv_ota.client.api.time.sleep", slept.append)
+    return slept
 
 
 def _cfg():
@@ -398,3 +423,50 @@ def test_roots_are_pinned_and_read_at_their_endpoint():
     assert c.calls[1][2]["json"] == {"roots": roots, "statement": {"signed_by": 1, "signature": "00"}}
     assert api.roots() == roots
     assert c.calls[2][:2] == ("GET", "/api/v1/admin/roots")
+
+
+def test_a_busy_server_is_waited_out_and_the_publish_sent_again(naps, capsys):
+    """Eight boards published at once: the server checks two at a time and asked the rest to
+    come back in 30 s (503, Retry-After) -- and the command failed. Now it waits and sends the
+    same release again, saying so."""
+    c = _Replies(_BUSY, _BUSY, _Resp(200, {"release_id": "r1"}))
+    api = Api(_cfg(), client=c)
+    assert api.publish_release(b"MAN", b"IMG", None, False) == {"release_id": "r1"}
+    assert naps == [30, 30] and len(c.calls) == 3
+    assert c.calls[0][2]["files"] == c.calls[2][2]["files"]          # the same parts, resent
+    assert all(kw["headers"]["Authorization"] == "Bearer tok" for _m, _p, kw in c.calls)
+    err = capsys.readouterr().err
+    assert err.count("the server is busy: trying again in 30 s (the server is checking 2 "
+                     "other publishes; try again in a minute)") == 2
+
+
+def test_a_server_busy_for_too_long_is_an_error(naps):
+    api = Api(_cfg(), client=_Replies(_BUSY))
+    with pytest.raises(ClientError, match="503: the server is checking 2 other publishes"):
+        api.fleet()
+    assert sum(naps) <= 300 and len(naps) == 10               # five minutes of 30 s waits
+
+
+def test_the_wait_is_the_servers_within_bounds(naps):
+    """A Retry-After of 0 is still a pause, and one of an hour is capped: the five minutes in
+    all are the CLI's, whatever one reply asks."""
+    for asked, waited in (("0", 1.0), ("2", 2.0), ("3600", 60)):
+        naps.clear()
+        busy = _Resp(503, {"detail": "busy"}, headers={"Retry-After": asked})
+        Api(_cfg(), client=_Replies(busy, _Resp(200, {}))).fleet()
+        assert naps == [waited]
+
+
+@pytest.mark.parametrize("headers", [{}, {"Retry-After": "Wed, 03 Dec 2026 06:00:00 GMT"}])
+def test_any_other_503_is_an_error_at_once(naps, headers):
+    """A 503 that does not say when to come back (a server with no datalake, a proxy between
+    deploys) is reported, not retried."""
+    api = Api(_cfg(), client=_Replies(_Resp(503, {"detail": "no datalake"}, headers=headers)))
+    with pytest.raises(ClientError, match="503: no datalake"):
+        api.fleet()
+    assert naps == []
+
+
+def test_byte_reads_wait_out_a_busy_server_too(naps):
+    c = _Replies(_BUSY, _Resp(200, payload=None, content=b"SBOM"))
+    assert Api(_cfg(), client=c).release_sbom("rel1") == b"SBOM" and naps == [30]
