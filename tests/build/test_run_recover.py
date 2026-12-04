@@ -459,3 +459,70 @@ def test_a_check_in_answer_line_costs_a_fixed_amount_of_ram_and_time(monkeypatch
         rt._read_capped(Body(b"12345"), 4, None, 10 ** 9)
     with pytest.raises(OSError, match="over 4 bytes"):
         rt._read_capped(Body(b"12345"), 4, 5, 10 ** 9)
+
+
+def test_the_check_in_answer_is_read_without_blocking_and_fed_while_it_comes(monkeypatch):
+    """The AE3's armed watchdog bit about once in 500 check-ins, inside a blocking mbedtls read
+    waiting for the update offer's body (relax()'s timer interrupt is not serviced there). The
+    answer is now read non-blocking, and while nothing has come the camera feeds the watchdog
+    from the main thread and sleeps a slice, up to the deadline."""
+    import time
+    now, naps, fed = [0], [], []
+    monkeypatch.setattr(time, "ticks_ms", lambda: now[0], raising=False)
+    monkeypatch.setattr(time, "ticks_diff", lambda a, b: a - b, raising=False)
+
+    def nap(ms):
+        naps.append(ms)
+        now[0] += ms
+    monkeypatch.setattr(time, "sleep_ms", nap, raising=False)
+
+    class Wdt:
+        def feed(self):
+            fed.append(now[0])
+    monkeypatch.setattr(rt, "_wdt", Wdt())
+
+    class Slow:
+        """Nothing for a while -- answered None, or raised as would-block -- then the bytes."""
+        def __init__(self, data, waits, raise_eagain=False):
+            self.data, self.waits, self.raise_eagain = data, waits, raise_eagain
+
+        def read(self, n):
+            if self.waits:
+                self.waits -= 1
+                if self.raise_eagain:
+                    raise OSError(11)
+                return None
+            out, self.data = self.data[:n], self.data[n:]
+            return out
+
+    assert rt._recv(Slow(b"ab", 3), 1, 1000) == b"a"
+    assert naps == [rt._RECV_POLL_MS] * 3 and len(fed) == 3       # fed on every wait, on this thread
+    assert rt._recv(Slow(b"ab", 2, raise_eagain=True), 1, 1000) == b"a"
+    assert rt._recv(Slow(b"", 0), 1, 1000) == b""                  # the end of the answer
+    assert rt._resp_line(Slow(b"HTTP/1.0 200 OK\r\n", 4), now[0] + 1000) == b"HTTP/1.0 200 OK\r\n"
+    assert rt._read_capped(Slow(b"{}", 5), 8192, 2, now[0] + 1000) == b"{}"
+
+    class Reset:
+        def read(self, n):
+            raise OSError(104)                                       # ECONNRESET: not a wait
+    with pytest.raises(OSError) as e:
+        rt._recv(Reset(), 1, now[0] + 1000)
+    assert e.value.args[0] == 104
+
+    with pytest.raises(OSError, match="took too long"):
+        rt._recv(Slow(b"late", 10 ** 6), 1, now[0] + 200)             # nothing before the deadline
+
+    monkeypatch.setattr(rt, "_wdt", None)                            # no watchdog: waits, feeds nothing
+    fed.clear()
+    assert rt._recv(Slow(b"x", 2), 1, now[0] + 1000) == b"x" and fed == []
+
+
+def test_only_the_winc_keeps_a_blocking_check_in_read():
+    """The WINC takes non-blocking as "wait forever"; it exports WLAN too, so WINC alone decides."""
+    from types import SimpleNamespace
+    assert rt._winc(SimpleNamespace(WINC=object, WLAN=object)) is True
+    assert rt._winc(SimpleNamespace(WLAN=object)) is False
+    assert rt._winc(SimpleNamespace(LAN=object)) is False
+    assert rt._winc() is False                                       # the host has no network module
+    src = open(rt.__file__).read()
+    assert "if not _winc():\n            ss.setblocking(False)" in src

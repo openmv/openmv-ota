@@ -170,6 +170,7 @@ BOARDS = {
         "cov_write": "install.xip",          # stm32 XIP write path (the OTA dual-slot lives in QSPI ROMFS)
         "network": "wifi",                   # the ATWINC1500 shield (openmv_ota.wifi() -> network.WINC);
                                              # pins P0-P3/P6-P8, so the P4/P5 marker UART is conflict-free
+        "winc": True,                        # its check-in reads its answer blocking (see {checkin_read})
         "flash": "dfu_cli",                  # OpenMV DFU (machine.bootloader() -> 37c5:924a) + `dfu-util -w`,
                                              # via the SAME `openmv-ota flash factory` CLI as the N6
         "jlink_device": "STM32H743VI",       # debug-only name, used ONLY by _ensure_cdc to SWD-reset
@@ -601,6 +602,7 @@ COVERAGE = {
     "checkin: server ok": "run.checkin_http",            # the check-in POST got a 200
     "checkin: body read": "run.body_read",               # response body read to EOF (capped)
     "checkin: header line": "run.header_line",          # a status/header line read a byte at a time, bounded
+    "checkin: reading non-blocking": "run.checkin_nonblocking",  # the answer read non-blocking, fed (not on the WINC)
     "checkin: body chunk": "run.body_chunk",             # a bounded body chunk accumulated (read loop body)
     "checkin: content length": "run.checkin_clen",       # the server declared Content-Length -> the body
     #                                                      read is EXACT (no slow-EOF stall on the WINC)
@@ -661,7 +663,7 @@ SCENARIOS = {
         "publish": "delta", "app": "confirm", "end": "promoted",
         "expect": ["boot.mount", "boot.ready", "app.seal", "log.configured", "run.clock", "run.checkin_http",
                    "run.body_read", "run.body_chunk", "run.header_line", "run.checkin_clen", "run.checkin_parsed",
-                   "run.checkin_closed",
+                   "run.checkin_closed", "{checkin_read}",
                    "run.checkin", "run.status", "run.boot_result", "run.identity",
                    "run.identity_uid", "run.offer", "run.asset_read", "run.asset_closed",
                    "run.ca_path", "run.ca_bytes", "run.read_at", "run.data_path",
@@ -1215,8 +1217,8 @@ def _trial_mark(board):
 
 
 def scenario_markers(board, key, then=False):
-    """(expect, forbid) marker sets for a scenario, with {cov_write}, {sync_idle} and {trial_mark}
-    resolved per board. ``then``: the sets of the scenario's second phase.
+    """(expect, forbid) marker sets for a scenario, with {cov_write}, {sync_idle}, {trial_mark} and
+    {checkin_read} resolved per board. ``then``: the sets of the scenario's second phase.
 
     {sync_idle} is what the app's boot-time sync() does when there is nothing to write: a board
     with a coprocessor finds its partition already matching the bundle (the golden flash wrote it)
@@ -1238,6 +1240,11 @@ def scenario_markers(board, key, then=False):
                 out.update(_trial_mark(board))
             elif n == "{sync_idle}":
                 out.add("sync.skip" if "coproc_boot" in BOARDS[board] else "sync.none")
+            elif n == "{checkin_read}":
+                # The check-in reads its answer non-blocking, fed from the main thread -- except
+                # on the WINC, which takes non-blocking as "wait forever" (openmv_ota._checkin).
+                if not BOARDS[board].get("winc"):
+                    out.add("run.checkin_nonblocking")
             elif n == "{net_kept}":
                 if BOARDS[board]["network"] == "wifi":
                     out.add("boot.net_saved")

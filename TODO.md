@@ -12,18 +12,6 @@ file's own history has the longer design notes behind each line.
   recovered on the bench. The camera now rebuilds its network stack, then reboots, instead of
   sitting dead. Left: find what held sockets open in the field (a bench H7 Plus is soaking on the
   hosted cloud).
-- **AE3: an armed watchdog bites about once in 500 check-ins** — the 100 ms window, inside one
-  check-in's connect, TLS handshake or sign (between `identity: ready` and `checkin: signed`),
-  under the caller's relax. Found on #195's AE3 leg (2026-11-29, 22:05:58), which polled 137
-  times instead of the usual 44 and took one bite; the ten runs before it polled about 440
-  times armed and took none. Opt-in only (the watchdog is off by default, and in the AE3 pilot
-  app). Benched 2026-12-01: 300 signed check-ins against the hosted server, the check-in replayed
-  segment by segment with a 50 Hz hard soft-timer (relax()'s own mechanism) recording its longest
-  gap: 22 ms at most in any segment (DNS, connect, TLS, sign, request), none near 100 ms. Nothing
-  in the check-in holds interrupts off. The likelier cause is relax()'s 60 s bound ending a call
-  that stalled -- DNS has no socket timeout -- which is the watchdog recovering a park, as
-  designed; that leg's 3x polling says its network was in trouble. Left open until a bite is
-  caught with its last log lines: if it is the bound, bounding DNS ends it sooner and cleaner.
 - **A slot the stub installs but boot.py rejects** — seen once on the Giga, after the Cortex-M4
   boot loop: the stub installed slot B's firmware (its components verify), but B's ROMFS body
   failed boot.py's body hash (most likely the loop cut a re-download short), so the camera ran B's

@@ -6,6 +6,17 @@ follow [Semantic Versioning](https://semver.org/spec/v2.0.0.html).
 
 ## [Unreleased]
 
+### Fixed
+
+- **An armed watchdog no longer bites an AE3 during a check-in.** About once in 500 check-ins,
+  the AE3's watchdog reset the camera while it waited for the body of an update offer: the
+  check-in read its answer blocking, under `relax()`, and on the AE3 `relax()`'s timer interrupt
+  is not serviced while a blocking TLS read waits for the next record. The check-in now reads
+  its answer non-blocking and feeds the watchdog itself between reads, as the installer's
+  download already did. The WINC shield (H7 Plus Wi-Fi) keeps its blocking read, which does
+  service the timer. It reaches a camera in the app's copy of the library: a project made
+  before this release keeps its own `app/lib/openmv_ota` (`build romfs` warns that it differs).
+
 ## [1.0.12] - 2026-12-03
 
 ### Fixed
