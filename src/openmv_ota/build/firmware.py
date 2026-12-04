@@ -400,11 +400,18 @@ def _write_wrapper_manifest(p, repo: Path, name: str,
     # directory the modules go in, and on such a port the manifest freezes
     # `$(MCU_CORE)` -- a path variable the port sets per core -- so the main core gets the
     # directory with the modules and the helper core gets an empty one.
+    # The editable device modules go in a directory of their own there (``dev``), frozen
+    # without opt=3: the tool's modules are frozen as one directory at opt=3, and the project's
+    # own code keeps its line numbers and asserts (see `owned` below).
     mods, core_split = tmp, _per_core_freeze(repo, name)
+    dev = tmp
     if core_split:
         mods = tmp / _MAIN_CORE
         mods.mkdir()
         (tmp / _HELPER_CORE).mkdir()
+        dev = tmp / "dev" / _MAIN_CORE
+        dev.mkdir(parents=True)
+        (tmp / "dev" / _HELPER_CORE).mkdir()
     shutil.copy2(_BOOT_PY, mods / "boot.py")
     (mods / "_ota_config.py").write_text(_render_ota_config(p, name, payload_keys),
                                          encoding="utf-8")
@@ -423,10 +430,10 @@ def _write_wrapper_manifest(p, repo: Path, name: str,
             continue
         src = p.root / "device" / mod
         if src.exists() or src.is_symlink():
-            mods.joinpath(mod).write_bytes(_project_bytes(p, "device/" + mod, "device/" + mod))
+            dev.joinpath(mod).write_bytes(_project_bytes(p, "device/" + mod, "device/" + mod))
         else:
-            shutil.copy2(_DEVICE_DIR / mod, mods / mod)
-        freezes.append('freeze("%s", "%s")\n' % (mods.as_posix(), mod))
+            shutil.copy2(_DEVICE_DIR / mod, dev / mod)
+        freezes.append('freeze("%s", "%s")\n' % (dev.as_posix(), mod))
     # The module boot.py makes the camera's flash key with, and keys the slot cipher's engine
     # (the AE3) or reads the booted slot into RAM (the H7 Plus, the Pure Thermal). Nowhere
     # else: the OpenMV Cam M4 and M7 overflowed FLASH_TEXT by 184 and 376 bytes carrying it
@@ -445,10 +452,12 @@ def _write_wrapper_manifest(p, repo: Path, name: str,
     for rel in _stage_key_package(mods, name):
         freezes.append(owned % (mods.as_posix(), rel))
     if core_split:
-        # One freeze of the per-core directory replaces the per-file list: for the main core
-        # `$(MCU_CORE)` names the directory holding every module above, for the helper core
-        # it names the empty one beside it.
-        freezes = ['freeze("%s/$(MCU_CORE)")\n' % tmp.as_posix()]
+        # Two freezes of per-core directories replace the per-file list: for the main core
+        # `$(MCU_CORE)` names the directories holding every module above -- the tool's at
+        # opt=3 (about 3 KB of the AE3's main core, which had none to spare), the editable
+        # ones at their own -- and for the helper core the empty ones beside them.
+        freezes = ['freeze("%s/$(MCU_CORE)", opt=3)\n' % tmp.as_posix(),
+                   'freeze("%s/dev/$(MCU_CORE)")\n' % tmp.as_posix()]
     board_manifest = _board_manifest(repo, name, tmp)
     (tmp / "manifest.py").write_text(
         'include("%s")\n' % board_manifest.as_posix() + "".join(freezes),
