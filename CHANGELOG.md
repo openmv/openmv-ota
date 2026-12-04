@@ -15,6 +15,15 @@ follow [Semantic Versioning](https://semver.org/spec/v2.0.0.html).
   2026-12-04 fastapi 0.165.1 with opentelemetry-api 1.46.0 failed every request until 1.46.1,
   four hours later; an image built then would have.
 
+### Fixed
+
+- **One API token can no longer take every Live seat on a camera.** The relay held a room's
+  viewers to 4 per grant, and an organization API token with observe scope minting a fresh
+  grant every second took all 16. A viewer grant's relay token now names the credential it
+  was minted for (`exp.member.mac`, the member 16 hex digits of a hash of the token, signed
+  with it), and the relay counts a member's sockets. Each website member has a token of their
+  own, so the website needs no change.
+
 ## [1.0.13] - 2026-12-04
 
 ### Added

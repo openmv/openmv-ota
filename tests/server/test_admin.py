@@ -1401,6 +1401,27 @@ def test_viewer_grant_returns_watch_and_read_urls(tmp_path):
     assert body["token"] and body["datalake"]["token"] != body["token"]
 
 
+def test_a_viewer_grant_names_the_credential_it_was_minted_for(tmp_path):
+    """The relay holds a member's viewers to a few per room: every grant one token mints names
+    the same member, so a fresh grant a second is still one member; another token is another."""
+    from openmv_ota.server import live as live_mod
+    app, store = _live_app(tmp_path)
+    _seed_device(store)
+    store.bind_device_account("dev1", "", source="learned")
+    store.add_token(hash_token("second"), "s", ["observe"])
+    c = TestClient(app)
+    mine = [c.post("/api/v1/admin/devices/dev1/viewer-grant", headers=AUTH).json()["token"]
+            for _ in range(2)]
+    other = c.post("/api/v1/admin/devices/dev1/viewer-grant",
+                   headers={"Authorization": "Bearer second"}).json()["token"]
+    assert {t.split(".")[1] for t in mine} == {live_mod.member_of(hash_token("admintok"))}
+    assert other.split(".")[1] == live_mod.member_of(hash_token("second")) != mine[0].split(".")[1]
+    # the batch call names it too
+    batch = c.post("/api/v1/admin/devices/viewer-grants", headers=AUTH,
+                   json={"device_ids": ["dev1"]}).json()["grants"]["dev1"]["token"]
+    assert batch.split(".")[1] == mine[0].split(".")[1]
+
+
 def test_a_device_grant_reads_under_the_product_the_camera_is_in(tmp_path):
     """A camera moved to another product keeps its id: a grant for the id under the account
     read what it sent under the product it left, to a token limited to the one it is in. A

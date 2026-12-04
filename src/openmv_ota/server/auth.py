@@ -23,6 +23,9 @@ class Principal:
     scopes: list
     account_id: str = ""       # the account this admin credential acts for (the website injects it)
     products: tuple = ()       # product ids this credential is limited to; () = the whole account
+    key: str = ""              # what tells this credential apart from every other one: the
+    #                            stored hash of its token. The Live relay counts a credential's
+    #                            viewers by a hash of it (live.member_of); "" = none known
 
     def may(self, product_id) -> bool:
         """Whether this credential may touch ``product_id``.
@@ -53,7 +56,8 @@ class TokenAuth:
     def authenticate(self, authorization: str) -> Principal:
         if not authorization.startswith("Bearer "):
             raise HTTPException(status_code=401, detail="missing bearer token")
-        row = self._ms.get_token(hash_token(authorization[len("Bearer "):].strip()))
+        key = hash_token(authorization[len("Bearer "):].strip())
+        row = self._ms.get_token(key)
         # A deactivated account's token is refused here, not only revoked: one issued or
         # rotated while the account was being deactivated passed the active check before the
         # deactivate, and was minted after its revoke-all.
@@ -61,7 +65,7 @@ class TokenAuth:
             raise HTTPException(status_code=401, detail="invalid token")
         return Principal(name=row["name"], scopes=expand(row["scopes"]),
                          account_id=row.get("account_id", "") or "",
-                         products=tuple(row.get("products") or ()))
+                         products=tuple(row.get("products") or ()), key=key)
 
 
 def require_scope(scope: str):
