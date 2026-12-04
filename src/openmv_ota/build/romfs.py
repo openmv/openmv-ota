@@ -610,9 +610,8 @@ def _warn_stale_device_lib(p) -> None:
              and (lib / src.relative_to(_DEVICE_LIB)).read_bytes() != src.read_bytes()]
     if stale:
         print("warning: app/lib/openmv_ota differs from this tool's bundled device lib "
-              "(%s). Yours to edit on purpose -- but if this is a stale scaffold, copy "
-              "the bundled files over from the installed package "
-              "(openmv_ota/build/device/openmv_ota/)." % ", ".join(stale),
+              "(%s). Yours to edit on purpose -- but if this is a stale scaffold, "
+              "`openmv-ota project lib update` brings it up to date." % ", ".join(stale),
               file=sys.stderr)
 
 

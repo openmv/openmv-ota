@@ -5,6 +5,7 @@
     show     print the resolved snapshot
     status   check the lock against the current checkout (drift)
     sync     re-resolve and rewrite the lock
+    lib      the camera libraries the project was made with, against this version's
     keys     OTA signing-key status / rotation / revocation
     history  the project's append-only operations history
 """
@@ -114,6 +115,19 @@ def register(project_parser: argparse.ArgumentParser):
     p_sync.add_argument("--install-sdk", action="store_true", help="download + install the SDK if missing")
     p_sync.add_argument("--allow-dirty", action="store_true", help="don't warn on a dirty checkout")
     p_sync.set_defaults(func=cmd_sync, _command="project sync")
+
+    p_lib = sub.add_parser("lib", help="the camera libraries the project was made with, "
+                           "against this openmv-ota's: status / update")
+    lib_sub = p_lib.add_subparsers(dest="_lib_subcommand")
+    p_ls = lib_sub.add_parser("status", help="list the library files that differ from this "
+                              "version's (exit 1 if any do)")
+    p_ls.add_argument("dir", nargs="?", default=".", help="project directory (default: .)")
+    p_ls.add_argument("-q", "--quiet", action="store_true", help="exit code only")
+    p_ls.set_defaults(func=cmd_lib_status, _command="project lib status")
+    p_lu = lib_sub.add_parser("update", help="replace them with this version's, keeping your "
+                              "device/ settings and a copy of each file replaced")
+    p_lu.add_argument("dir", nargs="?", default=".", help="project directory (default: .)")
+    p_lu.set_defaults(func=cmd_lib_update, _command="project lib update")
 
     p_keys = sub.add_parser("keys", help="OTA signing-key status / rotation / revocation")
     keys_sub = p_keys.add_subparsers(dest="_keys_action", required=True)
@@ -544,6 +558,58 @@ def cmd_status(args: argparse.Namespace) -> int:
         for c in changes:
             print("  %s" % c)
     return 1
+
+
+def _lib_version() -> str:
+    from openmv_ota import __version__
+    return __version__
+
+
+def cmd_lib_status(args: argparse.Namespace) -> int:
+    from . import libs
+    try:
+        out = [f for f in libs.status(args.dir) if f.state != "current"]
+    except ProjectError as e:
+        print("error: %s" % e, file=sys.stderr)
+        return e.exit_code
+    if not out:
+        if not args.quiet:
+            print("The camera libraries are openmv-ota %s's." % _lib_version())
+        return 0
+    if not args.quiet:
+        print("%d camera library file%s differ%s from openmv-ota %s's:"
+              % (len(out), "" if len(out) == 1 else "s", "s" if len(out) == 1 else "",
+                 _lib_version()))
+        for f in out:
+            print("  %-8s %s" % (f.state, f.path))
+        print("`openmv-ota project lib update` brings them up to date.")
+    return 1
+
+
+def cmd_lib_update(args: argparse.Namespace) -> int:
+    from . import libs
+    try:
+        done, backup = libs.update(args.dir)
+    except ProjectError as e:
+        print("error: %s" % e, file=sys.stderr)
+        return e.exit_code
+    if not done:
+        print("The camera libraries are openmv-ota %s's already." % _lib_version())
+        return 0
+    history.record(args.dir, "lib-update", version=_lib_version(), files=len(done))
+    print("Brought %d camera library file%s up to openmv-ota %s's:"
+          % (len(done), "" if len(done) == 1 else "s", _lib_version()))
+    for f in done:
+        print("  %-8s %s" % ("added" if f.state == "missing" else "replaced", f.path))
+        for name, mine, default in f.kept:
+            print("           kept your %s = %s (this version's: %s)" % (name, mine, default))
+    if backup is not None:
+        print("The files replaced are in %s." % backup)
+    if any(f.path.startswith("app/") for f in done):
+        print("app/lib reaches your cameras with the next release (`build romfs`, then publish).")
+    if any(f.path.startswith("device/") for f in done):
+        print("device/ is frozen into the firmware: `build firmware` and release it to send it.")
+    return 0
 
 
 def cmd_verify(args: argparse.Namespace) -> int:
