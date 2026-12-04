@@ -34,15 +34,15 @@ openmv-swd-ids'.
   and the openmv_cloud SDK need -- restructured into steps; with it, a real non-blocking `recv`
   (on master `setblocking(False)` is a 0 timeout, which the WINC API reads as "wait forever", and
   `winc_async_request()` never checks its own timeout). The rest are small: SPI transfer errors,
-  DNS error codes, a reset clearing the connection state, ETIMEDOUT vs EAGAIN, and an unrelated
-  gen_linker fix. Also to fix there: once the module's send buffer is full, `poll()` still reports
-  the socket writable while `send()` returns EAGAIN, so asyncio spins through every stall. Once
-  they land, drop the installer's WINC `relax()` around each recv.
-- **gen_linker PR to openmv** — branch `kwabena/gen_linker_board_dir` (rebased onto master
-  2026-11-30): three lines so `tools/gen_linker.py` reads `OMV_BOARD_CONFIG_DIR` like the rest of
-  the build. Without it every stub board's OTA firmware links at the stock origin (a camera that
-  never starts). Until openmv has it, `build firmware` runs a corrected copy of the generator
-  (`_gen_linker_for_overlay`); once it lands that goes quiet, and the copy can be deleted.
+  DNS error codes, a reset clearing the connection state, and ETIMEDOUT vs EAGAIN. Also to fix
+  there: once the module's send buffer is full, `poll()` still reports the socket writable while
+  `send()` returns EAGAIN, so asyncio spins through every stall. Once they land, drop the
+  installer's WINC `relax()` around each recv.
+- **Delete `_gen_linker_for_overlay` once no supported openmv predates #3358** — openmv took the
+  gen_linker fix on 2026-12-01 (#3358: `tools/gen_linker.py` reads `OMV_BOARD_CONFIG_DIR`). On a
+  checkout that has it, `build firmware`'s corrected copy of the generator goes quiet; it stays for
+  projects pinned to an older openmv, whose stub boards would otherwise link their OTA firmware at
+  the stock origin (a camera that never starts).
 - **Delete the carried MicroPython fixes once openmv's fork has them** — `build firmware` applies
   `src/openmv_ota/data/firmware_carry/` (micropython#19619, #19752, #19775 and openmv's mimxrt
   `main.c` hooks) to each OTA build until then; each goes quiet when the checkout has it.
