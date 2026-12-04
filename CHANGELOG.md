@@ -16,6 +16,11 @@ follow [Semantic Versioning](https://semver.org/spec/v2.0.0.html).
   download already did. The WINC shield (H7 Plus Wi-Fi) keeps its blocking read, which does
   service the timer. It reaches a camera in the app's copy of the library: a project made
   before this release keeps its own `app/lib/openmv_ota` (`build romfs` warns that it differs).
+- **The AE3's OTA firmware fits on current openmv master again.** openmv master's 3D surface
+  and voxel drawing (2026-12-03) put the AE3 main core's OTA firmware 5.7 KB over its code
+  region. Its OTA firmware now also leaves out `find_keypoints()` and the descriptor functions
+  (`match_descriptor()`, `load_descriptor()`, `save_descriptor()`), which only keypoints and
+  `find_lbp()` (already out) made; `build romfs` refuses an app that calls them.
 
 ## [1.0.12] - 2026-12-03
 
