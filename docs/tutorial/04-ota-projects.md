@@ -203,6 +203,25 @@ main loop, `with openmv_wdt.relax():` around long blocking ops (a timer ISR feed
 through them) — and `install()` uses it automatically. `new --watchdog` scaffolds it
 switched on, with an app that arms and feeds it.
 
+### Bringing the libraries up to date
+
+These libraries are the project's own files from the moment `new --ota` copies them in, so
+a newer openmv-ota does not change them. After an upgrade, see which of them differ from
+the version you have and replace those:
+
+```sh
+openmv-ota project lib status
+openmv-ota project lib update
+```
+
+`update` replaces each file that differs from this version's and adds any it lacks. It
+keeps the settings you changed in `device/openmv_log.py` and `device/openmv_wdt.py` (a
+top-level `NAME = value` line, such as `ENABLED` or `UART`) and names each one. Each
+file it replaces is copied first to `build/lib-backup/<time>/`, so edits of your own
+can be put back. A file the project has and this version does not ship is left alone. The
+`app/lib` files reach your cameras with your next release. `device/` is frozen into the
+firmware, so `build firmware` and release it to send those.
+
 ## What a release reaches on each board
 
 A release updates the app on every board. On a board with a **boot stub** it carries the

@@ -6,6 +6,15 @@ follow [Semantic Versioning](https://semver.org/spec/v2.0.0.html).
 
 ## [Unreleased]
 
+### Added
+
+- **`project lib status` and `project lib update`.** A project's camera libraries (`app/lib/
+  openmv_ota`, `openmv_cloud`, `openmv_backup`, and `device/openmv_log.py` and `openmv_wdt.py`)
+  are copied in by `project new` and never changed after, so a project made with an older
+  openmv-ota kept sending its cameras the old ones. `status` lists the files that differ from
+  this version's; `update` replaces them, keeping the `device/` settings you changed and a copy
+  of each file it replaced under `build/lib-backup/`.
+
 ### Fixed
 
 - **An armed watchdog no longer bites an AE3 during a check-in.** About once in 500 check-ins,
