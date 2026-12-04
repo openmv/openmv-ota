@@ -3884,6 +3884,11 @@ def _tamper_image_body(target, manifest_path, board):
     # run always shrinks it instead, changes the image, and leaves its length alone. Whatever
     # slack is left is zero-padded: bytes after the end of a gzip stream are never read.
     raw = bytearray(gzip.decompress(gz))
+    # Re-gzipped for the inflate window the device was told (the rep's `wbits`, e.g. the
+    # Nicla's 4 KiB): one made for deflate's 32 KiB fails the device's inflate (OSError 22)
+    # before the sha256 gate this scenario is here to reach.
+    from openmv_ota.build.romfs import _gz
+    wbits = rep.get("wbits")
     window = 1024
     step = max(window, len(raw) // 64)
     fit = None
@@ -3893,7 +3898,7 @@ def _tamper_image_body(target, manifest_path, board):
             continue
         fill = b"\x00" if chunk[0] else b"\xFF"    # a byte the window does not already start with
         candidate = bytes(raw[:start]) + fill * window + bytes(raw[start + window:])
-        regz = gzip.compress(candidate, 9, mtime=0)
+        regz = _gz(candidate, wbits) if wbits else gzip.compress(candidate, 9, mtime=0)
         if len(regz) <= len(gz):
             fit = (start, regz)
             break
