@@ -20,7 +20,10 @@ follow [Semantic Versioning](https://semver.org/spec/v2.0.0.html).
   and voxel drawing (2026-12-03) put the AE3 main core's OTA firmware 5.7 KB over its code
   region. Its OTA firmware now also leaves out `find_keypoints()` and the descriptor functions
   (`match_descriptor()`, `load_descriptor()`, `save_descriptor()`), which only keypoints and
-  `find_lbp()` (already out) made; `build romfs` refuses an app that calls them.
+  `find_lbp()` (already out) made; `build romfs` refuses an app that calls them. And the
+  modules the tool writes itself (boot script, installer, keys) are frozen without line
+  numbers on the AE3 too, as on every other board (`opt=3`): 3.4 KB. A real AE3 OTA build
+  on that master links with 7.4 KB to spare.
 
 ## [1.0.12] - 2026-12-03
 

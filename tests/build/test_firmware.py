@@ -885,14 +885,21 @@ def test_a_multi_core_board_freezes_the_ota_modules_into_the_main_core_only(make
     r = fw.build_firmware(root, firmware=repo, keep_build_dir=True)[0]
 
     manifest = (r.build_dir / "manifest.py").read_text()
-    assert manifest.count("freeze(") == 1                  # one directory, not nine files
-    assert '/$(MCU_CORE)")' in manifest
-    # the modules are in the main core's directory, and the helper core's is empty
+    assert manifest.count("freeze(") == 2                  # two directories, not nine files
+    # the tool's modules at opt=3, as on every other board (no line numbers: ~3 KB of the AE3's
+    # main core, which was 5.7 KB over on 2026-12-03); the project's editable ones at their own
+    assert '/$(MCU_CORE)", opt=3)' in manifest
+    assert '/dev/$(MCU_CORE)")' in manifest
+    # the modules are in the main core's directories, and the helper core's are empty
     assert (r.build_dir / "hp" / "boot.py").exists()
     assert (r.build_dir / "hp" / "openmv_installer.py").exists()
     assert (r.build_dir / "hp" / "openmv_slot_engine.py").exists()     # this firmware keys its engine
     assert (r.build_dir / "hp" / "_ota_config.py").exists()
+    assert (r.build_dir / "dev" / "hp" / "openmv_wdt.py").exists()
+    assert (r.build_dir / "dev" / "hp" / "openmv_log.py").exists()
+    assert not (r.build_dir / "hp" / "openmv_wdt.py").exists()      # never at opt=3
     assert list((r.build_dir / "he").iterdir()) == []
+    assert list((r.build_dir / "dev" / "he").iterdir()) == []
 
 
 def test_a_single_core_board_freezes_by_name_as_before(make_project, monkeypatch):
