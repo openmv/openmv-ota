@@ -6,6 +6,8 @@ follow [Semantic Versioning](https://semver.org/spec/v2.0.0.html).
 
 ## [Unreleased]
 
+## [1.0.13] - 2026-12-04
+
 ### Added
 
 - **`project lib status` and `project lib update`.** A project's camera libraries (`app/lib/
@@ -23,8 +25,8 @@ follow [Semantic Versioning](https://semver.org/spec/v2.0.0.html).
   is not serviced while a blocking TLS read waits for the next record. The check-in now reads
   its answer non-blocking and feeds the watchdog itself between reads, as the installer's
   download already did. The WINC shield (H7 Plus Wi-Fi) keeps its blocking read, which does
-  service the timer. It reaches a camera in the app's copy of the library: a project made
-  before this release keeps its own `app/lib/openmv_ota` (`build romfs` warns that it differs).
+  service the timer. It reaches a camera in the app's copy of the library: in a project made
+  before this release, `openmv-ota project lib update` brings it in.
 - **The AE3's OTA firmware fits on current openmv master again.** openmv master's 3D surface
   and voxel drawing (2026-12-03) put the AE3 main core's OTA firmware 5.7 KB over its code
   region. Its OTA firmware now also leaves out `find_keypoints()` and the descriptor functions
