@@ -339,3 +339,12 @@ def test_a_stub_encrypted_flag_is_validated():
     for bad in (dict(raw, slots_encrypted="yes"), dict(raw, encrypted=True, slots_encrypted=True)):
         with pytest.raises(ValueError, match="slots_encrypted must be true or false"):
             B._stub("X", bad)
+
+
+def test_inflate_wbits_is_a_deflate_window_or_absent():
+    from openmv_ota.romfs.boards import _inflate_wbits
+    assert _inflate_wbits("X", None) is None
+    assert _inflate_wbits("X", 12) == 12
+    for bad in (8, 16, True, "12", 12.0):
+        with pytest.raises(ValueError, match="X has inflate_wbits"):
+            _inflate_wbits("X", bad)

@@ -33,6 +33,13 @@ follow [Semantic Versioning](https://semver.org/spec/v2.0.0.html).
   modules the tool writes itself (boot script, installer, keys) are frozen without line
   numbers on the AE3 too, as on every other board (`opt=3`): 3.4 KB. A real AE3 OTA build
   on that master links with 7.4 KB to spare.
+- **The Nicla Vision's updates inflate with a 4 KiB window.** With 250 KB of heap free at
+  install time, the Nicla now and then had no single 32 KiB stretch for the decompressor's
+  default window; the install then failed both attempts with `MemoryError` (32768 bytes) and
+  fell back to the other slot. Its images and deltas are now compressed for a 4 KiB window
+  (`inflate_wbits` in the board table), which the signed manifest tells the camera. It costs
+  the 2 MiB image 0.5% and a delta some tens of bytes. A delta made with `build delta` is
+  compressed again for the board's window when `build manifest` takes it.
 
 ## [1.0.12] - 2026-12-03
 

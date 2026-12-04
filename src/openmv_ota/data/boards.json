@@ -418,6 +418,7 @@
     "ARDUINO_NICLA_VISION": {
       "secure_element": {"chip": "se050", "bus": 2, "addr": 72, "enable": "SE05X_EN"},
       "stub": {"origin": "0x08040000", "firmware_dest": "0x08060000", "firmware_max": "0x19F000", "text2": {"dest": "0x08020000", "max": "0x20000"}},
+      "inflate_wbits": 12,
       "display_name": "Arduino Nicla Vision",
       "cloud": "full",
       "live_framesize": "QVGA",
