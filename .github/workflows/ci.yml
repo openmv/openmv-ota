@@ -114,6 +114,24 @@ jobs:
       - name: Real-Postgres store tests (pool, dialect, concurrency)
         run: pytest -o addopts="" -q tests/server/test_metastore_postgres.py
 
+  # The server's tests at the versions its image installs (server/deploy/requirements.txt), not
+  # the newest ones the test job above takes: what this passes is what a deploy runs, and a
+  # Dependabot PR moving those pins is checked here before any image is built at them.
+  server-image-pins:
+    name: server at the image's pins
+    runs-on: ubuntu-latest
+    steps:
+      - uses: actions/checkout@3d3c42e5aac5ba805825da76410c181273ba90b1  # v7.0.1
+      - uses: actions/setup-python@6d4fd22b20465ccc0f7354476588e8df7c9ca0e0  # v7.1.0
+        with:
+          python-version: "3.12"
+      - name: Install at the image's pins
+        run: >-
+          pip install -c src/openmv_ota/server/deploy/requirements.txt
+          -e ".[dev,server,server-s3,server-postgres]"
+      - name: Server tests
+        run: pytest -o addopts="" -q -n auto tests/server
+
   # ---------------------------------------------------------------------------
   # 1c) The GCP KMS signer against the REAL Cloud KMS service. Keyless: GitHub's OIDC token is
   #     traded for short-lived Google credentials (workload identity federation, restricted to this

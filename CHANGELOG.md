@@ -6,6 +6,15 @@ follow [Semantic Versioning](https://semver.org/spec/v2.0.0.html).
 
 ## [Unreleased]
 
+### Changed
+
+- **The update server's image installs pinned versions.** `server/deploy/requirements.txt` pins
+  every package the image installs, and the Dockerfile installs against it (`-c`), so a build is
+  the set CI tested (a new CI job runs the server's tests at those pins) rather than whatever
+  was newest. Dependabot moves the pins monthly, a release a week old at the earliest. On
+  2026-12-04 fastapi 0.165.1 with opentelemetry-api 1.46.0 failed every request until 1.46.1,
+  four hours later; an image built then would have.
+
 ## [1.0.13] - 2026-12-04
 
 ### Added
