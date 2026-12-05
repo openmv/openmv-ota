@@ -263,7 +263,11 @@ Last 4 KiB of the firmware area, written after all components are installed.
   attempt and installed — and the stub and the firmware carry independently
   updated copies of those constants. Measured on the bench: a firmware built with
   `max_attempts = 3` refused the slot a stub built with 20 had just installed and
-  mounted the *other* slot's app over its firmware.
+  mounted the *other* slot's app over its firmware. Not when the stub booted no
+  slot: its newest boot-journal entry says so (slot 0xFF), and the record then
+  still names the slot it installed last, which the stub has since refused too.
+  Following it would mount a spent trial on every boot; the choice runs as usual
+  instead.
 - Versions: the stub identifies components by hash only and never reads a
   firmware version. The running firmware knows its own version as today
   (`omv.version_string()`, `os.uname()`) and reports it in the check-in; the

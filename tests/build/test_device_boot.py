@@ -831,6 +831,77 @@ def test_on_an_encrypting_board_the_records_slot_overrides_the_mark_policy_too()
     assert slot == "B" and reason is None and ob.stub == (7, 1)
 
 
+def _journaled(block, *entries, stride=16):
+    """A record block with ``entries`` (Entry, or raw 16 bytes) in its journal half."""
+    from openmv_ota.ota import boot_journal as J
+    out = bytearray(block)
+    for i, e in enumerate(entries):
+        at = J.OFFSET + i * stride
+        out[at:at + 16] = e if isinstance(e, bytes) else J.pack(e)
+    return bytes(out)
+
+
+def _entry(slot, seq, events=0):
+    from openmv_ota.ota import boot_journal as J
+    from openmv_ota.ota import install_record as R
+    reason = R.REASON_NO_SLOT if slot == J.SLOT_NONE else R.REASON_NORMAL
+    return J.Entry(slot, reason, 21, 22, seq, events)
+
+
+@pytest.mark.parametrize("stride", [16, 32])
+def test_stub_booted_none_reads_the_newest_journal_entry(stride):
+    from openmv_ota.ota import boot_journal as J
+    rec = _record(1, [(0x70090000, 200, b"\x11" * 32)])
+    none, a = _entry(J.SLOT_NONE, 3), _entry(0, 4)
+    assert not B.stub_booted_none(None) and not B.stub_booted_none(rec)      # no entry at all
+    assert B.stub_booted_none(_journaled(rec, a, none, stride=stride))
+    assert not B.stub_booted_none(_journaled(rec, none, a, stride=stride))   # a slot since
+    torn = bytearray(J.pack(a))
+    torn[3] ^= 1                                                            # its crc fails
+    assert B.stub_booted_none(_journaled(rec, none, bytes(torn), stride=stride))
+    newer_tag = b"\x02" + J.pack(a)[1:]                                   # a layout to come
+    assert B.stub_booted_none(_journaled(rec, none, newer_tag, stride=stride))
+    # The entry that filled the journal: no boot since has written one, so it says nothing
+    # about this boot.
+    full = _entry(J.SLOT_NONE, 5, events=1 << 9)
+    assert not B.stub_booted_none(_journaled(rec, a, full, stride=stride))
+    # ...and it reads what the check-in's reader reads
+    block = _journaled(rec, a, none, stride=stride)
+    assert J.parse(block)[-1].slot == J.SLOT_NONE
+
+
+def test_a_spent_trial_is_not_mounted_when_the_stub_booted_no_slot():
+    """The record names B, a spent trial this firmware's policy refuses -- the case where the
+    record normally wins (the stub's budget is not this firmware's). But the stub's journal
+    says it booted no slot this time: it refused B too and jumped by its record. Mounting B
+    would run the spent trial on every boot after, so the choice runs as usual: A."""
+    from openmv_ota.ota import boot_journal as J
+    dev, ob, a, _b = _record_case("trial-failed")
+    rec = _journaled(_record(1, [(0x70090000, 200, bytes([0xBB]) * 32)]), _entry(J.SLOT_NONE, 9))
+    ob = B.OtaBoot(dev.read, _verify, dev.mount, dev.write_marker, PARTITION_SIZE, FRONT_SIZE,
+                   BLOCK, PRODUCT_ID, trust.ROOTS, record=rec)
+    slot, _t, reason = ob.run()
+    assert slot == "A" and dev.mounted == [a] and reason == "B:trial-failed" and ob.stub is None
+    # The journal naming B (the stub booted it) keeps the record's word over the policy.
+    rec = _journaled(_record(1, [(0x70090000, 200, bytes([0xBB]) * 32)]), _entry(1, 9))
+    ob = B.OtaBoot(dev.read, _verify, dev.mount, dev.write_marker, PARTITION_SIZE, FRONT_SIZE,
+                   BLOCK, PRODUCT_ID, trust.ROOTS, record=rec)
+    assert ob.run()[0] == "B" and ob.stub == (7, 1)
+
+
+def test_on_an_encrypting_board_a_spent_trial_is_not_mounted_when_the_stub_booted_no_slot():
+    from openmv_ota.ota import boot_journal as J
+    priv, _pub = _key()
+    bdy_b = b"bbb" * 40
+    sb = _spend_attempts(_counter(bytearray(_status(True, False, False)), 1), B.DEFAULT_MAX_ATTEMPTS)
+    dev = _Dev(_partition(bytes(FRONT_SIZE), _back(priv, 0x100, bdy_b, sb, components=[_comp(0xBB)])))
+    rec = _journaled(_record(1, [(0x70090000, 200, bytes([0xBB]) * 32)]), _entry(J.SLOT_NONE, 9))
+    ob = B.OtaBoot(dev.read, _verify, dev.mount, dev.write_marker, PARTITION_SIZE, FRONT_SIZE,
+                   BLOCK, PRODUCT_ID, trust.ROOTS, record=rec, slot_crypt=True)
+    with pytest.raises(B.OtaReject, match="no-slot"):
+        ob.run()                                    # to the recovery flow, not the spent trial
+
+
 @pytest.mark.parametrize("record", [
     None,                                                     # no stub
     b"\xff" * 4096,                                           # erased sector
