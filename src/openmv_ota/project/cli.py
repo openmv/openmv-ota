@@ -262,6 +262,13 @@ def register(project_parser: argparse.ArgumentParser):
     p_krs.add_argument("dir", nargs="?", default=".", help="project directory (default: .)")
     p_krs.set_defaults(func=cmd_keys_restore, _command="project keys restore")
 
+    p_krw = keys_sub.add_parser("rewrap", help="re-encrypt private keys written at fewer KDF "
+                                               "rounds than the tool writes now (pre-2026-11)")
+    p_krw.add_argument("--key-passphrase-file", metavar="FILE",
+                       help="file holding the project passphrase (the keys stay under it)")
+    p_krw.add_argument("dir", nargs="?", default=".", help="project directory (default: .)")
+    p_krw.set_defaults(func=cmd_keys_rewrap, _command="project keys rewrap")
+
     p_kbk = keys_sub.add_parser("backend",
                                 help="inspect / configure external signing backends (HSM, KMS)")
     kbk_sub = p_kbk.add_subparsers(dest="_backend_action", required=True)
@@ -354,6 +361,38 @@ def cmd_keys_restore(args: argparse.Namespace) -> int:
           "keys: %s" % (len(names), ", ".join(names)))
     if skipped:
         print("Not restored (this project records no such key): %s" % ", ".join(skipped))
+    return 0
+
+
+def cmd_keys_rewrap(args: argparse.Namespace) -> int:
+    from openmv_ota.ota.keys import KDF_ROUNDS
+
+    from . import keys as keys_mod
+    from . import passphrase as passphrase_mod
+    from .outdir import check_project
+    kept = []
+    try:
+        check_project(args.dir)
+        if not keys_mod.weak_key_files(Path(args.dir)):
+            print("Every private key in keys/private is already at %d PBKDF2 rounds." % KDF_ROUNDS)
+            return 0
+        phrase, _ = passphrase_mod.resolve_passphrase(
+            args.dir, passphrase_file=args.key_passphrase_file)
+        names = keys_mod.rewrap_keys(Path(args.dir), phrase)
+        backup = None
+        if not passphrase_mod.dev_passphrase_path(args.dir).exists():
+            backup = proj.backup_private_keys(args.dir, on_kept=kept.append, passphrase=phrase)
+    except ProjectError as e:
+        print("error: %s" % e, file=sys.stderr)
+        return e.exit_code
+    history.record(args.dir, "keys-rewrap", count=len(names))
+    print("Re-encrypted %d private key(s) at %d PBKDF2 rounds, under the same passphrase: %s"
+          % (len(names), KDF_ROUNDS, ", ".join(names)))
+    if backup is not None:
+        print("Rewrote %s with them. Replace every copy of the old backup you moved off this "
+              "machine: it holds these keys at the old rounds." % backup)
+    for k in kept:
+        print("The backup it replaces holds other keys: kept as %s" % k)
     return 0
 
 
@@ -661,7 +700,9 @@ def cmd_keys_status(args: argparse.Namespace) -> int:
     print("factory keys: %d" % len(st.factory_ids))
     print("epoch:        %d%s" % (st.epoch, "  (%d revoked key(s) cameras still accept: "
                                   "`project keys retire`)" % st.unretired if st.unretired else ""))
-    print("private keys: %d of %d present on this machine" % (st.private_present, st.private_total))
+    print("private keys: %d of %d present on this machine%s"
+          % (st.private_present, st.private_total,
+             "  (%d at the old KDF rounds: `project keys rewrap`)" % st.weak if st.weak else ""))
     return 0
 
 

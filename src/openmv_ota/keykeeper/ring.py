@@ -270,6 +270,18 @@ class Ring:
         """The private seal key of generation ``key_id`` -- what opens seals made for it."""
         return self._private(key_id, "seal")
 
+    def rewrap(self) -> list[str]:
+        """Re-encrypt the private keys written at fewer PBKDF2 rounds than the tool writes now (a
+        ring made before 2026-11 is at the library's 2048), under the same passphrase. The keys
+        inside are unchanged, so the chain and every seal stay as they are. Every one is opened
+        before any is written. Returns the names rewritten."""
+        from openmv_ota.ota.keys import rewrap_pems
+        try:
+            done = rewrap_pems(sorted((self.root / "private").glob("kk-*.pem")), self.passphrase)
+        except OtaError as e:
+            raise KeykeeperError("private/%s" % e) from None
+        return [p.name for p in done]
+
     # -- writing -----------------------------------------------------------------------------
 
     def _mint(self, key_id: int, not_before: datetime):
