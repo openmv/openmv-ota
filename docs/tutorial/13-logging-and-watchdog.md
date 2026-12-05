@@ -96,6 +96,16 @@ what lets an update complete under an armed 100 ms watchdog, proven on N6 + RT10
    so every boot runs unwatched until your app calls `start()` again. You never thread a feed
    through boot.py.
 
+**Telling a bite.** `openmv_wdt.reset_cause()` returns `machine.WDT_RESET` (3) when the
+watchdog reset the board. On most boards it is `machine.reset_cause()`. On the Arduino GIGA,
+Portenta H7 and Nicla Vision the bootloader clears the chip's reset flags, so
+`machine.reset_cause()` reads the same after every reset. There the helper keeps a mark in backup
+memory (`openmv_backup`) while a watchdog is armed, and a boot that finds the mark reads as a
+bite. Reset with `openmv_wdt.reset()`, not `machine.reset()`, while armed: it clears the mark
+first, so your own resets don't read as bites. The OTA install and the library's own reboots
+already do. A hard reset while armed (the reset button, a debugger) reads as a bite too. A power
+cut clears the mark.
+
 **Long blocking ops vs. the watchdog.** A multi-second flash erase (an OTA install), a
 model load, etc. can't feed from the main loop and would trip the watchdog. Wrap them:
 

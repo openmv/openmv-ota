@@ -529,3 +529,95 @@ def test_the_installer_arms_only_after_every_allocating_step():
     assert prealloc < loop, "the write buffer must be allocated before the retry loop"
     assert open_call < arm, "arm AFTER the socket/TLS allocations"
     assert arm < write, "...and before the write, which is the point of no return"
+
+
+class _Backup:
+    """openmv_backup's watchdog mark, as a fake."""
+    def __init__(self, marked):
+        self.mark = marked
+        self.writes = []
+
+    def wdt_mark(self):
+        return self.mark
+
+    def set_wdt_mark(self, on):
+        self.writes.append(on)
+        self.mark = on
+        return True
+
+
+class _Machine:
+    WDT_RESET = 3
+
+    def __init__(self, cause=0):
+        self.cause, self.resets = cause, 0
+
+    def reset_cause(self):
+        return self.cause
+
+    def reset(self):
+        self.resets += 1
+
+
+def _marked_board(monkeypatch, machine_str, marked, backup=True):
+    _as_board(monkeypatch, machine_str)
+    fake = _Backup(marked)
+    monkeypatch.setitem(sys.modules, "openmv_backup", fake if backup else None)  # None: import fails
+    monkeypatch.setattr(_mod, "_marked", None)
+    monkeypatch.setattr(_mod, "_backup", None)
+    m = _Machine()
+    monkeypatch.setattr(_mod, "_machine", m)
+    return fake, m
+
+
+def test_on_an_h747_a_boot_that_finds_the_mark_reads_as_a_watchdog_reset(monkeypatch):
+    """The Arduino boards' bootloader clears the chip's reset flags, so machine.reset_cause() reads
+    0 after a bite. The mark the library left armed and never cleared says it was one."""
+    fake, m = _marked_board(monkeypatch, "Arduino GIGA H7 with STM32H747", True)
+    assert _mod.reset_cause() == 3
+    assert fake.writes == [False]                             # read once, and cleared as it is read
+    assert _mod.reset_cause() == 3 and fake.writes == [False]   # the boot's answer, not re-read
+    fake, m = _marked_board(monkeypatch, "Arduino Portenta H7 with STM32H747", False)
+    assert _mod.reset_cause() == 0 and fake.writes == []
+
+
+def test_elsewhere_the_chips_own_cause_stands_and_no_mark_is_kept(monkeypatch):
+    fake, m = _marked_board(monkeypatch, "OpenMV N6 with STM32N657X0", True)
+    m.cause = 1
+    assert _mod.reset_cause() == 1 and fake.writes == []      # the mark is not even read
+    _mod._mark(True)
+    assert fake.writes == []                                  # nor written
+
+
+def test_without_backup_memory_the_cause_is_the_chips(monkeypatch):
+    fake, m = _marked_board(monkeypatch, "Arduino GIGA H7 with STM32H747", True, backup=False)
+    assert _mod.reset_cause() == 0 and _mod._backup is None
+
+
+def test_arming_sets_the_mark_and_a_reset_asked_for_clears_it_first(monkeypatch):
+    fake, m = _marked_board(monkeypatch, "Arduino Nicla Vision with STM32H747", False)
+    assert _mod._boot_marked() is False                       # what _start() reads before arming
+    _mod._mark(True)                                          # ...and sets once armed
+    assert fake.mark is True
+    _mod.reset()
+    assert fake.writes == [True, False] and m.resets == 1     # cleared, THEN reset
+
+
+def test_a_mark_that_cannot_be_written_never_stops_a_reset(monkeypatch):
+    fake, m = _marked_board(monkeypatch, "Arduino GIGA H7 with STM32H747", False)
+    _mod._boot_marked()
+
+    def broken(on):
+        raise OSError("backup memory gone")
+    fake.set_wdt_mark = broken
+    _mod.reset()
+    assert m.resets == 1
+
+
+def test_start_reads_the_mark_before_it_arms_and_sets_it_after():
+    """The window starts the instant machine.WDT() returns: importing openmv_backup inside it
+    could spend it, so the read (and the import) come first and the arm's only cost is the write."""
+    body = inspect.getsource(_mod._start)
+    code = "\n".join(ln.split("#", 1)[0] for ln in body.splitlines())
+    assert code.index("_boot_marked()") < code.index("machine.WDT(")
+    assert code.index("_feed = _wdt.feed") < code.index("_mark(True)")

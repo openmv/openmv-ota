@@ -26,7 +26,9 @@ before it. Keys starting with ``_`` are openmv_ota's.
 openmv_ota keeps its install-hold record (``hold``/``set_hold``) in the last 8 bytes of the
 backup memory, outside the store and in a fixed binary form: it is written on an install's
 failure path, under an armed watchdog, where a JSON encode's allocations could start a
-collect long enough to bite, and it has to fit the RT1062's registers.
+collect long enough to bite, and it has to fit the RT1062's registers. The 8 bytes before it
+are openmv_wdt's watchdog mark (``wdt_mark``/``set_wdt_mark``), kept the same way for the
+same reason.
 
 RAM BUDGET: this module runs inside your application, so its memory is your memory. Nothing is
 allocated until the first call. The store is read once and kept parsed: one copy's body (at
@@ -41,6 +43,8 @@ import struct
 _MAGIC = b"OMB1"
 _HEAD = 12                 # magic, sequence (u16), body length (u16), crc32 of the body (u32)
 _HOLD = 8                  # openmv_ota's record: the last 8 bytes of the backup memory
+_MARK = 8                  # openmv_wdt's watchdog mark: the 8 bytes before it
+_MARK_SET = b"OMWDARMD"
 _SMALL = 64                # a backup memory under this is registers, not a store (the RT1062)
 _EEPROM_ADDR = 0x50        # M24C32, E0-E2 low
 _EEPROM_SIZE = 4096
@@ -176,7 +180,7 @@ def _use(region, store=None, persistent=False):
     s = _State()
     s.region = region
     if region is not None and store is None and region.size() >= _SMALL:
-        store = _Window(region, 0, region.size() - _HOLD)
+        store = _Window(region, 0, region.size() - _HOLD - _MARK)
     if store is not None:
         s.store, s.store_size, s.persistent = store, store.size(), persistent
     _s = s
@@ -352,6 +356,30 @@ def set_hold(rec):
         low = struct.pack("<IH", w0, _sat(b, 8) | _HOLD_VERSION << 8)
         raw = low + struct.pack("<H", binascii.crc32(low) & 0xFFFF)
     s.region.write(s.region.size() - _HOLD, raw)
+    return True
+
+
+# --- openmv_wdt's watchdog mark ------------------------------------------------------------
+# Set while a hardware watchdog is armed, cleared by every reset the library makes on purpose:
+# found set at boot, the reset was one nobody asked for (see openmv_wdt.reset_cause). Only the
+# boards whose chip loses its reset flags before the firmware runs use it.
+
+def wdt_mark():
+    """Whether openmv_wdt's watchdog mark is set; None when the board has a memory too small
+    to keep it beside the hold record (the earlier RT1062s) or none at all."""
+    s = _state()
+    if s.region is None or s.region.size() < _SMALL:
+        return None
+    return s.region.read(s.region.size() - _HOLD - _MARK, _MARK) == _MARK_SET
+
+
+def set_wdt_mark(on):
+    """Set or clear openmv_wdt's watchdog mark. False when the board cannot keep it. A memory
+    write, two words: safe under an armed watchdog."""
+    if wdt_mark() is None:
+        return False
+    s = _state()
+    s.region.write(s.region.size() - _HOLD - _MARK, _MARK_SET if on else b"\0" * _MARK)
     return True
 
 

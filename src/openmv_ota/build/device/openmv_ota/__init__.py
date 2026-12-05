@@ -1553,6 +1553,14 @@ async def _flush_all(budget_ms):  # pragma: no cover  (device: asyncio)
 _EXHAUSTED_FLUSH_MS = 3000  # the log can't get out over an exhausted stack anyway: try briefly
 
 
+def _reset_asked(machine):
+    """Reset, as a reset asked for: through ``openmv_wdt.reset()``, which first clears its
+    watchdog mark so the next boot does not read this as a bite (``openmv_wdt.reset_cause``),
+    or ``machine.reset()`` on firmware whose frozen helper predates it."""
+    reset = getattr(_wdt, "reset", None) or machine.reset
+    reset()
+
+
 async def _reboot_exhausted():  # pragma: no cover  (device: reset)
     """The network stack stayed out of memory after a rebuild: reboot, the one thing that frees
     a wedged module's buffers along with the heap. Says why first (see _exhausted_step)."""
@@ -1560,7 +1568,7 @@ async def _reboot_exhausted():  # pragma: no cover  (device: reset)
     await _flush_all(_EXHAUSTED_FLUSH_MS)  # hil-residual: bounded flush, as for the fresh-heap reboot
     quiet_all()  # hil-residual: host-tested (quiet_all); the camera surviving the reset is the witness
     import machine  # hil-residual: device module, imported where it is used
-    machine.reset()  # hil-residual: terminal reset (no post-reset witness)
+    _reset_asked(machine)  # hil-residual: terminal reset (no post-reset witness)
 
 
 async def _reboot_for_install():  # pragma: no cover  (device: reset)
@@ -1571,7 +1579,7 @@ async def _reboot_for_install():  # pragma: no cover  (device: reset)
     log.warning("run: fresh-heap reboot; the boot check-in installs the update")  # hil-residual: field diagnostic (and the cloud console's record of why the device rebooted); the bench's offers can land on a periodic check-in, but no scenario expects this line yet
     await _flush_all(_REBOOT_FLUSH_MS)  # hil-residual: bounded log flush (the app keeps running meanwhile)
     quiet_all()  # hil-residual: host-tested (quiet_all); the camera surviving the reset is the witness
-    machine.reset()  # hil-residual: terminal reset (no post-reset witness)
+    _reset_asked(machine)  # hil-residual: terminal reset (no post-reset witness)
 
 
 def _resolve_clock(ntp_host):  # pragma: no cover  (device: RTC + network)

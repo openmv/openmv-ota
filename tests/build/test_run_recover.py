@@ -526,3 +526,27 @@ def test_only_the_ae3_reads_its_check_in_answer_non_blocking():
     assert rt._checkin_nonblocking() is False                        # the host's own sys.platform
     src = open(rt.__file__).read()
     assert "if _checkin_nonblocking():\n            ss.setblocking(False)" in src
+
+
+def test_the_runtimes_own_resets_are_asked_for(monkeypatch):
+    """A fresh-heap or out-of-memory reboot is one the library asked for: it goes through
+    openmv_wdt.reset(), which clears the watchdog mark first, so the next boot on an Arduino
+    board does not read it as a bite. Firmware whose frozen helper predates reset() resets
+    plainly."""
+    calls = []
+
+    class Machine:
+        def reset(self):
+            calls.append("machine")
+
+    class Wdt:
+        def reset(self):
+            calls.append("wdt")
+
+    monkeypatch.setattr(rt, "_wdt", Wdt())
+    rt._reset_asked(Machine())
+    monkeypatch.setattr(rt, "_wdt", object())                       # an older frozen openmv_wdt
+    rt._reset_asked(Machine())
+    monkeypatch.setattr(rt, "_wdt", None)                           # none frozen at all
+    rt._reset_asked(Machine())
+    assert calls == ["wdt", "machine", "machine"]
