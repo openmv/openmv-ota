@@ -800,6 +800,24 @@ def test_inflate_reads_a_file_a_piece_at_a_time(monkeypatch):
     f = io.BytesIO(gz)
     f.read(5)                                                # read from the start, wherever it was
     assert P._inflate(f, len(data), lambda b: None) == len(data)
+    monkeypatch.setattr(P, "_READ_STEP", len(gz))            # the member ends with a read...
+    assert P._inflate(io.BytesIO(gz + b"x"), len(data), lambda b: None) is None   # ...junk after
+
+
+@pytest.mark.parametrize("read_step", [1, 3, 64, 1 << 20])
+@pytest.mark.parametrize("inflate_step", [1, 7, 4096])
+def test_inflate_finishes_a_member_whatever_the_step_sizes(monkeypatch, read_step, inflate_step):
+    """zlib takes the member's trailer only after the last of its output, so every byte comes
+    out in the read loop, whether the input runs out mid-match or not."""
+    import io
+
+    from openmv_ota.server import publish as P
+    monkeypatch.setattr(P, "_READ_STEP", read_step)
+    monkeypatch.setattr(P, "_INFLATE_STEP", inflate_step)
+    data = bytes(20000) + bytes(range(256)) * 8 + bytes(5000)
+    out = bytearray()
+    assert P._inflate(io.BytesIO(_gz(data)), len(data), out.extend) == len(data) and out == data
+    assert P._inflate(io.BytesIO(_gz(data)[:-8]), len(data), lambda b: None) is None
 
 
 def test_an_encrypted_artifact_is_hashed_from_its_file(monkeypatch):

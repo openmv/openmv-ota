@@ -38,10 +38,7 @@ _I64_MAX = (1 << 63) - 1      # the catalogue stores these in signed 64-bit colu
 
 
 def _chunks(src):
-    """``src`` (bytes, or a file read from its start) a piece at a time."""
-    if isinstance(src, (bytes, bytearray, memoryview)):
-        yield bytes(src)
-        return
+    """The file ``src``, read from its start, a piece at a time."""
     src.seek(0)
     while True:
         piece = src.read(_READ_STEP)
@@ -51,7 +48,7 @@ def _chunks(src):
 
 
 def _inflate(src, limit: int, sink) -> int | None:
-    """Stream-decompress ONE gzip member from ``src`` (bytes, or a file), handing each piece to
+    """Stream-decompress ONE gzip member from the file ``src``, handing each piece to
     ``sink``. Returns the decompressed length -- or ``limit + 1`` the moment it passes ``limit``,
     without inflating any further -- or ``None`` if ``src`` is not exactly one well-formed gzip
     member.
@@ -77,14 +74,9 @@ def _inflate(src, limit: int, sink) -> int | None:
                 sink(piece)
             if d.unused_data:
                 return None
-        while not d.eof:                                # what zlib still holds, input spent
-            piece = d.decompress(b"", _INFLATE_STEP)
-            if not piece:
-                break                                   # input exhausted short of the end
-            total += len(piece)
-            if total > limit:
-                return limit + 1
-            sink(piece)
+        # Nothing is left in zlib once the file is spent: it reads the member's 8-byte trailer
+        # only after the last of the output, so a member that ends is drained in the loop above,
+        # and one that is cut short is refused below either way.
     except zlib.error:
         return None
     if not d.eof:
@@ -144,7 +136,7 @@ def _rep(reps, fmt):
 def _verify_artifacts(body: dict, image, deltas: dict) -> None:
     """Refuse a set that doesn't match the signed manifest (raises HTTPException 400).
 
-    ``image`` and each of ``deltas`` (``{filename: gzipped patch}``) are bytes or a file. The
+    ``image`` and each of ``deltas`` (``{filename: gzipped patch}``) are files. The
     manifest is the contract: every ``ocdl`` representation it declares must arrive, and nothing
     else may -- matched BY FILENAME, since a release now carries one delta per base version and
     a set matched only by count could store them under each other's names."""
