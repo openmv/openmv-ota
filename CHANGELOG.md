@@ -17,6 +17,13 @@ follow [Semantic Versioning](https://semver.org/spec/v2.0.0.html).
 
 ### Fixed
 
+- **The boot stub refuses a slot signed by a key that may not sign images.** It checked a
+  slot's certificate against the roots but never read its `kind`, so a trailer signed by an
+  issuer or a desk key whose certificate chains to a root verified there (boot.py refused it).
+  It now takes an OTA or a factory key only, as boot.py does. It also refuses a trailer that
+  lists no components: every slot on a board with a stub carries its firmware, and a signed one
+  that listed none had the install scrub the firmware area (on the N6 and RT1062) and write
+  nothing into it. Both are tested on the stub's own `verify.c`, compiled for the host.
 - **One API token can no longer take every Live seat on a camera.** The relay held a room's
   viewers to 4 per grant, and an organization API token with observe scope minting a fresh
   grant every second took all 16. A viewer grant's relay token now names the credential it

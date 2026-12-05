@@ -111,11 +111,9 @@ budget for now; these are the free/cheap passes to run first, in order.
     extend one (not un-revoke it).
   - An anonymous client naming an account can push real boards out of that account's
     capped unclaimed list with made-up ids.
-  - Stub: `verify.c` never reads the certificate's `kind`; nothing calls `port_wdt_start`
-    although the design says the stub arms the trailer's watchdog; a failed install runs
-    one boot on the RAM copy of an erased record; a signed trailer with `comp_count == 0`
-    scrubs the firmware area on the N6 and RT1062; boards without slot encryption do not
-    check `body_sha256` in the stub.
+  - Stub: nothing calls `port_wdt_start` although the design says the stub arms the
+    trailer's watchdog; a failed install runs one boot on the RAM copy of an erased record;
+    boards without slot encryption do not check `body_sha256` in the stub.
   - Round 6 (server): a device pin on an
     id that is learned-bound to another account hides the camera from its owner until it
     registers; a learned binding from an unsigned check-in takes any account string.
