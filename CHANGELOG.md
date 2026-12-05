@@ -6,6 +6,15 @@ follow [Semantic Versioning](https://semver.org/spec/v2.0.0.html).
 
 ## [Unreleased]
 
+### Added
+
+- **`project keys rewrap`.** Keys minted before 2026-11 sit encrypted at the library's 2048
+  PBKDF2 rounds, against the 600 000 the tool has written since. `rewrap` writes each again at
+  600 000, the same key under the same passphrase, opening every one before it writes any, and
+  writes the key backup again too (replacing the old one, which holds the same keys at the old
+  count). `project keys status` counts the keys still at fewer rounds. `keykeeper rewrap` does
+  the same for a keykeeper ring made before then.
+
 ### Changed
 
 - **The update server's image installs pinned versions.** `server/deploy/requirements.txt` pins
