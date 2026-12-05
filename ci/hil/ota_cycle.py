@@ -1173,11 +1173,12 @@ def _stub_marks(key, spec):
     if spec.get("corrupt_body"):
         # The booted slot's app body damaged, its firmware and trailer not: the stub refuses the
         # slot before it boots it and installs the other slot's firmware (a repair), which
-        # boot.py then mounts the app of. Every boot after, until the slot is written again,
-        # refuses it the same way and boots the repaired area by the fast path.
+        # boot.py then mounts the app of. No fast-path boot is promised after it: the update is
+        # still published, so the camera takes it again into the damaged slot on its first
+        # check-in and the next boot is that trial's (seen on the N6 and the Nicla).
         marks |= {"stub.body_bad", "stub.install", "stub.record_written",
                   "stub.install_verified", "stub.boot_repaired", "stub.journal"}
-        marks.discard("stub.boot_normal")
+        marks -= {"stub.boot_normal", "stub.fast_path"}
     return marks
 
 

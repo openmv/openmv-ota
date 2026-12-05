@@ -408,9 +408,10 @@ def test_body_corrupt_takes_an_update_then_expects_the_body_refused_and_the_othe
     assert "confirm.promoted" in expect and "stub.body_bad" in forbid
     expect, forbid = ota_cycle.scenario_markers(board, "body_corrupt", then=True)
     assert {"stub.body_bad", "stub.install", "stub.record_written", "stub.install_verified",
-            "stub.boot_repaired", "stub.journal", "stub.fast_path", "boot.ready",
-            "run.checkin"} <= expect
-    assert not {"stub.boot_normal", "stub.area_bad", "stub.blob_bad"} & expect
+            "stub.boot_repaired", "stub.journal", "boot.ready", "run.checkin"} <= expect
+    # no fast-path boot is promised: the camera takes the still-published update again into
+    # the damaged slot on its first check-in, so the boot after the repair is a trial's
+    assert not {"stub.boot_normal", "stub.fast_path", "stub.area_bad", "stub.blob_bad"} & expect
     assert "stub.failed" in forbid and "stub.body_bad" not in forbid
     # ...and everywhere else the line stays forbidden
     for name in ("delta", "rollback", "bad_sig"):
