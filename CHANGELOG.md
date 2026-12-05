@@ -19,7 +19,8 @@ follow [Semantic Versioning](https://semver.org/spec/v2.0.0.html).
   cut clears the mark. Every other board reads its own flags, as before. `openmv_backup`'s
   store is 8 bytes smaller, so a store an earlier release wrote can come back one write older,
   once. It reaches a camera with its firmware (`openmv_wdt` is frozen) and the app's copy of the
-  library (`openmv-ota project lib update`).
+  library (`openmv-ota project lib update`). The HIL fleet runs `watchdog_bite` on the three
+  boards now.
 
 ### Changed
 

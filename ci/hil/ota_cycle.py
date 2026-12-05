@@ -943,7 +943,7 @@ SCENARIOS["watchdog_hold"] = dict(
 
 SCENARIOS["watchdog_bite"] = dict(
     publish="none", app="wdt_bite", end="golden",
-    desc="watchdog ENABLED: the WWDG bites when feeding stops (reset_cause=WDT), then recovers (single bite)",
+    desc="watchdog ENABLED: the WWDG bites when feeding stops (openmv_wdt.reset_cause()=WDT), then recovers (single bite)",
     expect=["log.configured", "boot.ready", "run.checkin", "wdt.stop", "wdt.bit", "app.wdt_reset"],
     forbid=["install.start", "install.armed", "confirm.promoted"],
 )
@@ -1352,9 +1352,11 @@ def regression_scenarios(board, network):
         # of those is fixed, so the premise they were dropped on is stale. Measure again.
         # `watchdog_hold` as everywhere `corrupt_sha` and `watchdog` both run: these are STM32H7s
         # with backup SRAM, where the hold is kept.
+        # `watchdog_bite` too: their chip loses its reset flags, so the bite is read off
+        # openmv_wdt's mark -- the scenario is that mark's test.
         return ["delta", "full", "rollback", "corrupt", "corrupt_sha",
                 "bad_sig", "bad_key", "bad_version", "watchdog", "watchdog_hold",
-                "watchdog_recover"]
+                "watchdog_recover", "watchdog_bite"]
     scs = ["delta", "full", "rollback", "corrupt", "corrupt_sha", "bad_sig", "bad_key",
            "bad_version", "retire", "reinstall"]
     # no_slot BEFORE the watchdog group. It has no golden flash of its own: it seeds its marker file
@@ -1378,8 +1380,8 @@ def regression_scenarios(board, network):
     # The deep-sleep-safe watchdog runs on every OTA board: the happy path (an armed WDT survives a
     # full OTA cycle -> promoted) on all of them, so every device PR proves the on-watchdog install
     # path. The negative path (the WDT actually BITES when feeding stops, then recovers as a single
-    # bite) is WWDG-specific (reset_cause==3), so watchdog_bite stays N6-only -- like no_slot is
-    # block-device-only.
+    # bite) is WWDG-specific (reset_cause==3), so watchdog_bite runs on the N6 here and on the
+    # Arduino boards in their list above -- like no_slot is block-device-only.
     if board not in WATCHDOG_BROKEN:                   # empty since 2026-09-26 (H7 Plus resolved)
         scs += ["watchdog", "watchdog_hold",         # ...holds a failed image back, armed...
                 "watchdog_recover"]                  # ...and survives run() rebuilding the network
@@ -1787,16 +1789,23 @@ def bench_main_py(board, net, app="confirm"):
     elif app == "wdt_bite":
         # NEGATIVE watchdog test: prove the WWDG actually BITES when feeding stops. Arm + feed ~1 s
         # (steady feeding demonstrably works), then STOP -> the window expires and the board resets.
-        # On the next boot reset_cause()==3 (WDT) proves it bit; recover by feeding normally so it's a
-        # SINGLE bite, not a loop. (machine.reset() cleared the WWDG per §6.3, so boot ran unwatched.)
+        # On the next boot a watchdog reset cause (openmv_wdt.reset_cause(): on the Arduino boards,
+        # whose chip loses its flags, the library's mark) proves it bit; recover by feeding normally
+        # so it's a SINGLE bite, not a loop. (machine.reset() cleared the WWDG per §6.3, so boot ran
+        # unwatched.) The app's own note, set UNARMED before the test, is what says this boot follows
+        # ITS bite: on the Arduino boards the harness's hard reset of an armed app reads as a bite
+        # too, and taken alone that skipped the test.
         trial_policy = (
-            "    import machine, openmv_wdt, time\n"
-            "    openmv_wdt.start()\n"
-            "    if machine.reset_cause() == 3:\n"
+            "    import openmv_backup, openmv_wdt, time\n"
+            "    if openmv_wdt.reset_cause() == 3 and openmv_backup.get('hil_bite'):\n"
+            "        openmv_backup.delete('hil_bite')\n"
+            "        openmv_wdt.start()\n"
             "        _blog.warning('app: wdt BIT (reset_cause=WDT); recovered, feeding')\n"
             "        while True:\n"
             "            openmv_wdt.feed()\n"
             "            await asyncio.sleep_ms(20)\n"
+            "    openmv_backup.set('hil_bite', True)\n"
+            "    openmv_wdt.start()\n"
             "    _blog.info('app: wdt armed=%r, feeding 1s then stopping' % (openmv_wdt._wdt is not None))\n"
             "    t0 = time.ticks_ms()\n"
             "    while time.ticks_diff(time.ticks_ms(), t0) < 1000:\n"
@@ -1920,11 +1929,13 @@ def bench_main_py(board, net, app="confirm"):
         + start_run +
         trial_policy + "\n\n"
         "try:\n"
-        "    import machine as _m\n"
-        "    _blog.info('app: booting %s reset_cause=%d' % (openmv_ota.status().get('version'), _m.reset_cause()))\n"
+        "    import openmv_wdt as _w\n"
+        "    _blog.info('app: booting %s reset_cause=%d' % (openmv_ota.status().get('version'), _w.reset_cause()))\n"
         # A marker of its own for a watchdog reset (3 = machine.WDT_RESET), so a scenario can FORBID
         # one: the `watchdog` leg used to pass straight through a bite that landed after confirm.
-        "    if _m.reset_cause() == 3:\n"
+        # openmv_wdt.reset_cause(), not machine's: the Arduino boards' chip loses its reset flags,
+        # and only the library's mark says a bite there (machine's read 0 on every boot).
+        "    if _w.reset_cause() == 3:\n"
         "        _blog.warning('app: woke from a watchdog reset')\n"
         "    asyncio.run(main())\n"
         # BaseException, not Exception: a KeyboardInterrupt is NOT an Exception, and every mpremote
@@ -2033,7 +2044,8 @@ def prepare(board, checkout, network, app="confirm"):
         # the mimxrt WDOG on the RT1060 -- both 100 ms); the app then start()s + feeds it. The
         # positive `watchdog` scenario runs on both N6 and RT1060 (the RT leg additionally proves the
         # block-device write path is zero-alloc enough not to trip a GC pause past the window);
-        # `watchdog_bite` is N6-only (it asserts reset_cause()==3 after a deliberate stop).
+        # `watchdog_bite` runs on the N6 and the Arduino boards (it asserts openmv_wdt.reset_cause()
+        # ==3 after a deliberate stop).
         wdt_py = "%s/device/openmv_wdt.py" % CFG["project"]
         sh("sed -i 's/^ENABLED = False/ENABLED = True/' " + wdt_py)
         sh("grep -q '^ENABLED = True' " + wdt_py)     # fail LOUD if the sed didn't take (else the
