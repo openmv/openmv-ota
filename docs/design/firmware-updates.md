@@ -46,8 +46,12 @@ Status: **built on every stub board** (design approved 2026-10-20).
    source offset, size, decompressed size, format, hash*. The stub is a loader:
    it decompresses bytes to an address and checks only that the destination lies
    inside the install window its board config allows. It does not know what the
-   bytes are (main firmware, second core, Wi-Fi blob…). `boot.py` hashes only the
-   filesystem (`body_sha256`); the stub hashes only the blobs it installs.
+   bytes are (main firmware, second core, Wi-Fi blob…). The stub hashes the blobs
+   it installs, and the filesystem (`body_sha256`) of the slot it is about to boot:
+   a slot whose filesystem does not verify is not booted (an install a reset cut
+   short mid-erase leaves the slot's trailer and blobs over an erased filesystem,
+   and `boot.py`, which hashes it too, would mount the other slot's app on that
+   slot's firmware). The slot after it is a repair.
 8. **Decisions stay in `boot.py`.** The stub reads two existing marks in a slot's
    status sector — *pending* (trial requested) and *confirmed* — plus the attempt
    marks. Its whole rule: boot the pending slot with
