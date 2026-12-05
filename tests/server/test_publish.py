@@ -752,3 +752,66 @@ def test_publish_refuses_a_manifest_that_declares_more_deltas_than_a_release_car
                                 for i in range(publish_mod.MAX_DELTAS)]
     r = _post(app, _manifest(body), _gz(img))
     assert r.status_code == 400 and "at most %d" % publish_mod.MAX_DELTAS in r.json()["detail"]
+
+
+# --- the upload is read from where it is spooled, never held whole --------------------------
+
+def test_a_publish_stores_the_image_and_its_deltas_from_their_files(tmp_path, monkeypatch):
+    """Held in memory whole, a publish at the default caps was about 1.7 GiB (the image and 32
+    deltas). The parts are checked and stored from the files the upload is spooled to."""
+    app, store, storage = _app(tmp_path)
+    sent = []
+    real = storage.put_file
+
+    def put_file(key, f, content_type):
+        sent.append((key.rsplit("/", 1)[-1], type(f).__name__))
+        assert not isinstance(f, (bytes, bytearray))
+        real(key, f, content_type)
+    monkeypatch.setattr(storage, "put_file", put_file)
+
+    def put(key, data, content_type):
+        assert not key.startswith("artifacts/"), "an artifact went to storage as bytes"
+        LocalArtifactStorage.put(storage, key, data, content_type)
+    monkeypatch.setattr(storage, "put", put)
+    img = b"\xA5" * 128
+    patch = delta_codec.make_delta(b"\x00" * 128, img)
+    r = _post(app, _manifest(_body(img, with_delta=True)), _gz(img), _gz(patch))
+    assert r.status_code == 200, r.text
+    assert sorted(name for name, _t in sent) == sorted(["x-ota.img.gz", DELTA_NAME])
+    rel = r.json()["release_id"]
+    assert storage.get("artifacts/%s/x-ota.img.gz" % rel) == _gz(img)
+    assert storage.get("artifacts/%s/%s" % (rel, DELTA_NAME)) == _gz(patch)
+
+
+def test_inflate_reads_a_file_a_piece_at_a_time(monkeypatch):
+    import io
+
+    from openmv_ota.server import publish as P
+    monkeypatch.setattr(P, "_READ_STEP", 7)                  # a member split across many reads
+    data = bytes(range(256)) * 40
+    gz = _gz(data)
+    out = bytearray()
+    assert P._inflate(io.BytesIO(gz), len(data), out.extend) == len(data) and out == data
+    assert P._inflate(io.BytesIO(gz), 100, lambda b: None) == 101            # the cap
+    # trailing bytes, in the read that ends the member and in a later one
+    assert P._inflate(io.BytesIO(gz + b"x"), len(data), lambda b: None) is None
+    assert P._inflate(io.BytesIO(gz + b"x" * 20), len(data), lambda b: None) is None
+    assert P._inflate(io.BytesIO(gz[:-3]), len(data), lambda b: None) is None  # truncated
+    f = io.BytesIO(gz)
+    f.read(5)                                                # read from the start, wherever it was
+    assert P._inflate(f, len(data), lambda b: None) == len(data)
+
+
+def test_an_encrypted_artifact_is_hashed_from_its_file(monkeypatch):
+    import hashlib
+    import io
+
+    from fastapi import HTTPException
+
+    from openmv_ota.server import publish as P
+    monkeypatch.setattr(P, "_READ_STEP", 5)
+    data = bytes(range(64))
+    rep = {"size": 64, "enc": {"sha256": hashlib.sha256(data).hexdigest(), "size": 60}}
+    assert P._verify_encrypted(rep, io.BytesIO(data), "image") is True
+    with pytest.raises(HTTPException, match="sha256"):
+        P._verify_encrypted(rep, io.BytesIO(data[:-1] + b"\x00"), "image")

@@ -110,3 +110,19 @@ def test_build_storage_s3_dispatches(monkeypatch):
 def test_build_storage_unknown_backend():
     with pytest.raises(ServerError, match="unknown storage backend"):
         build_storage(_settings(storage_backend="weird"))
+
+
+def test_both_backends_store_a_file_from_its_start_without_reading_it_whole(tmp_path):
+    f = io.BytesIO(b"artifact bytes")
+    f.read(3)                                    # wherever the caller left it
+    local = LocalArtifactStorage(tmp_path)
+    local.put_file("a/b.gz", f, "application/gzip")
+    assert local.get("a/b.gz") == b"artifact bytes"
+    with pytest.raises(ServerError, match="bad artifact key"):
+        local.put_file("../escape", f, "application/gzip")
+    fake = _FakeS3()
+    s3 = S3ArtifactStorage("bkt", client=fake)
+    f.read(3)
+    s3.put_file("k", f, "application/gzip")
+    body, ctype = fake.objs[("bkt", "k")]
+    assert body is f and body.tell() == 0 and ctype == "application/gzip"   # the file, rewound
