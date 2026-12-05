@@ -86,10 +86,6 @@ budget for now; these are the free/cheap passes to run first, in order.
     to is the `device.product_mismatch` audit event, and that is where this stands.
   - Assigning a cohort by product declares its label account-wide: a label has no product,
     so a whole-account token lists it (limited tokens no longer do).
-  - Whoever answers the check-in can reboot a camera once a poll (a hostile server can loop
-    it): an offer with a new `release_id` after the boot check-in makes it reboot to install
-    from a fresh heap, before the manifest is fetched and vetted. Vet the manifest in place
-    first, so only a signed, newer release costs a reboot.
   - On a stub board whose trial slot spent the stub's own budget and whose other slot does
     not verify, the stub jumps by its record and `boot.py` mounts the spent trial on every
     boot, never reaching recovery. `boot.py` should read the stub journal's no-slot reason.
