@@ -46,6 +46,11 @@ follow [Semantic Versioning](https://semver.org/spec/v2.0.0.html).
   the stub booted that slot and wrong when it refused it: then the spent trial ran on every
   boot. boot.py now reads the stub's boot journal, and follows the record past its budget only
   when the stub booted a slot.
+- **A publish no longer holds its upload in memory.** The server read the image and every
+  delta into memory to check them, about 1.7 GiB a publish at the default caps (the image and
+  32 deltas), and an instance checks two at once. It now measures, inflates, hashes and stores
+  each part from the temporary file the upload is spooled to, a MiB at a time
+  (`ArtifactStorage.put_file`).
 - **The OpenMV Cam M7's first erase of a slot reads back erased.** Its install failed once at
   `erase verify failed at 0` and went through on the next attempt. The M7 reads its internal
   flash through the D-cache, and MicroPython left the cache alone when it erased or wrote the
