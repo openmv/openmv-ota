@@ -70,8 +70,11 @@ def stub(tmp_path_factory):
     (d / "harness.c").write_text(_HARNESS_C)
     exe = d / "verify"
     # The stub places its buffers in named sections; a Mach-O host rejects those names, and no
-    # host needs them, so the attribute is compiled out of this build.
+    # host needs them, so the attribute is compiled out of this build. On an arm64 host (macOS
+    # CI) p256-m takes its Cortex-M0 Thumb assembly, which no A64 compiler accepts: without the
+    # profile macro it takes its portable C instead.
     subprocess.run(["gcc", "-O1", "-Wall", "-Werror", "-Dsection(x)=aligned(32)",
+                    "-U__ARM_ARCH_PROFILE",
                     "-I", str(d), "-I", str(COMMON), "-I", str(LIB / "sha256"),
                     "-I", str(LIB / "p256-m"),
                     str(d / "harness.c"), str(COMMON / "verify.c"), str(COMMON / "slot_tweak.c"),
