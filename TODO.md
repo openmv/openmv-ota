@@ -78,9 +78,6 @@ budget for now; these are the free/cheap passes to run first, in order.
     it): an offer with a new `release_id` after the boot check-in makes it reboot to install
     from a fresh heap, before the manifest is fetched and vetted. Vet the manifest in place
     first, so only a signed, newer release costs a reboot.
-  - On a stub board whose trial slot spent the stub's own budget and whose other slot does
-    not verify, the stub jumps by its record and `boot.py` mounts the spent trial on every
-    boot, never reaching recovery. `boot.py` should read the stub journal's no-slot reason.
   - Recovery on a stub board sends no stub version, so it could never take a release with
     `min_stub` set. Nothing sets `min_stub` today.
   - The publish counter a platform build signs comes from the server and is only bounded
@@ -100,8 +97,7 @@ budget for now; these are the free/cheap passes to run first, in order.
   - Stub: `verify.c` never reads the certificate's `kind`; nothing calls `port_wdt_start`
     although the design says the stub arms the trailer's watchdog; a failed install runs
     one boot on the RAM copy of an erased record; a signed trailer with `comp_count == 0`
-    scrubs the firmware area on the N6 and RT1062; boards without slot encryption do not
-    check `body_sha256` in the stub.
+    scrubs the firmware area on the N6 and RT1062.
   - Round 6 (server): a device pin on an
     id that is learned-bound to another account hides the camera from its owner until it
     registers; a learned binding from an unsigned check-in takes any account string.
