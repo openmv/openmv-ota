@@ -6,6 +6,16 @@ follow [Semantic Versioning](https://semver.org/spec/v2.0.0.html).
 
 ## [Unreleased]
 
+### Fixed
+
+- **The OpenMV Cam M7's first erase of a slot reads back erased.** Its install failed once at
+  `erase verify failed at 0` and went through on the next attempt. The M7 reads its internal
+  flash through the D-cache, and MicroPython left the cache alone when it erased or wrote the
+  flash, so the installer's verify read back the bytes its blank probe had cached before the
+  erase. An OTA firmware build now carries the fix (the stm32 port invalidates the cache over a
+  sector it erased and a range it wrote) to every STM32 board with a D-cache, until openmv's
+  MicroPython fork has it.
+
 ## [1.0.13] - 2026-12-04
 
 ### Added
