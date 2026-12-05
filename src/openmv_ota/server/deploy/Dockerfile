@@ -7,9 +7,13 @@ RUN pip install --no-cache-dir build && python -m build --wheel --outdir /dist
 
 FROM python:3.12-slim
 # server = fastapi/uvicorn/pydantic-settings/httpx; server-s3 = boto3 (R2/S3); server-postgres = psycopg.
+# requirements.txt pins every package it pulls in (see the file): the build is the same
+# one CI tested, not whatever was newest at build time.
 COPY --from=build /dist/*.whl /tmp/
-RUN pip install --no-cache-dir "$(echo /tmp/*.whl)[server,server-s3,server-postgres]" \
-    && rm -rf /tmp/*.whl
+COPY src/openmv_ota/server/deploy/requirements.txt /tmp/requirements.txt
+RUN pip install --no-cache-dir -c /tmp/requirements.txt \
+        "$(echo /tmp/*.whl)[server,server-s3,server-postgres]" \
+    && rm -rf /tmp/*.whl /tmp/requirements.txt
 # Drop privileges; the app is stateless (artifacts in S3/R2, metadata in Postgres).
 RUN useradd --create-home --uid 10001 app
 USER app

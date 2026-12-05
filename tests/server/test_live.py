@@ -50,10 +50,12 @@ CHECKIN = {"device_id": "cam-42", "product_id": 7, "board": "OPENMV_N6"}
 
 
 def relay_verify(token: str, role: str, device_id: str) -> bool:
-    exp, _, mac = token.partition(".")
-    want = hmac.new(SECRET.encode(), f"{role}:{device_id}:{exp}".encode(),
-                    hashlib.sha256).hexdigest()
-    return hmac.compare_digest(want, mac)
+    """The relay's check (src/auth.ts): ``exp.mac``, or ``exp.member.mac`` with the member signed."""
+    parts = token.split(".")
+    exp, mac = parts[0], parts[-1]
+    msg = f"{role}:{device_id}:{exp}" + (f":{parts[1]}" if len(parts) == 3 else "")
+    want = hmac.new(SECRET.encode(), msg.encode(), hashlib.sha256).hexdigest()
+    return len(parts) in (2, 3) and hmac.compare_digest(want, mac)
 
 
 # --- minting ---------------------------------------------------------------------------------
@@ -65,6 +67,27 @@ def test_mint_token_verifies_like_the_relay():
     assert relay_verify(tok, "camera", "cam-42")
     assert not relay_verify(tok, "viewer", "cam-42")
     assert not relay_verify(tok, "camera", "cam-43")
+
+
+def test_a_token_names_its_member_and_signs_it():
+    """The relay counts a member's viewers in a room: the member is in the MAC, so a holder
+    cannot rename themselves to get past the cap."""
+    m = live.member_of("a-token-hash")
+    tok = live.mint_token(SECRET, "viewer", "cam-42", 600, now=1_900_000_000, member=m)
+    exp, member, mac = tok.split(".")
+    assert (exp, member) == (str(1_900_000_600), m)
+    assert relay_verify(tok, "viewer", "cam-42")
+    assert not relay_verify("%s.%s.%s" % (exp, live.member_of("another"), mac), "viewer", "cam-42")
+    with pytest.raises(ValueError, match="16 lowercase hex"):
+        live.mint_token(SECRET, "viewer", "cam-42", 600, member="NOT-HEX")
+
+
+def test_a_member_is_a_hash_of_the_credential_never_the_credential():
+    a, b = live.member_of("hash-of-token-a"), live.member_of("hash-of-token-b")
+    assert len(a) == 16 and int(a, 16) >= 0 and a != b
+    assert live.member_of("hash-of-token-a") == a             # the same credential, the same member
+    assert "hash-of-token-a" not in a
+    assert live.member_of("") == ""                           # none known: the relay counts the grant
 
 
 @pytest.mark.parametrize("overrides", [
@@ -189,6 +212,8 @@ def test_viewer_grant_mints_a_viewer_role_token_the_relay_will_accept():
     assert set(grant["streams"]) == {"0", "thermal"}
     assert grant["streams"]["thermal"]["watch_url"].startswith(
         "wss://live.cloud.openmv.io/watch/dev1/thermal?token=")
+    named = live.viewer_grant(st, "dev1", product="*", member=live.member_of("k"))["token"]
+    assert named.split(".")[1] == live.member_of("k") and relay_verify(named, "viewer", "dev1")
 
 
 def test_a_viewer_token_is_not_a_camera_token():
