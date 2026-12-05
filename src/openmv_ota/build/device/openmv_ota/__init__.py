@@ -298,6 +298,10 @@ _CHECKIN_TIMEOUT = 15        # socket timeout (s) for the check-in: bounds the T
                              # recv so a stalled server can't hang the poll loop forever. settimeout
                              # (not poll) is also what makes the check-in work over the WINC1500 (the
                              # H7 wifi shield), which implements no select/poll -- see _checkin.
+_RECV_POLL_MS = 20           # the AE3 reads the answer NON-BLOCKING (see _recv): while no byte has come
+#                              the camera feeds the watchdog and waits this long, a few times a
+#                              ~100 ms window. A byte that is there is read at once.
+_EAGAIN = (11, -11)          # "would block": what a non-blocking read with nothing yet may raise
 
 
 def _streams_equal(file_chunks, read_target, feed=None):
@@ -1716,6 +1720,46 @@ def _server_date(value, verified=True):  # pragma: no cover  (device: RTC)
         pass  # hil-residual: bare pass; timestamps stay as they were
 
 
+def _checkin_nonblocking(platform=None):
+    """True where the check-in reads its answer NON-BLOCKING: the AE3 (``sys.platform``
+    ``"alif"``), where relax()'s timer interrupt is not serviced while a blocking mbedtls read
+    waits for the next record. Every other board's blocking read keeps that timer running, and
+    reads as it always has. ``platform`` is injectable for tests."""
+    if platform is None:
+        import sys
+        platform = sys.platform
+    return platform == "alif"
+
+
+def _recv(sock, n, deadline):  # pragma: no cover  (device network)
+    """``sock.read(n)`` on a check-in socket that may be NON-BLOCKING: the bytes, or ``b""`` at
+    the end of the answer. While nothing has come yet, the camera feeds the watchdog from here
+    and sleeps ``_RECV_POLL_MS``, up to ``deadline``.
+
+    Why not a blocking read under the caller's relax(): on the AE3, relax()'s timer interrupt
+    is not serviced while a blocking mbedtls read waits for the next TLS record. The update
+    offer's body comes a moment after its headers, and the armed watchdog bit there about once
+    in 500 check-ins (caught on the fleet's AE3 2026-12-02, its UART line cut mid-character).
+    A non-blocking read returns at once and the feed runs on the main thread, as the
+    installer's download does. On a blocking socket (every board but the AE3) this is a plain
+    read."""
+    import time  # hil-residual: device clock import (no marker can witness a clock read)
+    while True:  # hil-residual: witnessed by the CALLERS' markers (`checkin: header line`, `checkin: body chunk`): the audit is intraprocedural
+        try:  # hil-residual: as above -- every check-in reads through here
+            d = sock.read(n)  # hil-residual: as above -- every check-in reads through here
+        except OSError as e:  # hil-residual: a port whose non-blocking read raises would-block rather than answering None
+            if not (e.args and e.args[0] in _EAGAIN):  # hil-residual: a real socket error (reset, ...) -> the check-in fails as before
+                raise  # hil-residual: bare re-raise; surfaces as run's `run: cycle failed` witness
+            d = None  # hil-residual: bare assign (would-block = nothing yet)
+        if d is not None:  # hil-residual: witnessed by the callers' markers, as above
+            return d  # hil-residual: bare return of the bytes read; the callers' markers witness the read
+        if deadline is not None and time.ticks_diff(deadline, time.ticks_ms()) < 0:  # hil-residual: a server that answers nothing past the deadline; inject-only
+            raise OSError("check-in answer took too long")  # hil-residual: bare raise (inject-only)
+        if _wdt is not None:  # hil-residual: watchdog-off guard; the ENABLED watchdog scenario takes it
+            _wdt.feed()  # hil-residual: the main-thread feed while waiting (opt-in watchdog; marker-less, a line per wait would flood the log)
+        time.sleep_ms(_RECV_POLL_MS)  # hil-residual: the wait for the next record; its effect is the check-in's markers arriving
+
+
 def _resp_line(sock, deadline):  # pragma: no cover  (device network)
     """One status or header line of the check-in answer: its first ``_RESP_LINE_KEEP`` bytes,
     the rest read and dropped. ``readline()`` grows its buffer until a newline comes, so the
@@ -1726,7 +1770,7 @@ def _resp_line(sock, deadline):  # pragma: no cover  (device network)
     while True:
         if time.ticks_diff(deadline, time.ticks_ms()) < 0:
             raise OSError("check-in answer took too long")  # hil-residual: bare raise (a server dripping its answer; inject-only)
-        b = sock.read(1)
+        b = _recv(sock, 1, deadline)
         line += b[:_RESP_LINE_KEEP - len(line)]      # nothing once the line is full
         if not b or b == b"\n":                      # the newline, or the end of the answer
             break
@@ -1753,7 +1797,7 @@ def _read_capped(sock, limit, clen=None, deadline=None):  # pragma: no cover  (d
     while True:
         if deadline is not None and time.ticks_diff(deadline, time.ticks_ms()) < 0:
             raise OSError("check-in answer took too long")  # hil-residual: bare raise (a server dripping its body; inject-only)
-        d = sock.read(0 if clen == 0 else 1)          # a declared-empty body: nothing to wait for
+        d = _recv(sock, 0 if clen == 0 else 1, deadline)   # a declared-empty body: nothing to wait for
         if d and len(body) >= limit:
             raise OSError("check-in response over %d bytes" % limit)  # hil-residual: bare raise (over-cap guard, inject-only)
         body += d
@@ -1872,6 +1916,12 @@ def _checkin(server_url, body, ca):  # pragma: no cover  (device network)
             "Content-Type: application/json\r\nContent-Length: %d\r\n%s"
             "Connection: close\r\n\r\n" % (host, len(payload), _signature_header(payload))
         ).encode() + payload)
+        # On the AE3 the answer is read NON-BLOCKING, the watchdog fed from this thread while it
+        # comes (see _recv and _checkin_nonblocking). Elsewhere a blocking read services
+        # relax()'s timer, and stays.
+        if _checkin_nonblocking():
+            ss.setblocking(False)
+            log.debug("checkin: reading non-blocking")   # HIL path witness (every AE3 check-in)
         deadline = time.ticks_add(time.ticks_ms(), _RESP_DEADLINE_MS)
         status_line = _resp_line(ss, deadline)
         # A 429 is the server pacing a crowd (the per-IP / per-/64 check-in limit), not a broken

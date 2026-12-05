@@ -142,6 +142,7 @@ BOARDS = {
     },
     "OPENMV_AE3": {
         "cov_uart": 1,                       # UART(1) on P4/P5
+        "checkin_nonblocking": True,         # its check-in reads its answer non-blocking ({checkin_read})
         "cov_write": "install.xip",
         "network": "wifi",
         "flash": "dfu_cli",                  # golden flash via `openmv-ota flash factory` (dfu -w)
@@ -601,6 +602,7 @@ COVERAGE = {
     "checkin: server ok": "run.checkin_http",            # the check-in POST got a 200
     "checkin: body read": "run.body_read",               # response body read to EOF (capped)
     "checkin: header line": "run.header_line",          # a status/header line read a byte at a time, bounded
+    "checkin: reading non-blocking": "run.checkin_nonblocking",  # the answer read non-blocking, fed (the AE3)
     "checkin: body chunk": "run.body_chunk",             # a bounded body chunk accumulated (read loop body)
     "checkin: content length": "run.checkin_clen",       # the server declared Content-Length -> the body
     #                                                      read is EXACT (no slow-EOF stall on the WINC)
@@ -661,7 +663,7 @@ SCENARIOS = {
         "publish": "delta", "app": "confirm", "end": "promoted",
         "expect": ["boot.mount", "boot.ready", "app.seal", "log.configured", "run.clock", "run.checkin_http",
                    "run.body_read", "run.body_chunk", "run.header_line", "run.checkin_clen", "run.checkin_parsed",
-                   "run.checkin_closed",
+                   "run.checkin_closed", "{checkin_read}",
                    "run.checkin", "run.status", "run.boot_result", "run.identity",
                    "run.identity_uid", "run.offer", "run.asset_read", "run.asset_closed",
                    "run.ca_path", "run.ca_bytes", "run.read_at", "run.data_path",
@@ -1215,8 +1217,8 @@ def _trial_mark(board):
 
 
 def scenario_markers(board, key, then=False):
-    """(expect, forbid) marker sets for a scenario, with {cov_write}, {sync_idle} and {trial_mark}
-    resolved per board. ``then``: the sets of the scenario's second phase.
+    """(expect, forbid) marker sets for a scenario, with {cov_write}, {sync_idle}, {trial_mark} and
+    {checkin_read} resolved per board. ``then``: the sets of the scenario's second phase.
 
     {sync_idle} is what the app's boot-time sync() does when there is nothing to write: a board
     with a coprocessor finds its partition already matching the bundle (the golden flash wrote it)
@@ -1238,6 +1240,11 @@ def scenario_markers(board, key, then=False):
                 out.update(_trial_mark(board))
             elif n == "{sync_idle}":
                 out.add("sync.skip" if "coproc_boot" in BOARDS[board] else "sync.none")
+            elif n == "{checkin_read}":
+                # The AE3's check-in reads its answer non-blocking, fed from the main thread
+                # (openmv_ota._checkin_nonblocking); every other board's reads blocking.
+                if BOARDS[board].get("checkin_nonblocking"):
+                    out.add("run.checkin_nonblocking")
             elif n == "{net_kept}":
                 if BOARDS[board]["network"] == "wifi":
                     out.add("boot.net_saved")
@@ -3877,6 +3884,11 @@ def _tamper_image_body(target, manifest_path, board):
     # run always shrinks it instead, changes the image, and leaves its length alone. Whatever
     # slack is left is zero-padded: bytes after the end of a gzip stream are never read.
     raw = bytearray(gzip.decompress(gz))
+    # Re-gzipped for the inflate window the device was told (the rep's `wbits`, e.g. the
+    # Nicla's 4 KiB): one made for deflate's 32 KiB fails the device's inflate (OSError 22)
+    # before the sha256 gate this scenario is here to reach.
+    from openmv_ota.build.romfs import _gz
+    wbits = rep.get("wbits")
     window = 1024
     step = max(window, len(raw) // 64)
     fit = None
@@ -3886,7 +3898,7 @@ def _tamper_image_body(target, manifest_path, board):
             continue
         fill = b"\x00" if chunk[0] else b"\xFF"    # a byte the window does not already start with
         candidate = bytes(raw[:start]) + fill * window + bytes(raw[start + window:])
-        regz = gzip.compress(candidate, 9, mtime=0)
+        regz = _gz(candidate, wbits) if wbits else gzip.compress(candidate, 9, mtime=0)
         if len(regz) <= len(gz):
             fit = (start, regz)
             break

@@ -215,6 +215,12 @@ class BoardConfig:
                                          # to fit this board's flash, `{define: image
                                          # method}` -- the build refuses an app that
                                          # calls the method (see build/firmware.py)
+    inflate_wbits: int | None = None     # the inflate window an A/B board's images and deltas
+                                         # are compressed for, 2**wbits bytes (the manifest
+                                         # tells the device). None: deflate's default 32 KiB.
+                                         # For a board whose heap cannot be counted on for one
+                                         # 32 KiB run at install time (a single-image board
+                                         # always gets SINGLE_WBITS, see build/romfs.py)
     stub: StubLayout | None = None       # the boot stub's firmware destination + window;
                                          # set on boards whose OTA images carry firmware
     cloud: str | None = None             # what this board does on the hosted OpenMV Cloud:
@@ -293,6 +299,15 @@ def _secure_element(board: str, se: dict[str, Any] | None) -> dict[str, Any] | N
 def _load_raw() -> dict[str, Any]:
     text = files("openmv_ota").joinpath("data/boards.json").read_text(encoding="utf-8")
     return json.loads(text)
+
+
+def _inflate_wbits(board: str, wbits: Any) -> int | None:
+    """A window deflate can use (9..15, 512 B to 32 KiB), or None for the default."""
+    if wbits is None:
+        return None
+    if not isinstance(wbits, int) or isinstance(wbits, bool) or not 9 <= wbits <= 15:
+        raise ValueError("boards.json: %s has inflate_wbits %r, expected 9..15" % (board, wbits))
+    return wbits
 
 
 def _cloud_level(board: str, level: str | None) -> str | None:
@@ -411,6 +426,7 @@ def load_boards() -> dict[str, BoardConfig]:
             ota_firmware_drops=dict(b.get("ota_firmware_drops", {})),
             ota_frozen_drops=dict(b.get("ota_frozen_drops", {})),
             ota_firmware_small_tflm=bool(b.get("ota_firmware_small_tflm", False)),
+            inflate_wbits=_inflate_wbits(name, b.get("inflate_wbits")),
             stub=_stub(name, b.get("stub")),
             cloud=_cloud_level(name, b.get("cloud")),
             live_framesize=_live_framesize(name, b.get("cloud"), b.get("live_framesize")),

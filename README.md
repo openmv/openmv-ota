@@ -69,7 +69,7 @@ make room for it.
 | Camera | Delta updates | Recovers with no app | Server certificate checked | Signed check-ins | Left out of the OTA firmware |
 |---|---|---|---|---|---|
 | OpenMV N6, Cam RT1062 | yes | yes | yes | yes | nothing |
-| OpenMV AE3 | yes | yes | yes | yes | `find_datamatrices`, `find_displacement`, `find_lbp` |
+| OpenMV AE3 | yes | yes | yes | yes | `find_datamatrices`, `find_displacement`, `find_lbp`, `find_keypoints`, `match_descriptor`, `load_descriptor`, `save_descriptor` |
 | OpenMV Pure Thermal | yes | yes | yes | yes | nothing |
 | OpenMV Cam H7 Plus | yes | yes | yes | yes | `find_datamatrices`, `find_displacement`, `find_lbp` |
 | Arduino Portenta H7, Giga, Nicla Vision | yes | yes | yes | yes | nothing |

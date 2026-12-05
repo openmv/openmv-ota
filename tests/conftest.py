@@ -198,11 +198,12 @@ def make_firmware(tmp_path):
                     + "".join('freeze ("$(OMV_LIB_DIR)/", "%s.py")\n' % m
                               for m in ("_boot", "rpc", "rtsp", "mqtt", "modbus", "ssd1306",
                                         "bno055", "vl53l1x", "tb6612")))
-            if board == "OPENMV_AE3":    # its main core: 9 KB short, then 3.3 KB (TrueType)
+            if board == "OPENMV_AE3":    # its main core: 9 KB short, 3.3 KB (TrueType), 5.7 KB (3D)
                 (d / "imlib_config.h").write_text(
                     "#ifndef __IMLIB_CONFIG_H__\n#define __IMLIB_CONFIG_H__\n"
                     "#define IMLIB_ENABLE_DATAMATRICES\n#define IMLIB_ENABLE_FIND_DISPLACEMENT\n"
-                    "#define IMLIB_ENABLE_FIND_LBP\n#endif\n")
+                    "#define IMLIB_ENABLE_FIND_LBP\n#define IMLIB_ENABLE_FIND_KEYPOINTS\n"
+                    "#define IMLIB_ENABLE_DESCRIPTOR\n#endif\n")
             if board in ("OPENMV4P", "OPENMVPT"):   # the LAB LUT moves to the second region;
                 (d / "imlib_config.h").write_text(   # the H7 Plus also drops three decoders
                     "#ifndef __IMLIB_CONFIG_H__\n#define __IMLIB_CONFIG_H__\n"

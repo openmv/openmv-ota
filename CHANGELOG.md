@@ -6,6 +6,43 @@ follow [Semantic Versioning](https://semver.org/spec/v2.0.0.html).
 
 ## [Unreleased]
 
+## [1.0.13] - 2026-12-04
+
+### Added
+
+- **`project lib status` and `project lib update`.** A project's camera libraries (`app/lib/
+  openmv_ota`, `openmv_cloud`, `openmv_backup`, and `device/openmv_log.py` and `openmv_wdt.py`)
+  are copied in by `project new` and never changed after, so a project made with an older
+  openmv-ota kept sending its cameras the old ones. `status` lists the files that differ from
+  this version's; `update` replaces them, keeping the `device/` settings you changed and a copy
+  of each file it replaced under `build/lib-backup/`.
+
+### Fixed
+
+- **An armed watchdog no longer bites an AE3 during a check-in.** About once in 500 check-ins,
+  the AE3's watchdog reset the camera while it waited for the body of an update offer: the
+  check-in read its answer blocking, under `relax()`, and on the AE3 `relax()`'s timer interrupt
+  is not serviced while a blocking TLS read waits for the next record. The AE3's check-in now
+  reads its answer non-blocking and feeds the watchdog itself between reads, as the installer's
+  download already did. Every other board keeps its blocking read, which does service the
+  timer. It reaches a camera in the app's copy of the library: in a project made before this
+  release, `openmv-ota project lib update` brings it in.
+- **The AE3's OTA firmware fits on current openmv master again.** openmv master's 3D surface
+  and voxel drawing (2026-12-03) put the AE3 main core's OTA firmware 5.7 KB over its code
+  region. Its OTA firmware now also leaves out `find_keypoints()` and the descriptor functions
+  (`match_descriptor()`, `load_descriptor()`, `save_descriptor()`), which only keypoints and
+  `find_lbp()` (already out) made; `build romfs` refuses an app that calls them. And the
+  modules the tool writes itself (boot script, installer, keys) are frozen without line
+  numbers on the AE3 too, as on every other board (`opt=3`): 3.4 KB. A real AE3 OTA build
+  on that master links with 7.4 KB to spare.
+- **The Nicla Vision's updates inflate with a 4 KiB window.** With 250 KB of heap free at
+  install time, the Nicla now and then had no single 32 KiB stretch for the decompressor's
+  default window; the install then failed both attempts with `MemoryError` (32768 bytes) and
+  fell back to the other slot. Its images and deltas are now compressed for a 4 KiB window
+  (`inflate_wbits` in the board table), which the signed manifest tells the camera. It costs
+  the 2 MiB image 0.5% and a delta some tens of bytes. A delta made with `build delta` is
+  compressed again for the board's window when `build manifest` takes it.
+
 ## [1.0.12] - 2026-12-03
 
 ### Fixed

@@ -1185,6 +1185,43 @@ def test_build_manifest_with_delta_rep(make_project):
     assert rep["format"] == "ocdl"
     assert rep["url"] == _URL + "/" + delta_path.name + build_mod.ENC_SUFFIX
     assert rep["enc"]["size"] == delta_path.stat().st_size
+    assert all("wbits" not in r for r in body["representations"])   # the N6: deflate's 32 KiB
+
+
+def test_a_board_with_an_inflate_window_gets_it_in_its_image_deltas_and_manifest(make_project):
+    """The Nicla's images and deltas are compressed for a 4 KiB inflate window and its signed
+    reps say so: at install time its heap could not be counted on for one 32 KiB run."""
+    import gzip
+    import zlib
+
+    from openmv_ota.ota.manifest import parse_manifest
+    from openmv_ota.romfs.boards import get_board
+    board = "ARDUINO_NICLA_VISION"
+    w = get_board(board).inflate_wbits
+    assert w == 12
+    root, repo, _ = make_project(boards=(board,), ota=True)
+    build_mod.build_romfs(root, firmware=repo, compile_py=False, convert_models=False)
+    [ores] = build_mod.build_ota_image(root, firmware=repo)
+    assert ores.wbits == w
+    gz = ores.output.read_bytes()
+    image = gzip.decompress(gz)
+    d = zlib.decompressobj(-w)
+    assert d.decompress(gz[10:-8]) + d.flush() == image              # a 4 KiB window suffices
+
+    base = bytearray(image)
+    base[100:110] = b"OLDOLDOLD!"
+    (root / "build" / "golden.img").write_bytes(bytes(base))
+    (root / "build" / "new.img").write_bytes(image)
+    delta_path = root / "build" / (board + "-v0-to-v1.delta.gz")
+    build_mod.build_delta(root / "build" / "golden.img", root / "build" / "new.img", delta_path)
+    [mres] = build_mod.build_manifest(root, url_base=_URL, firmware=repo, boards=[board],
+                                      deltas=[(delta_path, "1.0.0", "ab" * 32)])
+    reps = parse_manifest(mres.output.read_bytes()).body["representations"]
+    assert [(r["format"], r["wbits"]) for r in reps] == [("full", w), ("ocdl", w)]
+    dz = delta_path.read_bytes()                     # `build delta` knew no board: written again
+    d = zlib.decompressobj(-w)
+    assert d.decompress(dz[10:-8]) + d.flush() == gzip.decompress(dz)
+    assert reps[1]["enc"]["size"] == len(dz)
 
 
 def test_build_manifest_delta_size_mismatch(make_project):

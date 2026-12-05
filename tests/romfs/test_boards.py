@@ -143,10 +143,14 @@ def test_the_stm32h7_boards_share_one_stub_layout():
     # the M4 was 88 bytes over once the boot script reset the import path
     assert B.get_board("OPENMV2").ota_firmware_drops == {"IMLIB_ENABLE_LENS_CORR": "lens_corr"}
     # the AE3's main core, 9 KB over once openmv master took ml_ops and a ulab update (2026-11-28),
-    # and 3.3 KB more once it took TrueType fonts (2026-12-01), as was the H7 Plus (3.7 KB)
+    # 3.3 KB more once it took TrueType fonts (2026-12-01), as was the H7 Plus (3.7 KB), and
+    # 5.7 KB more once it took 3D surface and voxel drawing (2026-12-03): keypoints (ORB, 7.8 KB)
+    # go, and the descriptors that only keypoints and LBP made
     assert B.get_board("OPENMV_AE3").ota_firmware_drops == {
         "IMLIB_ENABLE_DATAMATRICES": "find_datamatrices",
-        "IMLIB_ENABLE_FIND_DISPLACEMENT": "find_displacement", "IMLIB_ENABLE_FIND_LBP": "find_lbp"}
+        "IMLIB_ENABLE_FIND_DISPLACEMENT": "find_displacement", "IMLIB_ENABLE_FIND_LBP": "find_lbp",
+        "IMLIB_ENABLE_FIND_KEYPOINTS": "find_keypoints",
+        "IMLIB_ENABLE_DESCRIPTOR": "match_descriptor load_descriptor save_descriptor"}
     # the M4, 9.4 KB over with TrueType fonts and nothing left in imlib it can do without: its
     # add-on and network drivers come out of the frozen set instead (an app ships its own)
     assert B.get_board("OPENMV2").ota_frozen_drops == {
@@ -335,3 +339,12 @@ def test_a_stub_encrypted_flag_is_validated():
     for bad in (dict(raw, slots_encrypted="yes"), dict(raw, encrypted=True, slots_encrypted=True)):
         with pytest.raises(ValueError, match="slots_encrypted must be true or false"):
             B._stub("X", bad)
+
+
+def test_inflate_wbits_is_a_deflate_window_or_absent():
+    from openmv_ota.romfs.boards import _inflate_wbits
+    assert _inflate_wbits("X", None) is None
+    assert _inflate_wbits("X", 12) == 12
+    for bad in (8, 16, True, "12", 12.0):
+        with pytest.raises(ValueError, match="X has inflate_wbits"):
+            _inflate_wbits("X", bad)

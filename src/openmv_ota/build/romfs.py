@@ -610,9 +610,8 @@ def _warn_stale_device_lib(p) -> None:
              and (lib / src.relative_to(_DEVICE_LIB)).read_bytes() != src.read_bytes()]
     if stale:
         print("warning: app/lib/openmv_ota differs from this tool's bundled device lib "
-              "(%s). Yours to edit on purpose -- but if this is a stale scaffold, copy "
-              "the bundled files over from the installed package "
-              "(openmv_ota/build/device/openmv_ota/)." % ", ".join(stale),
+              "(%s). Yours to edit on purpose -- but if this is a stale scaffold, "
+              "`openmv-ota project lib update` brings it up to date." % ", ".join(stale),
               file=sys.stderr)
 
 
@@ -996,7 +995,6 @@ def _factory_one(p, t, app_dir, out_dir, ctx, mpy_cmd, signer, app_version, vend
         # manufacture (`client release publish . -b <board> -o build/factory`) and the fleet's
         # first OTA can be a delta. Rendered here from the very bytes just composed, so
         # the published base can never drift from the flashed one.
-        import gzip as _gzip
 
         from openmv_ota.ota.manifest import Manifest, pack_manifest, signed_region
         from openmv_ota.ota.trailer import parse_trailer
@@ -1007,13 +1005,13 @@ def _factory_one(p, t, app_dir, out_dir, ctx, mpy_cmd, signer, app_version, vend
         pad0 = size0 - overhead - len(image)
         trailer0 = _build_trailer(signer, p, body, system_info, comps)
         dl = _compose_slot(image, pad0, b"\xff" * block, trailer0, block, size0)
-        single = size0 == t.partition_size
-        gz = _gzip_small(dl, SINGLE_WBITS) if single else _gzip.compress(dl, mtime=0)
+        wbits = _image_wbits(t.name, size0 == t.partition_size)
+        gz = _gz(dl, wbits)
         img_path = pub_dir / (name + "-ota.img.gz")
         img_path.write_bytes(gz)
         reps = [{"format": "full", "url": img_path.name, "size": len(gz)}]
-        if single:
-            reps[0]["wbits"] = SINGLE_WBITS
+        if wbits:
+            reps[0]["wbits"] = wbits
         # Published like any other release, so encrypted like any other release: these
         # are the bytes a factory-fresh fleet's first delta is built against, and they
         # sit in the same bucket behind the same URL as everything else.
@@ -1055,6 +1053,24 @@ SINGLE_WBITS = 11     # 2 KiB inflate window: a classic's heap after the app + r
 #                        install was a MemoryError before the erase. 2 KiB costs a little ratio.
 
 
+def _image_wbits(board: str, single: bool) -> int | None:
+    """The inflate window (2**wbits) a board's images and deltas are compressed for, or None
+    for deflate's default 32 KiB: SINGLE_WBITS on a single-image board, else the board's
+    ``inflate_wbits``. The Nicla Vision's: 4 KiB. Its heap has 250 KB free at install time
+    and still, now and then, no 32 KiB run -- DeflateIO's window then failed to allocate
+    (MemoryError allocating 32768 bytes, both attempts) and the install fell back to the
+    other slot. 4 KiB cost its 2 MiB image 0.5% and its deltas some tens of bytes."""
+    return SINGLE_WBITS if single else boards_mod.get_board(board).inflate_wbits
+
+
+def _gz(data: bytes, wbits: int | None) -> bytes:
+    """``data`` gzipped for an inflate window of 2**wbits (None: the default 32 KiB)."""
+    if wbits:
+        return _gzip_small(data, wbits)
+    import gzip
+    return gzip.compress(data, mtime=0)                # mtime=0: reproducible artifact
+
+
 @dataclass
 class OtaImageResult:
     target: str
@@ -1083,7 +1099,6 @@ def build_ota_image(
 
     The signed body+trailer (the bundle) stay the source of truth; this image is a pure,
     regenerable rendering of them for one slot geometry. Run ``build romfs`` first."""
-    import gzip
 
     from openmv_ota.ota import bundle
     from openmv_ota.ota.errors import OtaError
@@ -1134,18 +1149,14 @@ def build_ota_image(
         # know it.
         image = _compose_slot(body, slot_cap - len(body), b"\xff" * block,
                               trailer_bytes, block, slot_size)
-        single = slot_size == t.partition_size
-        if single:
-            # Small-heap boards: a 2 KiB inflate window (SINGLE_WBITS) instead of the
-            # default 32 KiB, recorded in the manifest so the device allocates the same.
-            gz = _gzip_small(image, SINGLE_WBITS)
-        else:
-            gz = gzip.compress(image, mtime=0)        # mtime=0: reproducible artifact
+        # A small-heap board's images use a small inflate window (_image_wbits), recorded in
+        # the manifest so the device allocates the same.
+        wbits = _image_wbits(t.name, slot_size == t.partition_size)
+        gz = _gz(image, wbits)
         out_path = out_dir / (_target_name(t) + "-ota.img.gz")
         out_path.write_bytes(gz)
         results.append(OtaImageResult(t.name, t.partition_index, out_path,
-                                      len(image), len(gz),
-                                      wbits=SINGLE_WBITS if single else None))
+                                      len(image), len(gz), wbits=wbits))
     return results
 
 
@@ -1403,13 +1414,13 @@ def build_manifest(
                  "size": img_path.stat().st_size}]
         sealing = _release_sealing(p, name)      # one key for every representation
         _encrypt_rep(reps[0], img_path.read_bytes(), img_path, board_keys, **sealing)
-        if geometry.resolve_mode(t.partition_size, t.erase_size,
-                                 p.config.single_image) == geometry.SINGLE:
-            # A single-image device inflates with a SMALL window (the renderer
-            # compressed with the same 2**SINGLE_WBITS one -- see _gzip_small); the
-            # signed manifest is how the device learns the size, since a gzip header
-            # does not carry it.
-            reps[0]["wbits"] = SINGLE_WBITS
+        # A small-heap device inflates with a SMALL window (the renderer compressed with
+        # the same one -- see _image_wbits); the signed manifest is how the device learns
+        # the size, since a gzip header does not carry it.
+        wbits = _image_wbits(t.name, geometry.resolve_mode(
+            t.partition_size, t.erase_size, p.config.single_image) == geometry.SINGLE)
+        if wbits:
+            reps[0]["wbits"] = wbits
         for entry in delta_list:
             delta_path, base_version, base_body_sha = Path(entry[0]), entry[1], entry[2]
             patch = _read_maybe_gz(delta_path)
@@ -1420,6 +1431,10 @@ def build_manifest(
                                      % (delta_target_size(patch), len(image)), exit_code=1)
             except OtaError as e:
                 raise BuildError("bad delta: %s" % e, exit_code=1) from None
+            if wbits:
+                # `build delta` does not know the board, so the window is set here: the
+                # delta is written again for it, and its rep says so.
+                delta_path.write_bytes(_gz(patch, wbits))
             rep = {"format": DELTA_FORMAT,
                    "url": _rep_url(delta_path.name),
                    "size": delta_path.stat().st_size,
@@ -1428,6 +1443,8 @@ def build_manifest(
                    # only when its RUNNING slot carries these exact bytes (version
                    # alone stopped being an identity when --allow-republish arrived)
                    "base_body_sha256": base_body_sha}
+            if wbits:
+                rep["wbits"] = wbits
             # A delta is a diff of two images: it leaks the parts that changed, which is
             # most of what an attacker wanted from the image. Encrypted like the image.
             _encrypt_rep(rep, delta_path.read_bytes(), delta_path, board_keys, **sealing)

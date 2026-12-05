@@ -219,7 +219,7 @@
     },
     "OPENMV_AE3": {
       "recovery_ca_bundle": true,
-      "ota_firmware_drops": {"IMLIB_ENABLE_DATAMATRICES": "find_datamatrices", "IMLIB_ENABLE_FIND_DISPLACEMENT": "find_displacement", "IMLIB_ENABLE_FIND_LBP": "find_lbp"},
+      "ota_firmware_drops": {"IMLIB_ENABLE_DATAMATRICES": "find_datamatrices", "IMLIB_ENABLE_FIND_DISPLACEMENT": "find_displacement", "IMLIB_ENABLE_FIND_LBP": "find_lbp", "IMLIB_ENABLE_FIND_KEYPOINTS": "find_keypoints", "IMLIB_ENABLE_DESCRIPTOR": "match_descriptor load_descriptor save_descriptor"},
       "stub": {"origin": "0x80020000", "firmware_dest": "0x80028000", "firmware_max": "0x2F8000", "coprocessor": {"dest": "0x80320000", "max": "0x15D000"}, "record": "0x8047D000", "slots_encrypted": true},
       "display_name": "OpenMV AE3",
       "cloud": "full",
@@ -418,6 +418,7 @@
     "ARDUINO_NICLA_VISION": {
       "secure_element": {"chip": "se050", "bus": 2, "addr": 72, "enable": "SE05X_EN"},
       "stub": {"origin": "0x08040000", "firmware_dest": "0x08060000", "firmware_max": "0x19F000", "text2": {"dest": "0x08020000", "max": "0x20000"}},
+      "inflate_wbits": 12,
       "display_name": "Arduino Nicla Vision",
       "cloud": "full",
       "live_framesize": "QVGA",
