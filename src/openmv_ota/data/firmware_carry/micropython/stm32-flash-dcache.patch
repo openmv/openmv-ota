@@ -1,0 +1,71 @@
+From 68b6d926f9643a1b2ed74e10f01bfc0e3fbc1f02 Mon Sep 17 00:00:00 2001
+From: "Kwabena W. Agyeman" <kwagyeman@live.com>
+Date: Fri, 4 Dec 2026 14:59:55 -0800
+Subject: [PATCH] stm32/flash: Invalidate the D-cache after erasing or writing
+ flash.
+
+On MCUs with a D-cache (F7, H7) internal flash is read through it, and an
+erase or a write done by the flash controller leaves any line already in
+the cache holding the old contents.  A read of a sector straight after
+erasing it could then return the data it held before the erase.
+
+Seen on an OpenMV Cam M7 (STM32F765) writing a ROMFS image: a 4 KiB read
+of the first sector, vfs.rom_ioctl() erasing it, then the same read
+returned the bytes from before the erase, 3 times out of 3, and a write
+over an erased sector could read back as erased.  With this change the
+same sequence reads back erased after the erase and as written after the
+write, 3 times out of 3.
+
+The QSPI, OSPI and XSPI drivers already invalidate their memory-mapped
+regions after an erase or a write; internal flash did not.
+
+Signed-off-by: Kwabena W. Agyeman <kwagyeman@live.com>
+---
+ ports/stm32/flash.c | 17 +++++++++++++++++
+ 1 file changed, 17 insertions(+)
+
+diff --git a/ports/stm32/flash.c b/ports/stm32/flash.c
+index 4dfcc95..5a82b0e 100644
+--- a/ports/stm32/flash.c
++++ b/ports/stm32/flash.c
+@@ -394,6 +394,15 @@ int flash_erase(uint32_t flash_dest) {
+     // Lock the flash after erase.
+     HAL_FLASH_Lock();
+ 
++    #if __DCACHE_PRESENT
++    // The erased sector may still be in the D-cache, and a read of it would then return the
++    // data it held before the erase.
++    uint32_t sector_start, sector_size;
++    if (flash_get_sector_info(flash_dest, &sector_start, &sector_size) >= 0) {
++        SCB_InvalidateDCache_by_Addr((volatile void *)sector_start, sector_size);
++    }
++    #endif
++
+     #if MICROPY_HW_STM32WB_FLASH_SYNCRONISATION
+     // Release lock on the flash peripheral.
+     LL_HSEM_ReleaseLock(HSEM, SEMID_FLASH_REGISTERS, 0);
+@@ -403,6 +412,9 @@ int flash_erase(uint32_t flash_dest) {
+ }
+ 
+ int flash_write(uint32_t flash_dest, const uint32_t *src, uint32_t num_word32) {
++    #if __DCACHE_PRESENT
++    const uint32_t written_start = flash_dest;
++    #endif
+     #if MICROPY_HW_STM32WB_FLASH_SYNCRONISATION
+     // Acquire lock on the flash peripheral.
+     while (LL_HSEM_1StepLock(HSEM, SEMID_FLASH_REGISTERS)) {
+@@ -519,6 +531,11 @@ int flash_write(uint32_t flash_dest, const uint32_t *src, uint32_t num_word32) {
+     // Lock the flash after write.
+     HAL_FLASH_Lock();
+ 
++    #if __DCACHE_PRESENT
++    // As after an erase: drop any copy of the old contents the D-cache holds.
++    SCB_InvalidateDCache_by_Addr((volatile void *)written_start, num_word32 * 4);
++    #endif
++
+     #if MICROPY_HW_STM32WB_FLASH_SYNCRONISATION
+     // Release lock on the flash peripheral.
+     LL_HSEM_ReleaseLock(HSEM, SEMID_FLASH_REGISTERS, 0);
+-- 
+2.43.0
+
