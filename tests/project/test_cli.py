@@ -395,6 +395,11 @@ def test_keys_rewrap_re_encrypts_keys_written_at_fewer_rounds(tmp_path, make_fir
     assert "old KDF rounds" not in capsys.readouterr().out
 
 
+def test_a_project_with_no_private_keys_has_none_to_rewrap(tmp_path):
+    from openmv_ota.project import keys as keys_mod
+    assert keys_mod.weak_key_files(tmp_path) == []
+
+
 def test_keys_rewrap_writes_nothing_unless_every_key_opens(tmp_path, make_firmware, make_sdk,
                                                            capsys, monkeypatch):
     from openmv_ota.ota import keys as K
