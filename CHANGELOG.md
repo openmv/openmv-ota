@@ -28,6 +28,20 @@ follow [Semantic Versioning](https://semver.org/spec/v2.0.0.html).
   32 deltas), and an instance checks two at once. It now measures, inflates, hashes and stores
   each part from the temporary file the upload is spooled to, a MiB at a time
   (`ArtifactStorage.put_file`).
+- **The OpenMV Cam M7's first erase of a slot reads back erased.** Its install failed once at
+  `erase verify failed at 0` and went through on the next attempt. The M7 reads its internal
+  flash through the D-cache, and MicroPython left the cache alone when it erased or wrote the
+  flash, so the installer's verify read back the bytes its blank probe had cached before the
+  erase. An OTA firmware build now carries the fix (the stm32 port invalidates the cache over a
+  sector it erased and a range it wrote) to every STM32 board with a D-cache, until openmv's
+  MicroPython fork has it.
+- **A slice write to the N6's backup memory no longer resets it.** A slice write through
+  `machine.mem_backup()`'s memoryview wrote the slice's length back into the memoryview object,
+  which on the N6 is in memory-mapped flash, and the next soft reset became a hard one: 9 of 13
+  runs on the bench, against 0 of 7 for the same writes through a memoryview on the heap.
+  `openmv_backup` stores words with `machine.mem32` and was never affected; an app's own slice
+  writes were. An OTA firmware build now carries micropython#19658, which leaves the object
+  alone when the length does not change.
 
 ## [1.0.13] - 2026-12-04
 
