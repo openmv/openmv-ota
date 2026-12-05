@@ -1,8 +1,11 @@
 """OpenMV Live: mint relay capability tokens for cameras at check-in.
 
 The live relay (openmv-cloud ``services/live-relay``) verifies tokens of the form
-``exp.hex(hmac_sha256(secret, "role:device_id:exp"))`` -- this module is the minting
-side and MUST stay in lockstep with the relay's ``src/auth.ts``.
+``exp.hex(hmac_sha256(secret, "role:device_id:exp"))``, and a viewer's names its member,
+``exp.member.hex(hmac_sha256(secret, "role:device_id:exp:member"))`` -- this module is the
+minting side and MUST stay in lockstep with the relay's ``src/auth.ts``. The member is who
+the grant was minted for (:func:`member_of`): the relay holds at most a few sockets per
+member in a room, so a credential minting a fresh grant every second cannot take every seat.
 
 A device has ONE credential but any number of image **streams** (multi-camera
 boards, virtual streams fed from frame buffers): relay rooms are per
@@ -31,12 +34,30 @@ _DEFAULT_STREAMS = ("0",)
 _MAX_STREAMS = 8                     # a device reporting more is malformed/abusive
 
 
+_MEMBER = re.compile(r"^[0-9a-f]{16}$")         # the relay's member charset (src/auth.ts)
+
+
+def member_of(key: str) -> str:
+    """The relay's name for the credential a viewer grant is minted for: 16 hex digits of a
+    hash of its key (``Principal.key``), never the key itself, so a token in a browser says
+    nothing about the credential behind it. "" for a credential with no key: the relay then
+    counts that grant on its own."""
+    if not key:
+        return ""
+    return hashlib.sha256(b"openmv-live-member:" + key.encode()).hexdigest()[:16]
+
+
 def mint_token(secret: str, role: str, device_id: str, ttl_s: int,
-               now: float | None = None) -> str:
+               now: float | None = None, member: str = "") -> str:
+    """A relay token: ``exp.mac``, or ``exp.member.mac`` naming its member (signed with it)."""
+    if member and not _MEMBER.match(member):
+        raise ValueError("a member is 16 lowercase hex digits")
     exp = int(now if now is not None else time.time()) + ttl_s
-    mac = hmac.new(secret.encode(), b"%s:%s:%d" % (role.encode(), device_id.encode(), exp),
-                   hashlib.sha256)
-    return "%d.%s" % (exp, mac.hexdigest())
+    msg = b"%s:%s:%d" % (role.encode(), device_id.encode(), exp)
+    if member:
+        msg += b":" + member.encode()
+    mac = hmac.new(secret.encode(), msg, hashlib.sha256).hexdigest()
+    return "%d.%s.%s" % (exp, member, mac) if member else "%d.%s" % (exp, mac)
 
 
 def _clean_streams(streams) -> list[str]:
@@ -49,7 +70,7 @@ def _clean_streams(streams) -> list[str]:
 
 
 def viewer_grant(settings, device_id: str, streams=None, *, product, datalake_url: str = "",
-                 account_id: str = "") -> dict | None:
+                 account_id: str = "", member: str = "") -> dict | None:
     """The grant a DASHBOARD needs to read one device: a ``viewer``-role token
     plus ready-made URLs. None when Live is not configured.
 
@@ -75,7 +96,7 @@ def viewer_grant(settings, device_id: str, streams=None, *, product, datalake_ur
     grant: dict = {"token": "", "streams": {}, "expires_in_s": settings.viewer_token_ttl}
     if relay_on:
         token = mint_token(settings.live_token_secret, "viewer", device_id,
-                           settings.viewer_token_ttl)
+                           settings.viewer_token_ttl, member=member)
         base = settings.live_relay_url.rstrip("/")
         ws_base = base.replace("https://", "wss://", 1).replace("http://", "ws://", 1)
         grant["token"] = token

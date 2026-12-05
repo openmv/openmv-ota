@@ -2245,10 +2245,13 @@ def _viewer_grant_for(st, principal, device_id: str):
     # A credential for the whole account reads the camera's whole history, every product it
     # was in (the account's data); one limited to some products reads only what the camera
     # filed under the product it is in now, not the one it was moved from.
+    # The relay token names the credential it was minted for (live.member_of), so the relay
+    # holds that credential's viewers to a few however many grants it asks for.
     grant = live_mod.viewer_grant(
         st.settings, device_id, (device.get("streams") or "").split(","),
         datalake_url=getattr(st.settings, "datalake_url", "") or "", account_id=owner,
-        product=(device.get("product_id") or 0) if principal.products else "*")
+        product=(device.get("product_id") or 0) if principal.products else "*",
+        member=live_mod.member_of(principal.key))
     return grant if grant is not None else {}
 
 

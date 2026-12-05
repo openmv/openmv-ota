@@ -1,0 +1,48 @@
+# Every package the update server's image installs, at one version each: the Dockerfile
+# installs the wheel with `-c` this file, so a new upstream release reaches a deploy only
+# through a Dependabot PR whose CI passed. Unpinned, each build took whatever was newest
+# that minute: on 2026-12-04 fastapi 0.165.1 with opentelemetry-api 1.46.0 failed every
+# request, for the four hours until 1.46.1.
+# Regenerate: a fresh Python 3.12 venv, `pip install ".[server,server-s3,server-postgres]"`
+# at the repo root, then `pip freeze` less openmv-ota's own line.
+annotated-doc==0.0.7
+annotated-types==0.8.0
+anyio==4.16.0
+boto3==1.44.19
+botocore==1.44.19
+certifi==2026.11.20
+cffi==2.1.1
+click==8.5.1
+cryptography==51.0.1
+fastapi==0.165.1
+h11==0.16.0
+httpcore==1.0.9
+httptools==0.9.0
+httpx==0.29.0
+idna==3.21
+jmespath==1.1.0
+mpremote==1.29.0
+opentelemetry-api==1.46.1
+platformdirs==4.14.9
+psycopg==3.3.9
+psycopg-binary==3.3.9
+psycopg-pool==3.3.3
+pycparser==3.12
+pydantic==2.14.4
+pydantic-settings==2.16.4
+pydantic_core==2.50.5
+pyserial==3.5
+python-dateutil==2.9.0.post0
+python-dotenv==1.2.4
+python-multipart==0.0.34
+PyYAML==6.0.4
+s3transfer==0.19.3
+six==1.17.0
+starlette==1.10.0
+typing-inspection==0.4.5
+typing_extensions==4.16.0
+urllib3==2.8.0
+uvicorn==0.55.0
+uvloop==0.23.0
+watchfiles==1.3.0
+websockets==17.4
