@@ -51,10 +51,12 @@ _HOLD_VERSION = 1
 class _Bytes:
     """A byte-wide backup memory (STM32 backup SRAM), written a 32-bit word at a time.
 
-    The N6 resets on byte writes to its backup SRAM: a memoryview slice write reset it within
-    200 writes in every run, while 9000 ``machine.mem32`` stores and 15000 slice reads did not.
-    So ``poke(offset, word)`` stores each word (``_poker``); without it (firmware without
-    ``uctypes``) the words go in as 4-byte slices. Offsets and lengths are multiples of 4."""
+    A slice write through ``machine.mem_backup()``'s memoryview resets the N6 at its next soft
+    reset on MicroPython without micropython#19658: the store writes the slice's length back into
+    the memoryview object, which is const, so on the N6 it is in memory-mapped flash. Stores to
+    the memory itself are fine, so ``poke(offset, word)`` stores each word (``_poker``); without
+    it (firmware without ``uctypes``) the words go in as 4-byte slices. Offsets and lengths are
+    multiples of 4."""
 
     def __init__(self, mv, poke=None):
         self._mv = mv

@@ -44,9 +44,9 @@ openmv-swd-ids'.
   projects pinned to an older openmv, whose stub boards would otherwise link their OTA firmware at
   the stock origin (a camera that never starts).
 - **Delete the carried MicroPython fixes once openmv's fork has them** — `build firmware` applies
-  `src/openmv_ota/data/firmware_carry/` (micropython#19619, #19752, #19775, the stm32 flash
-  D-cache fix and openmv's mimxrt `main.c` hooks) to each OTA build until then; each goes quiet
-  when the checkout has it.
+  `src/openmv_ota/data/firmware_carry/` (micropython#19619, #19658, #19752, #19775, the stm32
+  flash D-cache fix and openmv's mimxrt `main.c` hooks) to each OTA build until then; each goes
+  quiet when the checkout has it.
 - **Pre-launch cleanup** — revoke the test OTA tokens used for board bring-up; log the
   client out on the HIL nodes (`~/cloudtest/xdg`, the AE3's `~/.config/openmv-ota`).
 
@@ -63,9 +63,6 @@ budget for now; these are the free/cheap passes to run first, in order.
   first use. The HIL RT1062 is an earlier unit (nothing answers at 0x50-0x57), so the backend
   has run only against a fake bus. Run its set/get/power-cycle round trip on a v6 unit, and put
   one on the fleet.
-- **The N6 resets on byte writes to its backup SRAM** — `machine.mem_backup(0)` there is a byte
-  memoryview, and slice writes through it reset the board within 200 writes, while word stores
-  never did. `openmv_backup` stores words. Report it upstream, with the measurement.
 - **Left from the 2026-11 security review** (low severity, each needs a design call):
   - On firmware without `machine.mem_backup` (and in recovery) the install hold is still the
     FAT file, which writes nothing while a watchdog is armed.
