@@ -29,7 +29,8 @@ follow [Semantic Versioning](https://semver.org/spec/v2.0.0.html).
   firmware over an erased app, so the stub booted that slot's firmware, boot.py refused its app
   and mounted the other slot's app on it (seen once on the GIGA). The stub now hashes the app of
   the slot it is about to boot, on every board where the slot cipher did not already, and boots
-  the other slot's firmware instead (a repair).
+  the other slot's firmware instead (a repair). A new HIL scenario, `body_corrupt`, erases the
+  booted slot's app from the camera and expects the repair, on those three boards and the N6.
 - **boot.py no longer mounts a spent trial the stub refused.** When the stub boots no slot it
   jumps to the firmware its install record names, and the record still names the slot it
   installed last. boot.py followed the record past its own attempt budget, which is right when

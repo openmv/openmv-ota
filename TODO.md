@@ -12,11 +12,6 @@ file's own history has the longer design notes behind each line.
   recovered on the bench. The camera now rebuilds its network stack, then reboots, instead of
   sitting dead. Left: find what held sockets open in the field (a bench H7 Plus is soaking on the
   hosted cloud).
-- **A slot the stub installs but boot.py rejects** — seen once on the Giga, after the Cortex-M4
-  boot loop: the stub installed slot B's firmware (its components verify), but B's ROMFS body
-  failed boot.py's body hash (most likely the loop cut a re-download short), so the camera ran B's
-  firmware with A's app. The stub checks the components and boot.py the body; a slot either one
-  rejects should be one neither uses.
 - **Device lockdown** — debug-port and boot protection for the N6, the AE3 and the RT1062
   (residual-threats: planned; not offered on the STM32H7 boards); until then bench/bus
   access is accepted. It is also what makes a camera's
