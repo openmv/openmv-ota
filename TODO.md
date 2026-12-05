@@ -90,8 +90,6 @@ budget for now; these are the free/cheap passes to run first, in order.
     `min_stub` set. Nothing sets `min_stub` today.
   - The publish counter a platform build signs comes from the server and is only bounded
     (below 2**48). Record it in the project ledger and refuse a jump.
-  - Keys minted before 2026-11 keep their 2048-round encryption until rewritten: add a
-    `keys rewrap`.
   - A `manage` token can admin-bind a camera id nobody registered; the owner's registration
     is then a 404 and no API call undoes it.
   - One sequential webhook worker over a global queue: a tenant with many endpoints that
