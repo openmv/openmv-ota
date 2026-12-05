@@ -24,6 +24,12 @@ follow [Semantic Versioning](https://semver.org/spec/v2.0.0.html).
   lists no components: every slot on a board with a stub carries its firmware, and a signed one
   that listed none had the install scrub the firmware area (on the N6 and RT1062) and write
   nothing into it. Both are tested on the stub's own `verify.c`, compiled for the host.
+- **A platform build refuses a publish counter far above the last one it was given.** The
+  counter comes from the server and is signed into the release; a camera that runs it takes
+  nothing below it after. The build refused only 2**48 and up, which stops a counter that ends
+  the fleet's updates at once but not a server walking it up the range. The project's ledger
+  now keeps the highest counter it was handed, and `build ota-romfs` and `build factory-romfs`
+  refuse one more than 2**32 above it (136 years of a publish a second).
 - **One API token can no longer take every Live seat on a camera.** The relay held a room's
   viewers to 4 per grant, and an organization API token with observe scope minting a fresh
   grant every second took all 16. A viewer grant's relay token now names the credential it

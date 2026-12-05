@@ -95,8 +95,6 @@ budget for now; these are the free/cheap passes to run first, in order.
     boot, never reaching recovery. `boot.py` should read the stub journal's no-slot reason.
   - Recovery on a stub board sends no stub version, so it could never take a release with
     `min_stub` set. Nothing sets `min_stub` today.
-  - The publish counter a platform build signs comes from the server and is only bounded
-    (below 2**48). Record it in the project ledger and refuse a jump.
   - Keys minted before 2026-11 keep their 2048-round encryption until rewritten: add a
     `keys rewrap`.
   - A publisher's upload is held in memory whole: about 1.7 GiB a request at the default
