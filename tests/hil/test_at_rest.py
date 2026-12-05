@@ -290,7 +290,7 @@ def test_fw_corrupt_expects_the_stubs_repair_and_runs_where_the_harness_can_dama
             "stub.boot_reinstalled", "stub.fast_path", "stub.boot_normal", "boot.ready"} <= expect
     assert "stub.failed" in forbid and "install.start" in forbid
     n6 = ota_cycle.regression_scenarios("OPENMV_N6", ota_cycle.BOARDS["OPENMV_N6"]["network"])
-    assert n6[-2:] == ["fw_corrupt", "blob_corrupt"]
+    assert n6[-3:] == ["fw_corrupt", "blob_corrupt", "body_corrupt"]
     for board in ota_cycle.BOARDS:
         if board not in ota_cycle.FW_CORRUPT_BOARDS:
             for net in ("lan", "wifi", "file"):
@@ -396,6 +396,60 @@ def test_the_blob_damage_stops_when_it_cannot_be_done_right(bench, monkeypatch, 
     _two_slots(tmp_path, monkeypatch, blob=(0x130000, 60000))
     with pytest.raises(RuntimeError, match="too small to damage safely"):
         ota_cycle.damage_booted_blob(BOARD)
+
+
+@pytest.mark.parametrize("board", ["OPENMV_N6", "ARDUINO_GIGA"])
+def test_body_corrupt_takes_an_update_then_expects_the_body_refused_and_the_other_slot_installed(board):
+    spec = ota_cycle.SCENARIOS["body_corrupt"]
+    assert spec["publish"] == "delta" and spec["end"] == "promoted"      # two slots that verify
+    then = spec["then"]
+    assert then["publish"] == "none" and then["corrupt_body"] and not then.get("corrupt_firmware")
+    expect, forbid = ota_cycle.scenario_markers(board, "body_corrupt")
+    assert "confirm.promoted" in expect and "stub.body_bad" in forbid
+    expect, forbid = ota_cycle.scenario_markers(board, "body_corrupt", then=True)
+    assert {"stub.body_bad", "stub.install", "stub.record_written", "stub.install_verified",
+            "stub.boot_repaired", "stub.journal", "stub.fast_path", "boot.ready",
+            "run.checkin"} <= expect
+    assert not {"stub.boot_normal", "stub.area_bad", "stub.blob_bad"} & expect
+    assert "stub.failed" in forbid and "stub.body_bad" not in forbid
+    # ...and everywhere else the line stays forbidden
+    for name in ("delta", "rollback", "bad_sig"):
+        assert "stub.body_bad" in ota_cycle.scenario_markers(board, name)[1]
+
+
+def test_body_corrupt_runs_on_the_n6_and_the_arduino_boards_last():
+    for board in ota_cycle.BOARDS:
+        for net in ("lan", "wifi", "file"):
+            scs = ota_cycle.regression_scenarios(board, net)
+            if board in ota_cycle.BODY_CORRUPT_BOARDS and net == ota_cycle.BOARDS[board]["network"]:
+                assert scs[-1] == "body_corrupt", board
+            else:                                   # a secondary network runs delta alone
+                assert "body_corrupt" not in scs, board
+    assert {"ARDUINO_GIGA", "ARDUINO_PORTENTA_H7", "ARDUINO_NICLA_VISION",
+            "OPENMV_N6"} == set(ota_cycle.BODY_CORRUPT_BOARDS)
+
+
+def test_the_body_damage_erases_the_first_block_of_the_slot_that_holds_the_update_then_resets(
+        bench, monkeypatch, tmp_path):
+    slot, update, factory = _two_slots(tmp_path, monkeypatch)
+    ran = []
+
+    def device_exec(code, **k):
+        ran.append(code)
+        if "TRAILER" in code:
+            return 0, "TRAILER 0 %d %s\nTRAILER 1 %d %s\n" % (
+                slot, factory[slot - 4096:slot].hex(), slot, update[slot - 4096:].hex())
+        return 0, "ERASED 0\n"
+
+    monkeypatch.setattr(ota_cycle, "device_exec", device_exec)
+    assert ota_cycle.damage_booted_body(BOARD) == 1
+    assert "rom_ioctl(3, 0, %d, 4096)" % slot in ran[1]          # slot B's first block
+    assert "machine.reset()" in ran[2]
+    monkeypatch.setattr(ota_cycle, "device_exec", lambda code, **k: (
+        (0, "TRAILER 1 %d %s\n" % (slot, update[slot - 4096:].hex())) if "TRAILER" in code
+        else (1, "OSError")))
+    with pytest.raises(RuntimeError, match="could not erase a block of the app body"):
+        ota_cycle.damage_booted_body(BOARD)
 
 
 def test_blob_corrupt_damages_the_blob_before_the_firmware_area(bench, monkeypatch):

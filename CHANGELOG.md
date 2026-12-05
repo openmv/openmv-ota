@@ -23,6 +23,20 @@ follow [Semantic Versioning](https://semver.org/spec/v2.0.0.html).
   was minted for (`exp.member.mac`, the member 16 hex digits of a hash of the token, signed
   with it), and the relay counts a member's sockets. Each website member has a token of their
   own, so the website needs no change.
+- **A slot whose app does not verify is no longer booted.** The boot stub on the Arduino GIGA,
+  Portenta H7 and Nicla Vision checked a slot's trailer and the firmware it installed, never the
+  app body boot.py mounts. An install a reset cut short mid-erase leaves the slot's trailer and
+  firmware over an erased app, so the stub booted that slot's firmware, boot.py refused its app
+  and mounted the other slot's app on it (seen once on the GIGA). The stub now hashes the app of
+  the slot it is about to boot, on every board where the slot cipher did not already, and boots
+  the other slot's firmware instead (a repair). A new HIL scenario, `body_corrupt`, erases the
+  booted slot's app from the camera and expects the repair, on those three boards and the N6.
+- **boot.py no longer mounts a spent trial the stub refused.** When the stub boots no slot it
+  jumps to the firmware its install record names, and the record still names the slot it
+  installed last. boot.py followed the record past its own attempt budget, which is right when
+  the stub booted that slot and wrong when it refused it: then the spent trial ran on every
+  boot. boot.py now reads the stub's boot journal, and follows the record past its budget only
+  when the stub booted a slot.
 
 ## [1.0.13] - 2026-12-04
 

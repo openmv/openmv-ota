@@ -169,7 +169,11 @@ int main(void) {
         if (!s->ok) {
             continue;
         }
+        // Whether this slot's body has been hashed by the time it is booted: under the cipher
+        // below, on a board whose stub keeps the slots encrypted and has its key.
+        bool body_checked = false;
         #ifdef STUB_SLOT_CRYPT
+        body_checked = port_crypt_keyed();
         // The body, under this slot's cipher: how the firmware will read it. A body that is
         // not this slot's ciphertext is in the clear (a factory slot, or an installer that
         // wrote plaintext) or damaged. A clear slot never boots as it is: it is converted
@@ -226,6 +230,19 @@ int main(void) {
             }
         }
         #endif
+        // The body is the app boot.py mounts on this slot's firmware, and boot.py hashes it
+        // before it does: a body that does not verify there has it mount the OTHER slot's app
+        // on this firmware (an install a reset cut short mid-erase leaves the slot's trailer
+        // and blobs over an erased body). So a slot whose body does not hash is not booted,
+        // here as above: the slot after it is a repair. Read twice before a slot is given up:
+        // one bad read must not send a camera back to the release before.
+        if (!body_checked && !slot_body_ok(s, true) && !slot_body_ok(s, true)) {
+            log_line("slot body does not hash");
+            s->ok = false;
+            s->reject = "body";
+            damaged = true;
+            continue;
+        }
         uint32_t reason = REASON_NORMAL;
         if (s->trial) {
             // Pay for the trial before it runs: a slot that cannot record an attempt
