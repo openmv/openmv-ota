@@ -32,6 +32,11 @@ follow [Semantic Versioning](https://semver.org/spec/v2.0.0.html).
   was minted for (`exp.member.mac`, the member 16 hex digits of a hash of the token, signed
   with it), and the relay counts a member's sockets. Each website member has a token of their
   own, so the website needs no change.
+- **A publish no longer holds its upload in memory.** The server read the image and every
+  delta into memory to check them, about 1.7 GiB a publish at the default caps (the image and
+  32 deltas), and an instance checks two at once. It now measures, inflates, hashes and stores
+  each part from the temporary file the upload is spooled to, a MiB at a time
+  (`ArtifactStorage.put_file`).
 - **The OpenMV Cam M7's first erase of a slot reads back erased.** Its install failed once at
   `erase verify failed at 0` and went through on the next attempt. The M7 reads its internal
   flash through the D-cache, and MicroPython left the cache alone when it erased or wrote the

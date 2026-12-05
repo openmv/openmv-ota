@@ -26,42 +26,60 @@ from .schemas import Published
 
 publish = APIRouter(prefix="/api/v1/admin")
 
-MAX_DELTAS = 32            # one per base version still in the field; each is held in memory
+MAX_DELTAS = 32            # one per base version still in the field; each is inflated to check it
 _SLOT_POLL_S = 0.1         # how often a publish waiting for a place looks again
 
 
 # Decompressed bytes are pulled through zlib this many at a time, so no single call can inflate
 # more than this into memory however hostile the stream.
 _INFLATE_STEP = 1 << 20
+_READ_STEP = 1 << 20          # ...and compressed bytes are read from an upload this many at a time
 _I64_MAX = (1 << 63) - 1      # the catalogue stores these in signed 64-bit columns
 
 
-def _inflate(data: bytes, limit: int, sink) -> int | None:
-    """Stream-decompress ONE gzip member, handing each piece to ``sink``. Returns the
-    decompressed length -- or ``limit + 1`` the moment it passes ``limit``, without inflating
-    any further -- or ``None`` if ``data`` is not exactly one well-formed gzip member.
+def _chunks(src):
+    """The file ``src``, read from its start, a piece at a time."""
+    src.seek(0)
+    while True:
+        piece = src.read(_READ_STEP)
+        if not piece:
+            return
+        yield piece
+
+
+def _inflate(src, limit: int, sink) -> int | None:
+    """Stream-decompress ONE gzip member from the file ``src``, handing each piece to
+    ``sink``. Returns the decompressed length -- or ``limit + 1`` the moment it passes ``limit``,
+    without inflating any further -- or ``None`` if ``src`` is not exactly one well-formed gzip
+    member.
 
     Streamed and capped because the upload cap bounds the COMPRESSED bytes only: a few MB of
-    gzip inflates to many GB, and ``gzip.decompress`` would have held all of it. This is the
-    same rule as :func:`_read_capped`, applied one layer down. Trailing bytes after the member
-    are refused too: the device's inflater stops at the end of the first member, so anything
-    after it would be verified here and never installed there."""
+    gzip inflates to many GB, and ``gzip.decompress`` would have held all of it. The compressed
+    side is read a piece at a time too, from the file the upload is spooled to. Trailing bytes
+    after the member are refused: the device's inflater stops at the end of the first member,
+    so anything after it would be verified here and never installed there."""
     d = zlib.decompressobj(wbits=31)
     total = 0
-    pending = data
     try:
-        while not d.eof:
-            piece = d.decompress(pending, _INFLATE_STEP)
-            pending = d.unconsumed_tail
-            if not piece and not pending:
-                break                                   # input exhausted short of the end
-            total += len(piece)
-            if total > limit:
-                return limit + 1
-            sink(piece)
+        for chunk in _chunks(src):
+            if d.eof:
+                return None                             # bytes after the member
+            pending = chunk
+            while pending and not d.eof:
+                piece = d.decompress(pending, _INFLATE_STEP)
+                pending = d.unconsumed_tail
+                total += len(piece)
+                if total > limit:
+                    return limit + 1
+                sink(piece)
+            if d.unused_data:
+                return None
+        # Nothing is left in zlib once the file is spent: it reads the member's 8-byte trailer
+        # only after the last of the output, so a member that ends is drained in the loop above,
+        # and one that is cut short is refused below either way.
     except zlib.error:
         return None
-    if not d.eof or d.unused_data:
+    if not d.eof:
         return None
     return total
 
@@ -115,20 +133,20 @@ def _rep(reps, fmt):
     return None
 
 
-def _verify_artifacts(body: dict, image_bytes: bytes, deltas: dict) -> None:
+def _verify_artifacts(body: dict, image, deltas: dict) -> None:
     """Refuse a set that doesn't match the signed manifest (raises HTTPException 400).
 
-    ``deltas`` is ``{filename: gzipped patch}``. The manifest is the contract: every ``ocdl``
-    representation it declares must arrive, and nothing else may -- matched BY FILENAME, since
-    a release now carries one delta per base version and a set matched only by count could
-    store them under each other's names."""
+    ``image`` and each of ``deltas`` (``{filename: gzipped patch}``) are files. The
+    manifest is the contract: every ``ocdl`` representation it declares must arrive, and nothing
+    else may -- matched BY FILENAME, since a release now carries one delta per base version and
+    a set matched only by count could store them under each other's names."""
     reps = body["representations"]
     full = _rep(reps, "full")
     if full is None:
         raise HTTPException(status_code=400, detail="manifest has no 'full' representation")
-    if not _verify_encrypted(full, image_bytes, "image"):
+    if not _verify_encrypted(full, image, "image"):
         digest = hashlib.sha256()
-        n = _inflate(image_bytes, body["size"], digest.update)
+        n = _inflate(image, body["size"], digest.update)
         if n is None:
             raise HTTPException(status_code=400, detail="image is not gzip")
         if n <= body["size"] and digest.hexdigest() != body["sha256"]:
@@ -172,7 +190,7 @@ def _verify_artifacts(body: dict, image_bytes: bytes, deltas: dict) -> None:
             raise HTTPException(status_code=400, detail="%s is malformed" % filename) from None
 
 
-def _verify_encrypted(rep: dict, data: bytes, what: str) -> bool:
+def _verify_encrypted(rep: dict, src, what: str) -> bool:
     """Check an encrypted artifact against its signed manifest entry. ``False`` means
     this representation is not encrypted and the plaintext checks still apply.
 
@@ -185,14 +203,18 @@ def _verify_encrypted(rep: dict, data: bytes, what: str) -> bool:
     enc = rep.get("enc")
     if not isinstance(enc, dict):
         return False
-    if hashlib.sha256(data).hexdigest() != enc.get("sha256"):
+    digest, length = hashlib.sha256(), 0
+    for piece in _chunks(src):
+        digest.update(piece)
+        length += len(piece)
+    if digest.hexdigest() != enc.get("sha256"):
         raise HTTPException(status_code=400,
                             detail="%s sha256 does not match the manifest" % what)
-    if len(data) != rep.get("size"):
+    if length != rep.get("size"):
         raise HTTPException(status_code=400,
                             detail="%s size does not match the manifest" % what)
     size = enc.get("size")
-    if len(data) % 16 or not isinstance(size, int) or not 0 <= size <= len(data):
+    if length % 16 or not isinstance(size, int) or not 0 <= size <= length:
         raise HTTPException(status_code=400,
                             detail="%s is not a well-formed encrypted artifact" % what)
     return True
@@ -219,6 +241,27 @@ async def _read_capped(upload: UploadFile, limit: int, what: str) -> bytes:
                                 detail="%s is larger than the %d byte limit" % (what, limit))
         chunks.append(chunk)
     return b"".join(chunks)
+
+
+async def _spooled_capped(upload: UploadFile, limit: int, what: str):
+    """An upload's file and its size, refusing past ``limit``, without holding it in memory.
+
+    The multipart parser spools each part to a temporary file (on disk past 1 MB) before this
+    route runs, so the image and the deltas are read from there, a piece at a time, to measure,
+    check and store them. Held in memory whole, a publish at the default caps was about 1.7 GiB
+    (the image and 32 deltas), and the instance had to be sized for two at once."""
+    await upload.seek(0)
+    size = 0
+    while True:
+        chunk = await upload.read(_READ_STEP)
+        if not chunk:
+            break
+        size += len(chunk)
+        if size > limit:
+            raise HTTPException(status_code=413,
+                                detail="%s is larger than the %d byte limit" % (what, limit))
+    await upload.seek(0)
+    return upload.file, size
 
 
 @publish.post("/releases", responses={200: {"model": Published}})
@@ -252,7 +295,8 @@ async def publish_release(request: Request, background: BackgroundTasks,
     `representations` the release covers; keep the `release_id` if you intend to roll
     it out, pin it, or read its SBOM.
 
-    A publish holds its upload in memory while it is checked, so only
+    A publish inflates and hashes its upload while it is checked (read from where the upload
+    is spooled, not held in memory), so only
     `max_concurrent_publishes` run at once on a server instance. One more waits up to
     `publish_wait_s` for a place to free up, then is a 503 with a `Retry-After`: send it
     again then (`openmv-ota client release publish` does)."""
@@ -349,13 +393,13 @@ async def _publish(request, background, manifest, image, delta, sbom, allow_repu
                        "(each build allocates its own; reusing one means two artifacts a "
                        "camera cannot order)" % (publish_seq, seen))
 
-    image_bytes = await _read_capped(image, settings.max_image_bytes, "image")
+    image_file, image_size = await _spooled_capped(image, settings.max_image_bytes, "image")
     # REPEATABLE. A release ships one delta per base version still in the field, because a
     # device patches against the release it is RUNNING -- one delta reaches only the devices
     # that never updated. Each is matched to its representation by filename.
     uploads = list(delta or [])
-    # Only what the manifest declares is read at all: each part is held in memory, so an
-    # upload of undeclared parts was a way to make the server hold as much as it would take.
+    # Only what the manifest declares is read at all: each part is inflated to check it, so an
+    # upload of undeclared parts was a way to make the server do as much work as it would take.
     declared = {rep["url"].rsplit("/", 1)[-1] for rep in body["representations"]
                 if rep.get("format") == DELTA_FORMAT}
     names = [(u.filename or "").rsplit("/", 1)[-1] for u in uploads]
@@ -366,12 +410,13 @@ async def _publish(request, background, manifest, image, delta, sbom, allow_repu
     if extra or len(names) != len(set(names)):
         raise HTTPException(status_code=400, detail="delta part(s) the manifest does not "
                             "declare, or sent twice: %s" % ", ".join(extra or names))
-    deltas = {name: await _read_capped(u, settings.max_image_bytes, "delta")
+    deltas = {name: await _spooled_capped(u, settings.max_image_bytes, "delta")
               for name, u in zip(names, uploads, strict=True)}
     # OFF THE EVENT LOOP. Inflating and hashing an image and its deltas is seconds of CPU,
     # and this route is a coroutine: run inline, one upload stalled every check-in, download
     # and API call on the server for as long as it took.
-    await asyncio.to_thread(_verify_artifacts, body, image_bytes, deltas)
+    await asyncio.to_thread(_verify_artifacts, body, image_file,
+                            {name: f for name, (f, _n) in deltas.items()})
 
     # The SBOM rides beside the artifacts when the client sends one: the dependency evidence
     # for the exact bytes this release ships, served per release instead of living only on the
@@ -389,7 +434,7 @@ async def _publish(request, background, manifest, image, delta, sbom, allow_repu
     # anything installs it or not, and a publish token could otherwise keep any amount. Checked
     # before anything is stored; two publishes at once can each pass, which overruns the limit
     # by at most one release.
-    stored = (len(manifest_bytes) + len(image_bytes) + sum(len(d) for d in deltas.values())
+    stored = (len(manifest_bytes) + image_size + sum(n for _f, n in deltas.values())
               + len(sbom_bytes or b""))
     limit = ms.storage_limit(account_id)
     used = ms.storage_used(account_id) if limit is not None else 0
@@ -405,9 +450,9 @@ async def _publish(request, background, manifest, image, delta, sbom, allow_repu
     image_key = "artifacts/%s/%s" % (release_id, _rep(reps, "full")["url"])
     def _store():
         storage.put(manifest_key, manifest_bytes, "application/octet-stream")
-        storage.put(image_key, image_bytes, "application/gzip")
-        for filename, patch in deltas.items():
-            storage.put("artifacts/%s/%s" % (release_id, filename), patch, "application/gzip")
+        storage.put_file(image_key, image_file, "application/gzip")
+        for filename, (patch, _n) in deltas.items():
+            storage.put_file("artifacts/%s/%s" % (release_id, filename), patch, "application/gzip")
         if sbom_bytes is not None:
             storage.put("sbom/%s/sbom.cdx.json" % release_id, sbom_bytes, "application/json")
 

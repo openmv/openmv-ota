@@ -90,8 +90,6 @@ budget for now; these are the free/cheap passes to run first, in order.
     `min_stub` set. Nothing sets `min_stub` today.
   - The publish counter a platform build signs comes from the server and is only bounded
     (below 2**48). Record it in the project ledger and refuse a jump.
-  - A publisher's upload is held in memory whole: about 1.7 GiB a request at the default
-    caps (an instance checks `max_concurrent_publishes`, 2, at once). Stream it to disk.
   - A `manage` token can admin-bind a camera id nobody registered; the owner's registration
     is then a 404 and no API call undoes it.
   - One sequential webhook worker over a global queue: a tenant with many endpoints that
