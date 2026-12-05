@@ -101,9 +101,11 @@ jobs:
           fi
           printf 'changed files:\n%s\n' "$changed"
           # The paths that change what lands on the device or how the cycle is exercised: the
-          # device runtime + installer + boot.py, the firmware/romfs build, the project lock (the
-          # #19348 firmware features), and the HIL harness itself.
-          if printf '%s\n' "$changed" | grep -qE '^(src/openmv_ota/build/|src/openmv_ota/project/|ci/hil/|\.github/workflows/hil-ota\.yml$)'; then
+          # device runtime + installer + boot.py, the firmware/romfs build, what the build bundles
+          # (data/: boards.json, the carried firmware fixes, the N6 bootloader), the image and
+          # update formats the device parses (romfs/, ota/), how a board is flashed (flash/), the
+          # project lock (the #19348 firmware features), and the HIL harness itself.
+          if printf '%s\n' "$changed" | grep -qE '^(src/openmv_ota/(build|data|flash|ota|project|romfs)/|ci/hil/|\.github/workflows/hil-ota\.yml$)'; then
             echo "device paths changed -> device=true"; echo "device=true" >> "$GITHUB_OUTPUT"
           else
             echo "no device paths changed -> device=false (skip bench, gate passes)"; echo "device=false" >> "$GITHUB_OUTPUT"
