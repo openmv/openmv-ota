@@ -115,3 +115,39 @@ def test_restore_puts_a_backup_into_an_empty_directory(tmp_path, monkeypatch, ca
         raise AssertionError("restore without a passphrase")
     except SystemExit as e:
         assert "OPENMV_KEYKEEPER_PASSPHRASE" in str(e)
+
+
+def test_rewrap_re_encrypts_a_ring_written_at_fewer_rounds(tmp_path, monkeypatch, capsys):
+    """A ring made before 2026-11 holds its keys at the library's 2048 rounds. `rewrap` writes
+    them again at the tool's count: the same keys, so the chain and its pin stay as they were."""
+    from openmv_ota.ota import keys as K
+    _env(monkeypatch, tmp_path)
+    main(["keykeeper", "init"])                               # written at the suite's 1000
+    pin = capsys.readouterr().out.strip().splitlines()[-1].strip()
+    ring = kr.Ring(tmp_path / "kk", "pass")
+    seal = K.public_point_hex(ring.seal_key(1).public_key())
+    monkeypatch.setattr(K, "KDF_ROUNDS", 2000)                # ...which is now too few
+    assert main(["keykeeper", "rewrap"]) == 0
+    out = capsys.readouterr().out
+    assert "Re-encrypted 4 keykeeper key(s) at 2000 PBKDF2 rounds" in out
+    assert "replace the old ones" in out
+    pems = sorted((tmp_path / "kk" / "private").glob("kk-*.pem"))
+    assert [K.pem_kdf_rounds(p.read_bytes()) for p in pems] == [2000] * 4
+    assert K.public_point_hex(ring.seal_key(1).public_key()) == seal
+    assert ring.genesis_pin() == pin and len(ring.generations()) == 2
+    assert main(["keykeeper", "rewrap"]) == 0
+    assert "already at 2000 PBKDF2 rounds" in capsys.readouterr().out
+
+
+def test_rewrap_with_the_wrong_passphrase_rewrites_nothing(tmp_path, monkeypatch, capsys):
+    from openmv_ota.ota import keys as K
+    _env(monkeypatch, tmp_path)
+    main(["keykeeper", "init"])
+    private = tmp_path / "kk" / "private"
+    saved = {p.name: p.read_bytes() for p in private.glob("*.pem")}
+    monkeypatch.setattr(K, "KDF_ROUNDS", 2000)
+    monkeypatch.setenv(kc.PASSPHRASE_VAR, "not the passphrase")
+    capsys.readouterr()
+    assert main(["keykeeper", "rewrap"]) == 1
+    assert "doesn't open with this passphrase: no key was rewritten" in capsys.readouterr().err
+    assert {p.name: p.read_bytes() for p in private.glob("*.pem")} == saved
