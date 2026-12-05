@@ -130,7 +130,8 @@ jobs:
           pip install -c src/openmv_ota/server/deploy/requirements.txt
           -e ".[dev,server,server-s3,server-postgres]"
       - name: Server tests
-        run: pytest -o addopts="" -q -n auto tests/server
+        # Not the 100% floor (a subset can't meet it); the import mode stays, or `tests` won't import.
+        run: pytest -o addopts="--import-mode=importlib" -q -n auto tests/server
 
   # ---------------------------------------------------------------------------
   # 1c) The GCP KMS signer against the REAL Cloud KMS service. Keyless: GitHub's OIDC token is
