@@ -39,8 +39,9 @@ openmv-swd-ids'.
   projects pinned to an older openmv, whose stub boards would otherwise link their OTA firmware at
   the stock origin (a camera that never starts).
 - **Delete the carried MicroPython fixes once openmv's fork has them** — `build firmware` applies
-  `src/openmv_ota/data/firmware_carry/` (micropython#19619, #19752, #19775 and openmv's mimxrt
-  `main.c` hooks) to each OTA build until then; each goes quiet when the checkout has it.
+  `src/openmv_ota/data/firmware_carry/` (micropython#19619, #19658, #19752, #19775, the stm32
+  flash D-cache fix and openmv's mimxrt `main.c` hooks) to each OTA build until then; each goes
+  quiet when the checkout has it.
 - **Pre-launch cleanup** — revoke the test OTA tokens used for board bring-up; log the
   client out on the HIL nodes (`~/cloudtest/xdg`, the AE3's `~/.config/openmv-ota`).
 
@@ -57,14 +58,6 @@ budget for now; these are the free/cheap passes to run first, in order.
   first use. The HIL RT1062 is an earlier unit (nothing answers at 0x50-0x57), so the backend
   has run only against a fake bus. Run its set/get/power-cycle round trip on a v6 unit, and put
   one on the fleet.
-- **The N6 resets on byte writes to its backup SRAM** — `machine.mem_backup(0)` there is a byte
-  memoryview, and slice writes through it reset the board within 200 writes, while word stores
-  never did. `openmv_backup` stores words. Report it upstream, with the measurement.
-- **The OpenMV Cam M7's first erase reads back unerased** — on openmv master the first erase of
-  its slot reads back unerased at offset 0 (`erase verify failed at 0`), and the attempt after it
-  installs. Flash faults are retried now, so the install goes through, but the cause is not
-  known; a stale D-cache line over the XIP alias (read just before by the blank probe) is the
-  first thing to rule out.
 - **Left from the 2026-11 security review** (low severity, each needs a design call):
   - On firmware without `machine.mem_backup` (and in recovery) the install hold is still the
     FAT file, which writes nothing while a watchdog is armed.
@@ -92,8 +85,6 @@ budget for now; these are the free/cheap passes to run first, in order.
     `min_stub` set. Nothing sets `min_stub` today.
   - The publish counter a platform build signs comes from the server and is only bounded
     (below 2**48). Record it in the project ledger and refuse a jump.
-  - Keys minted before 2026-11 keep their 2048-round encryption until rewritten: add a
-    `keys rewrap`.
   - A publisher's upload is held in memory whole: about 1.7 GiB a request at the default
     caps (an instance checks `max_concurrent_publishes`, 2, at once). Stream it to disk.
   - A `manage` token can admin-bind a camera id nobody registered; the owner's registration

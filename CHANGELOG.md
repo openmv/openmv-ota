@@ -6,6 +6,15 @@ follow [Semantic Versioning](https://semver.org/spec/v2.0.0.html).
 
 ## [Unreleased]
 
+### Added
+
+- **`project keys rewrap`.** Keys minted before 2026-11 sit encrypted at the library's 2048
+  PBKDF2 rounds, against the 600 000 the tool has written since. `rewrap` writes each again at
+  600 000, the same key under the same passphrase, opening every one before it writes any, and
+  writes the key backup again too (replacing the old one, which holds the same keys at the old
+  count). `project keys status` counts the keys still at fewer rounds. `keykeeper rewrap` does
+  the same for a keykeeper ring made before then.
+
 ### Changed
 
 - **The update server's image installs pinned versions.** `server/deploy/requirements.txt` pins
@@ -37,6 +46,20 @@ follow [Semantic Versioning](https://semver.org/spec/v2.0.0.html).
   the stub booted that slot and wrong when it refused it: then the spent trial ran on every
   boot. boot.py now reads the stub's boot journal, and follows the record past its budget only
   when the stub booted a slot.
+- **The OpenMV Cam M7's first erase of a slot reads back erased.** Its install failed once at
+  `erase verify failed at 0` and went through on the next attempt. The M7 reads its internal
+  flash through the D-cache, and MicroPython left the cache alone when it erased or wrote the
+  flash, so the installer's verify read back the bytes its blank probe had cached before the
+  erase. An OTA firmware build now carries the fix (the stm32 port invalidates the cache over a
+  sector it erased and a range it wrote) to every STM32 board with a D-cache, until openmv's
+  MicroPython fork has it.
+- **A slice write to the N6's backup memory no longer resets it.** A slice write through
+  `machine.mem_backup()`'s memoryview wrote the slice's length back into the memoryview object,
+  which on the N6 is in memory-mapped flash, and the next soft reset became a hard one: 9 of 13
+  runs on the bench, against 0 of 7 for the same writes through a memoryview on the heap.
+  `openmv_backup` stores words with `machine.mem32` and was never affected; an app's own slice
+  writes were. An OTA firmware build now carries micropython#19658, which leaves the object
+  alone when the length does not change.
 
 ## [1.0.13] - 2026-12-04
 
