@@ -489,6 +489,15 @@ int port_wdt_start(uint32_t id, uint32_t timeout_ms) {
     return 0;
 }
 
+void port_wdt_kick(void) {
+    WDT_CTRL_Type *wdt = (WDT_CTRL_Type *) WDT_HP_CTRL_BASE;
+    if (wdt->WDT_WDOGCONTROL & WATCHDOG_CTRL_RESEN) {
+        wdt_unlock(wdt);
+        wdt_feed(wdt, wdt->WDT_WDOGLOAD);       // the count it was armed with, from the top
+        wdt_lock(wdt);
+    }
+}
+
 // ---- Jump --------------------------------------------------------------------
 
 void port_jump(uint32_t addr) {
