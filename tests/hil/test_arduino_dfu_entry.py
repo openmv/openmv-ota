@@ -278,6 +278,59 @@ def test_await_boot_sees_a_fresh_marker(monkeypatch):
     assert ota_cycle._await_boot("ARDUINO_PORTENTA_H7", budget=30) is True
 
 
+def _clocked(monkeypatch, raw):
+    class Cap:
+        pass
+    cap = Cap()
+    cap.raw = raw
+    clock = [0.0]
+    monkeypatch.setattr(ota_cycle, "_CAP", cap)
+    monkeypatch.setattr(ota_cycle.time, "time", lambda: clock[0])
+    monkeypatch.setattr(ota_cycle.time, "sleep", lambda s: clock.__setitem__(0, clock[0] + s))
+
+
+# Before the mark, the old firmware's last boot; after it, its soft reboot as the CLI drives it into
+# DFU, then the stub installing the new firmware and that firmware's boot -- all before the wait.
+_FLASHED = ["INFO openmv_ota: boot: ready, running app",
+            "INFO openmv_ota: boot: ready, running app",
+            "stub: installing slot 0x00000001",
+            "stub: boot normal",
+            "INFO openmv_ota: boot: ready, running app"]
+
+
+def test_await_boot_takes_a_boot_that_came_before_the_call(monkeypatch):
+    """The OPENMV4P and the AE3 boot the new firmware before the flash command returns, so the
+    wait counts from the flash's mark, not from its own call."""
+    _clocked(monkeypatch, list(_FLASHED))
+    assert ota_cycle._await_boot("OPENMV4P", budget=180, since=1,
+                                 after="stub: installing slot") is True
+    assert ota_cycle.time.time() == 0.0, "a boot already there must not cost a single poll"
+
+
+def test_await_boot_skips_the_old_firmwares_reboots_before_the_install(monkeypatch):
+    """A soft reboot of the old firmware after the mark is not the new firmware's boot."""
+    _clocked(monkeypatch, _FLASHED[:2])
+    assert ota_cycle._await_boot("OPENMV4P", budget=10, since=1,
+                                 after="stub: installing slot") is False
+
+
+def test_await_boot_waits_for_the_boot_after_an_install(monkeypatch):
+    raw = _FLASHED[:3]
+    _clocked(monkeypatch, raw)
+    tick = ota_cycle.time.sleep
+    monkeypatch.setattr(ota_cycle.time, "sleep", lambda s: tick(s) or raw.append(_FLASHED[4]))
+    assert ota_cycle._await_boot("OPENMV4P", budget=10, since=1,
+                                 after="stub: installing slot") is True
+
+
+def test_the_factory_flash_waits_from_its_mark_for_the_boot_after_the_install():
+    body = _body("_flash_dfu_cli")
+    end = body.index("showed no boot")
+    call = body[body.rindex("_await_boot(", 0, end):end]
+    assert "since=_FLASH_MARK" in call
+    assert 'after="stub: installing slot"' in call
+
+
 def test_bench_app_reports_a_keyboardinterrupt_death():
     """The app must not die silently when the harness Ctrl-C's it -- that silence is what made a
     perfectly healthy board look hung."""

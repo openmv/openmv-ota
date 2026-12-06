@@ -2545,7 +2545,13 @@ def _flash_dfu_cli(board, bad_romfs=False):
     # off USB the whole time. Probing the CDC then reads as a board that vanished, and the probe's
     # power cycle cuts the stub off mid-work. Watch the UART for the firmware's own boot first;
     # a board that never gets there falls through to the probe as before.
-    if _has_stub(board) and _CAP is not None and not _await_boot(board, budget=180):
+    #
+    # The flash command can return after that boot: on the OPENMV4P and the AE3 it does on every
+    # flash, and a wait that counted from here then spent its whole 180 s (13 times a run on the
+    # 4P). So count from the flash's mark, and take the first boot after the stub installs: the
+    # firmware's soft reboots while the CLI drives it into DFU come before any install.
+    if _has_stub(board) and _CAP is not None and not _await_boot(
+            board, budget=180, since=_FLASH_MARK, after="stub: installing slot"):
         log("flash: %s showed no boot on its UART within 180 s of the factory flash" % board)
     _ensure_cdc(board)                       # POST-flash: allow_erase stays False -- never wipe the golden just written
 
@@ -2674,7 +2680,7 @@ def _msc_disk(budget=75):
         time.sleep(3)
 
 
-def _await_boot(board, marker="boot: ready", budget=150):
+def _await_boot(board, marker="boot: ready", budget=150, since=None, after=None):
     """Wait for the board to boot by WATCHING ITS UART, touching nothing. True once seen.
 
     Prefer this to _await_cdc wherever the app is supposed to keep running. An mpremote probe is not
@@ -2685,14 +2691,22 @@ def _await_boot(board, marker="boot: ready", budget=150):
     board or a bad image; left alone, the same board reached `app: network up` 5.2 s later and ran
     the OTA loop indefinitely.
 
+    Only lines from the call on count, not a previous boot's. `since` counts from that index of the
+    capture instead, for a boot that can land before the call; `after` then takes only a marker that
+    follows the first line holding it, which tells that boot from an older one in the same stretch.
+
     Falls back to the CDC probe only when there is no capture to watch (a board with no cov_uart).
     """
     if _CAP is None:
         return _await_cdc(board, budget=budget)
-    seen = len(_CAP.raw)                     # only lines from HERE count, not a previous boot's
+    seen = len(_CAP.raw) if since is None else since
     deadline = time.time() + budget
     while time.time() < deadline:
-        if any(marker in ln for ln in _CAP.raw[seen:]):
+        lines = _CAP.raw[seen:]
+        if after is not None:
+            start = next((i for i, ln in enumerate(lines) if after in ln), None)
+            lines = [] if start is None else lines[start + 1:]
+        if any(marker in ln for ln in lines):
             return True
         time.sleep(2)
     return False
