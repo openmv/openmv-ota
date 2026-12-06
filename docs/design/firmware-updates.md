@@ -46,8 +46,12 @@ Status: **built on every stub board** (design approved 2026-10-20).
    source offset, size, decompressed size, format, hash*. The stub is a loader:
    it decompresses bytes to an address and checks only that the destination lies
    inside the install window its board config allows. It does not know what the
-   bytes are (main firmware, second core, Wi-Fi blob…). `boot.py` hashes only the
-   filesystem (`body_sha256`); the stub hashes only the blobs it installs.
+   bytes are (main firmware, second core, Wi-Fi blob…). The stub hashes the blobs
+   it installs, and the filesystem (`body_sha256`) of the slot it is about to boot:
+   a slot whose filesystem does not verify is not booted (an install a reset cut
+   short mid-erase leaves the slot's trailer and blobs over an erased filesystem,
+   and `boot.py`, which hashes it too, would mount the other slot's app on that
+   slot's firmware). The slot after it is a repair.
 8. **Decisions stay in `boot.py`.** The stub reads two existing marks in a slot's
    status sector — *pending* (trial requested) and *confirmed* — plus the attempt
    marks. Its whole rule: boot the pending slot with
@@ -263,7 +267,11 @@ Last 4 KiB of the firmware area, written after all components are installed.
   attempt and installed — and the stub and the firmware carry independently
   updated copies of those constants. Measured on the bench: a firmware built with
   `max_attempts = 3` refused the slot a stub built with 20 had just installed and
-  mounted the *other* slot's app over its firmware.
+  mounted the *other* slot's app over its firmware. Not when the stub booted no
+  slot: its newest boot-journal entry says so (slot 0xFF), and the record then
+  still names the slot it installed last, which the stub has since refused too.
+  Following it would mount a spent trial on every boot; the choice runs as usual
+  instead.
 - Versions: the stub identifies components by hash only and never reads a
   firmware version. The running firmware knows its own version as today
   (`omv.version_string()`, `os.uname()`) and reports it in the check-in; the

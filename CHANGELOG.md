@@ -6,6 +6,15 @@ follow [Semantic Versioning](https://semver.org/spec/v2.0.0.html).
 
 ## [Unreleased]
 
+### Added
+
+- **`project keys rewrap`.** Keys minted before 2026-11 sit encrypted at the library's 2048
+  PBKDF2 rounds, against the 600 000 the tool has written since. `rewrap` writes each again at
+  600 000, the same key under the same passphrase, opening every one before it writes any, and
+  writes the key backup again too (replacing the old one, which holds the same keys at the old
+  count). `project keys status` counts the keys still at fewer rounds. `keykeeper rewrap` does
+  the same for a keykeeper ring made before then.
+
 ### Changed
 
 - **The update server's image installs pinned versions.** `server/deploy/requirements.txt` pins
@@ -30,6 +39,25 @@ follow [Semantic Versioning](https://semver.org/spec/v2.0.0.html).
   was minted for (`exp.member.mac`, the member 16 hex digits of a hash of the token, signed
   with it), and the relay counts a member's sockets. Each website member has a token of their
   own, so the website needs no change.
+- **A slot whose app does not verify is no longer booted.** The boot stub on the Arduino GIGA,
+  Portenta H7 and Nicla Vision checked a slot's trailer and the firmware it installed, never the
+  app body boot.py mounts. An install a reset cut short mid-erase leaves the slot's trailer and
+  firmware over an erased app, so the stub booted that slot's firmware, boot.py refused its app
+  and mounted the other slot's app on it (seen once on the GIGA). The stub now hashes the app of
+  the slot it is about to boot, on every board where the slot cipher did not already, and boots
+  the other slot's firmware instead (a repair). A new HIL scenario, `body_corrupt`, erases the
+  booted slot's app from the camera and expects the repair, on those three boards and the N6.
+- **boot.py no longer mounts a spent trial the stub refused.** When the stub boots no slot it
+  jumps to the firmware its install record names, and the record still names the slot it
+  installed last. boot.py followed the record past its own attempt budget, which is right when
+  the stub booted that slot and wrong when it refused it: then the spent trial ran on every
+  boot. boot.py now reads the stub's boot journal, and follows the record past its budget only
+  when the stub booted a slot.
+- **A publish no longer holds its upload in memory.** The server read the image and every
+  delta into memory to check them, about 1.7 GiB a publish at the default caps (the image and
+  32 deltas), and an instance checks two at once. It now measures, inflates, hashes and stores
+  each part from the temporary file the upload is spooled to, a MiB at a time
+  (`ArtifactStorage.put_file`).
 - **The OpenMV Cam M7's first erase of a slot reads back erased.** Its install failed once at
   `erase verify failed at 0` and went through on the next attempt. The M7 reads its internal
   flash through the D-cache, and MicroPython left the cache alone when it erased or wrote the

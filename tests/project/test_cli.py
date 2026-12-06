@@ -2,6 +2,8 @@
 
 from __future__ import annotations
 
+import pytest
+
 from openmv_ota.cli import main
 from openmv_ota.project import project as proj
 
@@ -341,6 +343,126 @@ def test_keys_restore_missing_backup(tmp_path, make_firmware, make_sdk, capsys):
     root = _new_real_keys(tmp_path, make_firmware, make_sdk)
     rc = main(["project", "keys", "restore", str(tmp_path / "nope.bin"), str(root)])
     assert rc == 2 and "can't read backup" in capsys.readouterr().err
+
+
+# --- keys rewrap ---------------------------------------------------------------
+
+def _keys_on_disk(root, passphrase):
+    """{file name: (KDF rounds, the key inside)} for every PEM in keys/private."""
+    from cryptography.hazmat.primitives import serialization
+
+    from openmv_ota.ota.keys import load_private_key_pem, pem_kdf_rounds
+    out = {}
+    for p in sorted(proj.ProjectPaths(root).private_keys_dir.glob("*.pem")):
+        key = load_private_key_pem(p.read_bytes(), passphrase)
+        out[p.name] = (pem_kdf_rounds(p.read_bytes()), key.private_bytes(
+            serialization.Encoding.DER, serialization.PrivateFormat.PKCS8,
+            serialization.NoEncryption()))
+    return out
+
+
+def test_keys_rewrap_re_encrypts_keys_written_at_fewer_rounds(tmp_path, make_firmware, make_sdk,
+                                                              capsys, monkeypatch):
+    """Keys minted before 2026-11 sit at the library's 2048 rounds. `rewrap` writes them again at
+    the tool's count, the same keys under the same passphrase, and the backup with them: the old
+    backup is those keys at the old count, so it is replaced, not kept beside them."""
+    from openmv_ota.ota import keys as K
+    from openmv_ota.project import keybackup
+    root = _new_real_keys(tmp_path, make_firmware, make_sdk)       # written at 1000 rounds
+    before = _keys_on_disk(root, "vault passphrase")
+    monkeypatch.setattr(K, "KDF_ROUNDS", 2000)                     # ...which is now too few
+    capsys.readouterr()
+    assert main(["project", "keys", "status", str(root)]) == 0
+    assert "(%d at the old KDF rounds: `project keys rewrap`)" % len(before) in \
+        capsys.readouterr().out
+
+    assert main(["project", "keys", "rewrap", "--key-passphrase-file",
+                 str(tmp_path / "kp.txt"), str(root)]) == 0
+    out = capsys.readouterr().out
+    assert "Re-encrypted %d private key(s) at 2000 PBKDF2 rounds" % len(before) in out
+    assert "Replace every copy of the old backup" in out and "kept as" not in out
+    after = _keys_on_disk(root, "vault passphrase")
+    assert {n: r for n, (r, _k) in after.items()} == {n: 2000 for n in before}
+    assert {n: k for n, (_r, k) in after.items()} == {n: k for n, (_r, k) in before.items()}
+    private = proj.ProjectPaths(root).private_keys_dir
+    backed = keybackup.unpack_keys((root / "keys-backup.bin").read_bytes())
+    assert all(backed[p.name] == p.read_bytes() for p in private.glob("*.pem"))
+    assert not list(private.glob("keys-backup-*.bin"))
+
+    assert main(["project", "keys", "rewrap", str(root)]) == 0     # nothing left: no passphrase
+    assert "already at 2000 PBKDF2 rounds" in capsys.readouterr().out
+    assert main(["project", "keys", "status", str(root)]) == 0
+    assert "old KDF rounds" not in capsys.readouterr().out
+
+
+def test_a_project_with_no_private_keys_has_none_to_rewrap(tmp_path):
+    from openmv_ota.project import keys as keys_mod
+    assert keys_mod.weak_key_files(tmp_path) == []
+
+
+def test_keys_rewrap_writes_nothing_unless_every_key_opens(tmp_path, make_firmware, make_sdk,
+                                                           capsys, monkeypatch):
+    from openmv_ota.ota import keys as K
+    root = _new_real_keys(tmp_path, make_firmware, make_sdk)
+    private = proj.ProjectPaths(root).private_keys_dir
+    saved = {p.name: p.read_bytes() for p in private.glob("*.pem")}
+    monkeypatch.setattr(K, "KDF_ROUNDS", 2000)
+    wrong = tmp_path / "wrong.txt"
+    wrong.write_text("not the passphrase")
+    rc = main(["project", "keys", "rewrap", "--key-passphrase-file", str(wrong), str(root)])
+    assert rc == 1 and "doesn't open with this passphrase: no key was rewritten" in \
+        capsys.readouterr().err
+    assert {p.name: p.read_bytes() for p in private.glob("*.pem")} == saved
+
+
+def test_keys_rewrap_of_a_dev_project_writes_no_backup(tmp_path, make_firmware, make_sdk, capsys,
+                                                       monkeypatch):
+    from openmv_ota.ota import keys as K
+    rc, root, _ = _new(tmp_path, make_firmware, make_sdk, "--ota")  # --dev
+    assert rc == 0
+    monkeypatch.setattr(K, "KDF_ROUNDS", 2000)
+    capsys.readouterr()
+    assert main(["project", "keys", "rewrap", str(root)]) == 0
+    out = capsys.readouterr().out
+    assert "Re-encrypted" in out and "Rewrote" not in out
+    assert not (root / "keys-backup.bin").exists()
+
+
+@pytest.mark.parametrize("old", ["junk", "other keys", "another key", "other payload keys"])
+def test_keys_rewrap_keeps_a_backup_of_other_keys(tmp_path, make_firmware, make_sdk, capsys,
+                                                  monkeypatch, old):
+    """Only a backup of the very keys rewrapped is replaced; anything else is kept, as
+    `keys backup` keeps it."""
+    from openmv_ota.ota import ES256, algorithm_for
+    from openmv_ota.ota import keys as K
+    from openmv_ota.project import keybackup
+    root = _new_real_keys(tmp_path, make_firmware, make_sdk)
+    files = keybackup.unpack_keys((root / "keys-backup.bin").read_bytes())
+    pem = next(n for n in files if n.endswith(".pem"))
+    blob = {
+        "junk": b"not a backup",
+        "other keys": keybackup.pack_keys({pem: files[pem]}),
+        "another key": keybackup.pack_keys({**files, pem: K.private_key_pem(
+            K.generate_private_key(algorithm_for(ES256)), "vault passphrase")}),
+        "other payload keys": keybackup.pack_keys({**files, "payload-keys.bin": b"other"}),
+    }[old]
+    (root / "keys-backup.bin").write_bytes(blob)
+    monkeypatch.setattr(K, "KDF_ROUNDS", 2000)
+    capsys.readouterr()
+    assert main(["project", "keys", "rewrap", "--key-passphrase-file",
+                 str(tmp_path / "kp.txt"), str(root)]) == 0
+    (kept,) = proj.ProjectPaths(root).private_keys_dir.glob("keys-backup-*.bin")
+    assert kept.read_bytes() == blob and "kept as %s" % kept in capsys.readouterr().out
+
+
+def test_a_backup_whose_key_does_not_open_is_not_the_same_keys(tmp_path, make_firmware, make_sdk):
+    from openmv_ota.project import keybackup
+    root = _new_real_keys(tmp_path, make_firmware, make_sdk)
+    files = keybackup.unpack_keys((root / "keys-backup.bin").read_bytes())
+    pem = next(n for n in files if n.endswith(".pem"))
+    other = keybackup.pack_keys({**files, pem: b"-----BEGIN ENCRYPTED PRIVATE KEY-----"})
+    assert proj._same_keys(other, files, "vault passphrase") is False
+    assert proj._same_keys(keybackup.pack_keys(files), files, "vault passphrase") is True
 
 
 def test_show(tmp_path, make_firmware, make_sdk, capsys):

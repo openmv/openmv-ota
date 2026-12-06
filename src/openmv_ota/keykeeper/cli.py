@@ -38,7 +38,9 @@ def register(parser: argparse.ArgumentParser) -> None:
                              ("chain", cmd_chain, "print the chain of public keys (JSON)"),
                              ("pin", cmd_pin, "print the pin a publisher starts from"),
                              ("rotate", cmd_rotate, "emergency rotation: new keys in effect now"),
-                             ("restore", cmd_restore, "put a backup back into an empty directory")):
+                             ("restore", cmd_restore, "put a backup back into an empty directory"),
+                             ("rewrap", cmd_rewrap, "re-encrypt keys written at fewer KDF rounds "
+                                                    "than the tool writes now (pre-2026-11)")):
         p = sub.add_parser(name, help=text)
         p.add_argument("--dir", help="where the keys live (default $%s or ./keykeeper)" % DIR_VAR)
         p.add_argument("--passphrase-file", help="file holding the keys' passphrase "
@@ -144,6 +146,25 @@ def cmd_restore(args) -> int:
           "against the chain." % (ring.root, gens[0].key_id, gens[-1].key_id))
     print("It verifies from this pin; publishers must already hold it:")
     print("  %s" % gens[0].pin())
+    return 0
+
+
+def cmd_rewrap(args) -> int:
+    from openmv_ota.ota.keys import KDF_ROUNDS
+
+    from .ring import KeykeeperError
+    ring = _ring(args)
+    try:
+        names = ring.rewrap()
+    except KeykeeperError as e:
+        return _fail(e)
+    if not names:
+        print("Every keykeeper key in %s is already at %d PBKDF2 rounds." % (ring.root, KDF_ROUNDS))
+        return 0
+    print("Re-encrypted %d keykeeper key(s) at %d PBKDF2 rounds, under the same passphrase: %s"
+          % (len(names), KDF_ROUNDS, ", ".join(names)))
+    print("Take a new backup (GET /v1/backup) and replace the old ones: they hold these keys at "
+          "the old rounds.")
     return 0
 
 
