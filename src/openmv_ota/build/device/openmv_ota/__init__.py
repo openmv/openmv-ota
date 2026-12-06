@@ -1563,25 +1563,34 @@ async def _flush_all(budget_ms):  # pragma: no cover  (device: asyncio)
 _EXHAUSTED_FLUSH_MS = 3000  # the log can't get out over an exhausted stack anyway: try briefly
 
 
+def _reset_after_log():  # pragma: no cover  (device: reset)
+    """``machine.reset()``, once the last log line has left the UART. A reset cuts a transmit in
+    flight and the FIFO holds tens of bytes, so the line before it was lost: the RT1060 printed
+    no `run: fresh-heap reboot` line at all, only its first byte before the stub's banner. The
+    installer's own reboot settles the same way (``installer._reset``)."""
+    import time  # hil-residual: device module, imported where it is used
+    import machine  # hil-residual: same
+    time.sleep_ms(50)  # hil-residual: bare settle (drains the logger's UART FIFO before reset)
+    machine.reset()  # hil-residual: terminal reset (no post-reset witness)
+
+
 async def _reboot_exhausted():  # pragma: no cover  (device: reset)
     """The network stack stayed out of memory after a rebuild: reboot, the one thing that frees
     a wedged module's buffers along with the heap. Says why first (see _exhausted_step)."""
     log.warning("run: network stack out of memory after a rebuild; rebooting")  # hil-residual: field diagnostic -- an exhausted stack has no bench scenario
     await _flush_all(_EXHAUSTED_FLUSH_MS)  # hil-residual: bounded flush, as for the fresh-heap reboot
     quiet_all()  # hil-residual: host-tested (quiet_all); the camera surviving the reset is the witness
-    import machine  # hil-residual: device module, imported where it is used
-    machine.reset()  # hil-residual: terminal reset (no post-reset witness)
+    _reset_after_log()  # hil-residual: terminal reset (no post-reset witness)
 
 
 async def _reboot_for_install():  # pragma: no cover  (device: reset)
     """Restart so the BOOT check-in installs the offered update from a fresh heap (see
     _InstallGate). Pushes the log out first (bounded) so the line below reaches the cloud
     console: a device that reboots for an update and then does not take it must say so."""
-    import machine  # hil-residual: import ahead of the field-diagnostic line below (no fleet marker)
     log.warning("run: fresh-heap reboot; the boot check-in installs the update")  # HIL witness (run.fresh_heap, late_offer) + the cloud console's record of why the device rebooted
     await _flush_all(_REBOOT_FLUSH_MS)  # hil-residual: bounded log flush (the app keeps running meanwhile)
     quiet_all()  # hil-residual: host-tested (quiet_all); the camera surviving the reset is the witness
-    machine.reset()  # hil-residual: terminal reset (no post-reset witness)
+    _reset_after_log()  # hil-residual: terminal reset (no post-reset witness)
 
 
 def _resolve_clock(ntp_host):  # pragma: no cover  (device: RTC + network)
