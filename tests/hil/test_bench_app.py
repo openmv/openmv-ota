@@ -138,3 +138,30 @@ def test_a_fresh_golden_drops_the_hold_before_run(net):
     token = repr(ota_cycle._GOLDEN_RUN)
     assert "if _run != %s:" % token in src and "_f.write(%s)" % token in src
     assert src.index("_os.remove('/flash/openmv-ota-hold.txt')") < src.index("network up, starting run()")
+
+
+@pytest.mark.parametrize("app", ["confirm", "wdt", "wdt_bite"])
+def test_every_app_reads_its_reset_cause_through_openmv_wdt(app):
+    """machine.reset_cause() reads 0 on every boot of an Arduino board (the bootloader clears the
+    chip's flags), which made the fleet's `app.wdt_reset` forbid blind there."""
+    src = ota_cycle.bench_main_py("ARDUINO_GIGA", "wifi", app=app)
+    assert "_w.reset_cause()" in src and "_m.reset_cause()" not in src
+
+
+def test_the_bite_app_counts_a_bite_only_after_its_own_note():
+    """On an Arduino board the harness's hard reset of an armed app reads as a bite as well (the
+    mark cannot tell them apart), and on a watchdog cause alone the app skipped its test. Its own
+    note, set before it arms, is what says this boot follows its own bite."""
+    src = ota_cycle.bench_main_py("ARDUINO_GIGA", "wifi", app="wdt_bite")
+    body = src.split("openmv_backup, openmv_wdt, time")[1]
+    assert "openmv_wdt.reset_cause() == 3 and openmv_backup.get('hil_bite')" in body
+    assert body.index("openmv_backup.delete('hil_bite')") < body.index("wdt BIT")
+    test = body.split("await asyncio.sleep_ms(20)\n", 1)[1]                   # past the recovery loop
+    assert test.index("openmv_backup.set('hil_bite', True)") < test.index("openmv_wdt.start()")
+    assert test.index("openmv_wdt.start()") < test.index("wdt STOP feeding")
+
+
+def test_the_arduino_boards_run_the_bite():
+    for board in ("ARDUINO_GIGA", "ARDUINO_PORTENTA_H7", "ARDUINO_NICLA_VISION"):
+        scs = ota_cycle.regression_scenarios(board, ota_cycle.BOARDS[board]["network"])
+        assert scs.index("watchdog_recover") < scs.index("watchdog_bite"), board

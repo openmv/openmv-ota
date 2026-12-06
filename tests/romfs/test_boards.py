@@ -135,11 +135,13 @@ def test_the_stm32h7_boards_share_one_stub_layout():
         else:
             assert drops == {}, name
     # the boards whose OTA firmware stopped fitting when the firmware's TFLM library grew
-    # (2026-11): the firmware's own small op set, and on the M7 one decoder besides
+    # (2026-11): the firmware's own small op set, and on the M7 one decoder besides -- and
+    # two more on the M7 once its frozen code grew 80 bytes past it again (2026-12-06)
     small = {n for n in B.board_names() if B.get_board(n).ota_firmware_small_tflm}
     assert small == {"OPENMV3", "OPENMV4P", "OPENMVPT", "ARDUINO_PORTENTA_H7", "ARDUINO_GIGA"}
     assert B.get_board("OPENMV3").ota_firmware_drops == {
-        "IMLIB_ENABLE_DATAMATRICES": "find_datamatrices"}
+        "IMLIB_ENABLE_DATAMATRICES": "find_datamatrices",
+        "IMLIB_ENABLE_FIND_DISPLACEMENT": "find_displacement", "IMLIB_ENABLE_FIND_LBP": "find_lbp"}
     # the M4 was 88 bytes over once the boot script reset the import path
     assert B.get_board("OPENMV2").ota_firmware_drops == {"IMLIB_ENABLE_LENS_CORR": "lens_corr"}
     # the AE3's main core, 9 KB over once openmv master took ml_ops and a ulab update (2026-11-28),
