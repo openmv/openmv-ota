@@ -372,6 +372,14 @@ int port_wdt_start(uint32_t id, uint32_t timeout_ms) {
     return 0;
 }
 
+void port_wdt_kick(void) {
+    // Only a WDOG1 that runs: one the stub never armed may have its clock gated off.
+    if ((CCM->CCGR3 & CCM_CCGR3_CG8_MASK) && (WDOG1->WCR & WDOG_WCR_WDE_MASK)) {
+        WDOG1->WSR = 0x5555;
+        WDOG1->WSR = 0xAAAA;
+    }
+}
+
 // ---- Jump --------------------------------------------------------------------
 
 __attribute__((naked, noreturn)) static void jump_to(uint32_t vectors) {

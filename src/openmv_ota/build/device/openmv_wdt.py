@@ -98,15 +98,28 @@ WDT_ID = None
 # sleep (the IWDG keeps counting through it) AND must feed reliably enough that a starve is impossible.
 # Non-stm32 ports are unaffected -- their WDT(0) is the deep-sleep-safe WDOG / alif WDT, not an IWDG.
 ALLOW_STM32_IWDG = False
-# THE BOOT STUB'S WATCHDOG (boards with a boot stub, e.g. the N6). Set STUB_TIMEOUT_MS to a non-zero
-# value and the signed release tells the stub to arm this watchdog before it jumps to the firmware, so
-# the whole boot and the app are covered -- on trial boots and normal ones alike. It is a SECOND
-# watchdog, not the WWDG above: the WWDG cannot span a boot (its 167 ms window and reset-on-boot make
-# it a feed-every-few-ms discipline), while the IWDG keeps running once started. Ids follow
-# machine.WDT: 0 is the IWDG on stm32. The caveats on the IWDG above apply in full: it survives
-# machine.reset() and cannot be stopped, so a device that deep-sleeps must leave this 0, and
-# ``feed()`` must run before STUB_TIMEOUT_MS elapses from the moment the stub jumps -- including the
-# time boot.py and your setup take. machine.WDT(0, timeout) over it only changes the timeout.
+# THE BOOT STUB'S WATCHDOG (boards with a boot stub: the N6, AE3, RT1060 and the H7 boards). Set
+# STUB_TIMEOUT_MS to a non-zero value and the signed release tells the stub to arm this watchdog
+# just before it jumps to the firmware, so it times the firmware from its first instruction -- the
+# whole boot, your setup and your app, on trial boots and normal ones alike. A trial that hangs
+# anywhere is reset into its next attempt, and when its attempts run out the stub boots the slot
+# it came from. It is a SECOND watchdog, not the one above: the WWDG cannot span a boot (its
+# 167 ms window and reset-on-boot make it a feed-every-few-ms discipline). Ids follow machine.WDT:
+# 0 is the IWDG on stm32, WDOG1 on the RT1060, the HP core's WDT on the AE3 (the last two are the
+# same watchdog WDT_ID above selects there, so start() just shortens it).
+#
+# NOTHING TO CALL. The firmware never arms it and only reloads one that runs: this module picks it
+# up at import (boot.py imports it first thing: within 1 s of the stub's jump on the bench boards,
+# 1.2 s on the AE3), boot.py reloads it between its steps, and from then on every feed() and every relax()
+# region reloads it too -- with ENABLED False as well. What is yours: feed() (or a relax() region)
+# at least once per STUB_TIMEOUT_MS, starting from boot.py's end -- your setup included, so wrap a
+# long network bring-up in relax(). A script stopped from the IDE feeds nothing, so the board
+# resets STUB_TIMEOUT_MS later: leave this 0 on a board you develop on.
+#
+# The build refuses a timeout under 5000 ms or over what the board's watchdog can count (32768 ms
+# on the H7 boards, 131072 on the N6, 128000 on the RT1060, 10737 on the AE3). The caveats on the
+# IWDG above apply in full on stm32: nothing stops it once armed, so a device that deep-sleeps
+# must leave this 0.
 STUB_WDT_ID = 0
 STUB_TIMEOUT_MS = 0
 # ARM THE WATCHDOG FOR AN OTA INSTALL, even when ENABLED is False. During an install WE own the
@@ -189,6 +202,14 @@ _stall_reload = 0      # what feed() reloads _stall_budget to (0 = no guard arme
 _stall_depth = 0       # stall_guard() nesting depth; the guard is torn down only at 0
 _reset = None          # pre-bound machine.reset, so the stall ISR allocates nothing
 
+# THE BOOT STUB'S WATCHDOG, when one runs (see STUB_TIMEOUT_MS). ``stub_wdt`` is the firmware's
+# C module for it, built in on a board with a boot stub; elsewhere, and on the host, there is none.
+try:
+    import stub_wdt as _stub_hw
+except ImportError:
+    _stub_hw = None
+_kick = None           # stub_wdt.kick while the stub's watchdog runs (see _stub_watch), else None
+
 
 # --- WHY THE BOARD RESET, WHERE THE CHIP CANNOT SAY ----------------------------------------------
 # On the Arduino boards (STM32H747) the bootloader clears the chip's reset flags before the
@@ -263,6 +284,8 @@ def feed():
     real work, so the guard needs no new call sites."""
     global _stall_budget
     _stall_budget = _stall_reload
+    if _kick is not None:
+        _kick()
     if _wdt is not None:
         _wdt.feed()  # pragma: no cover (device)  # hil-residual: watchdog-enabled feed; the bench runs ENABLED=False (opt-in), so _wdt stays None and this is skipped -- now exercised on HW by the watchdog HIL scenario (a passing run proves the armed path ran), but marker-less (no log line), so it stays a residual
 
@@ -274,7 +297,12 @@ def _tick(t):  # pragma: no cover (device)  # hil-residual-fn: watchdog-enabled 
     # relax(): feed only while the region still has budget.
     if _budget > 0:
         _budget -= 1
-        _feed()   # pre-bound method -- no attribute lookup, safe in a hard-IRQ callback
+        # Pre-bound callables -- no attribute lookup, safe in a hard-IRQ callback. Either may be
+        # None: the ticker runs for the stub's watchdog alone when ENABLED is False.
+        if _feed is not None:
+            _feed()
+        if _kick is not None:
+            _kick()
     # else: BUDGET SPENT -- stop feeding on purpose and let the watchdog bite. A region that has
     # run this long is not slow, it is stuck; a reset is the only way back (see RELAX_MAX_MS).
     # stall_guard(): count the ticks of no progress, reset at zero. _stall_reload == 0 means no
@@ -318,6 +346,8 @@ class _Relax:
         # allowance and reset a board that was still legitimately working.
         if self._ticks > _budget:
             _budget = self._ticks
+        if _kick is not None:                # the stub's watchdog: its ticker exists already
+            _kick()
         if _wdt is not None:  # pragma: no cover (device)  # hil-residual: watchdog-off guard (ENABLED=False on the bench -> body skipped)
             # Feed on the way in, so the region starts on a full window; the ISR takes it from
             # here. If the ticker is somehow missing (start() always makes it), make it now --
@@ -336,6 +366,8 @@ class _Relax:
             _depth = 0
         if _depth == 0:
             _budget = 0                      # region over -- the ISR must not feed past it
+            if _kick is not None:
+                _kick()
             if _wdt is not None:  # pragma: no cover (device)  # hil-residual: watchdog-off guard (ENABLED=False on the bench -> body skipped)
                 _wdt.feed()  # hil-residual: the caller gets a full window to resume its own feeding
         return False
@@ -538,3 +570,29 @@ def start():
             _start()  # hil-residual: the arm itself; witnessed on HW by the `wdt.armed` marker the watchdog scenario now requires
         except Exception as e:
             log_unavailable(e, "the app")  # hil-residual: emits `wdt: no usable watchdog`, but only on a port that HAS no usable watchdog -- the A/B bench boards all do, so no passing leg can witness it
+
+
+
+def stub_running():
+    """True while the boot stub's watchdog runs (see STUB_TIMEOUT_MS), so feed() reloads it."""
+    return _kick is not None
+
+
+def _stub_watch():
+    """Take over the boot stub's watchdog when one runs: reload it now, and from feed() and the
+    relax() ISR from here on. Runs at import -- boot.py imports this module first thing, and a
+    soft reset re-imports it -- so nothing has to remember to call it. ALLOCATES the ticker, so
+    it runs here and never inside a relax() region. A board without one keeps no ticker.
+    Running, it is a hardware watchdog armed like any other: the mark reset_cause() reads is
+    set for it too, after the last run's is read."""
+    global _kick
+    if _stub_hw is None or not _stub_hw.running():
+        return
+    _kick = _stub_hw.kick
+    _kick()
+    _boot_marked()
+    _mark(True)
+    _ticker_start()
+
+
+_stub_watch()

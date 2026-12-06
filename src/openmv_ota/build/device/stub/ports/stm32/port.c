@@ -897,6 +897,10 @@ int port_wdt_start(uint32_t id, uint32_t timeout_ms) {
     return (HAL_IWDG_Init(&h) == HAL_OK) ? 0 : -1;
 }
 
+void port_wdt_kick(void) {
+    IWDG->KR = 0xAAAAU;                     // reloads a running IWDG; one never started ignores it
+}
+
 // ---- Jump --------------------------------------------------------------------
 
 #if defined(STM32H7)

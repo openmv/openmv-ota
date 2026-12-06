@@ -83,7 +83,11 @@ Status: **built on every stub board** (design approved 2026-10-20).
     `openmv_cloud`, `openmv_recovery`, `openmv_se`) run inside the firmware and
     need nothing from the stub. A non-zero timeout makes the stub arm that watchdog before jumping,
     so the whole boot and the app are covered, on trial boots and normal ones
-    alike. The project's `openmv_wdt` today uses the WWDG (deep-sleep safe,
+    alike. *Done:* the firmware never arms it; the `stub_wdt` C module (built in on a
+    stub board) reads whether it runs and reloads it, `openmv_wdt` takes it over at import
+    (boot.py's first line), and `feed()` and the `relax()` ISR reload it from then on. The
+    stub reloads a watchdog already running while it installs and hashes. The build takes
+    id 0 only and a timeout from 5 s up to the board's `stub.wdt_max_ms`. The project's `openmv_wdt` today uses the WWDG (deep-sleep safe,
     but a 167 ms window on the N6 and cleared by reset), which cannot span a boot;
     an IWDG keeps running once started, and whether it freezes in stop/standby is
     a per-chip option byte — a deep-sleeping product leaves it off. `machine.WDT()`

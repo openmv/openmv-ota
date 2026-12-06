@@ -531,6 +531,86 @@ def test_the_installer_arms_only_after_every_allocating_step():
     assert arm < write, "...and before the write, which is the point of no return"
 
 
+# --- the boot stub's watchdog ------------------------------------------------
+# The stub arms it before it jumps (openmv_wdt.STUB_TIMEOUT_MS); the firmware only reloads it,
+# through the stub_wdt C module. On the host there is no such module, so it is faked here.
+
+class _FakeStubWdt:
+    def __init__(self, running):
+        self.is_running, self.kicks = running, 0
+
+    def running(self):
+        return self.is_running
+
+    def kick(self):
+        self.kicks += 1
+
+
+def test_without_the_stub_module_nothing_is_taken_over():
+    assert _mod._stub_hw is None and _mod._kick is None
+    assert _mod.stub_running() is False
+
+
+def test_a_running_stub_watchdog_is_taken_over_at_import(monkeypatch):
+    hw, tickers = _FakeStubWdt(True), []
+    monkeypatch.setattr(_mod, "_stub_hw", hw)
+    monkeypatch.setattr(_mod, "_kick", None)
+    monkeypatch.setattr(_mod, "_ticker_start", lambda: tickers.append(1))
+    marks = []
+    monkeypatch.setattr(_mod, "_boot_marked", lambda: marks.append("read"))
+    monkeypatch.setattr(_mod, "_mark", lambda on: marks.append(on))
+    _mod._stub_watch()
+    assert _mod.stub_running() is True
+    assert hw.kicks == 1                     # reloaded the moment it is found
+    assert marks == ["read", True]           # a bite on a board that loses its reset flags reads as one
+    assert tickers == [1]                    # relax() needs the ISR: made here, never inside one
+
+
+def test_a_stub_watchdog_that_is_off_is_left_alone(monkeypatch):
+    hw, tickers = _FakeStubWdt(False), []
+    monkeypatch.setattr(_mod, "_stub_hw", hw)
+    monkeypatch.setattr(_mod, "_kick", None)
+    monkeypatch.setattr(_mod, "_ticker_start", lambda: tickers.append(1))
+    _mod._stub_watch()
+    assert _mod.stub_running() is False and hw.kicks == 0 and tickers == []
+
+
+def test_feed_reloads_the_stub_watchdog_with_the_app_watchdog_off(monkeypatch):
+    hw = _FakeStubWdt(True)
+    monkeypatch.setattr(_mod, "_kick", hw.kick)
+    monkeypatch.setattr(_mod, "_wdt", None)
+    _mod.feed()
+    _mod.feed()
+    assert hw.kicks == 2
+
+
+def test_relax_reloads_the_stub_watchdog_on_entry_and_exit(monkeypatch):
+    hw = _FakeStubWdt(True)
+    monkeypatch.setattr(_mod, "_kick", hw.kick)
+    monkeypatch.setattr(_mod, "_wdt", None)
+    monkeypatch.setattr(_mod, "_depth", 0)
+    monkeypatch.setattr(_mod, "_budget", 0)
+    with _mod.relax(1000):
+        assert hw.kicks == 1                 # a full window to start the region on
+        assert _mod._budget > 0              # the ISR has budget to feed it
+    assert hw.kicks == 2 and _mod._budget == 0
+
+
+def test_the_isr_feeds_whichever_watchdogs_run(monkeypatch):
+    """The ticker runs for the stub's watchdog alone when ENABLED is False (no app watchdog,
+    ``_feed`` None), and for both when the app armed one too."""
+    hw, app = _FakeStubWdt(True), []
+    monkeypatch.setattr(_mod, "_stall_reload", 0)
+    for feed, kick in ((None, hw.kick), (lambda: app.append(1), hw.kick), (lambda: app.append(1), None)):
+        monkeypatch.setattr(_mod, "_feed", feed)
+        monkeypatch.setattr(_mod, "_kick", kick)
+        monkeypatch.setattr(_mod, "_budget", 2)
+        _mod._tick(None)
+        assert _mod._budget == 1
+    assert hw.kicks == 2 and app == [1, 1]
+    monkeypatch.setattr(_mod, "_budget", 0)  # spent: neither is fed, the watchdogs may bite
+    _mod._tick(None)
+    assert hw.kicks == 2 and app == [1, 1]
 class _Backup:
     """openmv_backup's watchdog mark, as a fake."""
     def __init__(self, marked):

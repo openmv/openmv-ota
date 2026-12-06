@@ -1771,3 +1771,16 @@ def test_the_wrapper_manifest_includes_the_trimmed_copy(make_project):
                                      "OPENMV2", {})
     assert (tmp / "manifest.py").read_text().startswith(
         'include("%s")' % (tmp / "board_manifest.py").as_posix())
+
+
+def test_the_stub_wdt_module_goes_in_on_a_stub_board_only(tmp_path):
+    """``stub_wdt`` (the firmware's view of the watchdog the stub arms) is dropped into
+    ``modules/`` on a board with a boot stub, never clobbers a file already there, and is not
+    built on a board without one."""
+    from openmv_ota.build import firmware as fw
+    repo = tmp_path / "openmv"
+    assert fw._install_stub_wdt_module(repo, "OPENMV4") is None
+    dst = fw._install_stub_wdt_module(repo, "OPENMV_RT1060")
+    assert dst == repo / "modules" / "stub_wdt.c"
+    assert "MP_REGISTER_MODULE(MP_QSTR_stub_wdt" in dst.read_text()
+    assert fw._install_stub_wdt_module(repo, "OPENMV_N6") is None   # not clobbered

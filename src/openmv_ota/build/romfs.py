@@ -244,7 +244,7 @@ def _build_trailer(signer: _OtaSigner, p, body: bytes, system_info: dict,
         body_sha256=hashlib.sha256(body).digest(),
         certificate=signer.certificate,
         components=list(components),
-        **stub_settings(p.root),
+        **stub_settings(p.root, system_info["board"]),
     )
     trailer.signature = signer.backend.sign(signed_region(trailer))
     return pack_trailer(trailer)
@@ -272,12 +272,23 @@ def _module_setting(path: Path, name: str):
         return None
 
 
-def stub_settings(root: Path) -> dict:
+# The shortest stub watchdog the build accepts. boot.py takes it over within about a second of
+# the stub's jump on the bench boards (openmv_wdt.STUB_TIMEOUT_MS), and one boot step may run
+# a couple of seconds more unfed: a shorter window resets healthy boots.
+STUB_TIMEOUT_MIN_MS = 5000
+
+
+def stub_settings(root: Path, board: str | None = None) -> dict:
     """The boot stub's resources, from the project's device modules -- the one place a
     project configures them. ``openmv_log`` (``ENABLED``, ``UART``, ``BAUD``) picks the stub's
     debug UART; ``openmv_wdt`` (``STUB_WDT_ID``, ``STUB_TIMEOUT_MS``) the watchdog it arms
     before jumping. Ids are the firmware's ``machine.UART``/``machine.WDT`` numbering. Anything
-    unset or disabled leaves the trailer's field 0, which the stub reads as "none"."""
+    unset or disabled leaves the trailer's field 0, which the stub reads as "none".
+
+    For ``board``, the watchdog is checked against what the board's stub can arm: a board
+    without a stub gets none (the project's other boards may still want one), and an id other
+    than 0 or a timeout outside ``STUB_TIMEOUT_MIN_MS`` and the board's ``wdt_max_ms`` is
+    refused."""
     device = Path(root) / "device"
     log = device / "openmv_log.py"
     wdt = device / "openmv_wdt.py"
@@ -289,6 +300,17 @@ def stub_settings(root: Path) -> dict:
     timeout = _module_setting(wdt, "STUB_TIMEOUT_MS")
     wdt_on = isinstance(wdt_id, int) and not isinstance(wdt_id, bool) and \
         isinstance(timeout, int) and timeout > 0
+    if wdt_on and board is not None:
+        stub = boards_mod.get_board(board).stub
+        if stub is None:
+            wdt_on = False
+        elif wdt_id != 0:
+            raise BuildError("device/openmv_wdt.py: STUB_WDT_ID = %d, but %s's boot stub arms "
+                             "watchdog 0 only" % (wdt_id, board), exit_code=1)
+        elif not STUB_TIMEOUT_MIN_MS <= timeout <= stub.wdt_max_ms:
+            raise BuildError("device/openmv_wdt.py: STUB_TIMEOUT_MS = %d, but %s's boot stub "
+                             "takes %d to %d ms" % (timeout, board, STUB_TIMEOUT_MIN_MS,
+                                                    stub.wdt_max_ms), exit_code=1)
     return {
         "uart_en": 1 if uart_on else 0,
         "uart_id": uart if uart_on else 0,

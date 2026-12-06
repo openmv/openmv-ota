@@ -8,6 +8,16 @@ follow [Semantic Versioning](https://semver.org/spec/v2.0.0.html).
 
 ### Added
 
+- **The boot stub arms the watchdog a release asks for.** `STUB_TIMEOUT_MS` in
+  `device/openmv_wdt.py` was carried in every trailer and ignored. The stub now arms that
+  watchdog just before it jumps to the firmware, so it times the firmware's own startup,
+  `boot.py` and the app's setup too, and a trial that hangs anywhere in them is reset into its
+  next attempt. The firmware never arms it: `openmv_wdt` takes it over at import (within about
+  a second of the jump on the bench boards), and `feed()` and `relax()` reload it from then on,
+  with `ENABLED = False` too. The build refuses an id other than 0 and a timeout under 5 s or
+  over what the board's watchdog counts (10.7 s on the AE3, 32.7 s on the H7 boards, 128 s on
+  the RT1062, 131 s on the N6). Off by default.
+
 - **`openmv_wdt.reset_cause()` tells a watchdog bite on the Arduino boards.** The bootloader on
   the GIGA, Portenta H7 and Nicla Vision clears the chip's reset flags before the firmware runs,
   so `machine.reset_cause()` read 0 after every reset, a bite included; the fleet's check that no
