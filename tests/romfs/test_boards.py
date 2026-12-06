@@ -87,7 +87,8 @@ def test_the_ae3_stub_layout_spans_both_cores():
 
 def test_a_stub_coprocessor_window_and_record_are_validated():
     from openmv_ota.romfs import boards as B
-    base = {"origin": "0x80020000", "firmware_dest": "0x80028000", "firmware_max": "0x2F8000"}
+    base = {"origin": "0x80020000", "firmware_dest": "0x80028000", "firmware_max": "0x2F8000",
+            "wdt_max_ms": 10737}
     ok = B._stub("X", {**base, "coprocessor": {"dest": "0x80320000", "max": "0x15D000"},
                        "record": "0x8047D000"})
     assert (ok.coproc_dest, ok.coproc_max, ok.record_addr) == (0x80320000, 0x15D000, 0x8047D000)
@@ -168,7 +169,8 @@ def test_the_stm32h7_boards_share_one_stub_layout():
 
 def test_a_stub_text2_region_is_validated():
     from openmv_ota.romfs import boards as B
-    base = {"origin": "0x08040000", "firmware_dest": "0x08060000", "firmware_max": "0x19F000"}
+    base = {"origin": "0x08040000", "firmware_dest": "0x08060000", "firmware_max": "0x19F000",
+            "wdt_max_ms": 32768}
     ok = B._stub("X", {**base, "text2": {"dest": "0x08020000", "max": "0x20000",
                                          "prefer": ["lib/imlib/"], "exclude": ["main.o"]}})
     assert (ok.text2_dest, ok.text2_max, ok.text2_prefer, ok.text2_exclude) == (
@@ -328,7 +330,8 @@ def test_the_stubs_that_keep_the_firmware_area_encrypted_say_so_in_both_places()
 
 def test_a_stub_encrypted_flag_is_validated():
     from openmv_ota.romfs import boards as B
-    raw = {"origin": "0x70080000", "firmware_dest": "0x70090000", "firmware_max": "0x1000"}
+    raw = {"origin": "0x70080000", "firmware_dest": "0x70090000", "firmware_max": "0x1000",
+           "wdt_max_ms": 131072}
     assert B._stub("X", raw).encrypted is False
     assert B._stub("X", dict(raw, encrypted=True)).encrypted is True
     with pytest.raises(ValueError, match="stub encrypted must be true or false"):
@@ -348,3 +351,16 @@ def test_inflate_wbits_is_a_deflate_window_or_absent():
     for bad in (8, 16, True, "12", 12.0):
         with pytest.raises(ValueError, match="X has inflate_wbits"):
             _inflate_wbits("X", bad)
+
+
+def test_a_stub_states_how_long_its_watchdog_counts():
+    """``wdt_max_ms`` is required of every stub: the build checks STUB_TIMEOUT_MS against it."""
+    from openmv_ota.romfs import boards as B
+    raw = {"origin": "0x70080000", "firmware_dest": "0x70090000", "firmware_max": "0x1000"}
+    assert B._stub("X", dict(raw, wdt_max_ms=131072)).wdt_max_ms == 131072
+    for bad in (None, 0, -1, True, "32768", 1.5):
+        with pytest.raises(ValueError, match="wdt_max_ms"):
+            B._stub("X", raw if bad is None else dict(raw, wdt_max_ms=bad))
+    for name in ("OPENMV_N6", "OPENMV_AE3", "OPENMV_RT1060", "ARDUINO_GIGA"):
+        assert B.get_board(name).stub.wdt_max_ms > 0
+
