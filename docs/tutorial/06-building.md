@@ -48,7 +48,7 @@ the OpenMV Cam H7 the OTA firmware has no `find_barcodes()`, `find_datamatrices(
 `find_keypoints()`, `match_descriptor()`, `load_descriptor()` or `save_descriptor()`; on the
 OpenMV Cam H7 Plus no `find_datamatrices()`, `find_displacement()` or `find_lbp()`; on the
 OpenMV AE3 none of those three, and no `find_keypoints()` or descriptor functions; on the OpenMV
-Cam M7 no `find_datamatrices()`; and on the OpenMV Cam M4 no `lens_corr()`. An app that calls
+Cam M7 none of those three either; and on the OpenMV Cam M4 no `lens_corr()`. An app that calls
 any of them is refused here, with the file and line, instead of raising on the camera the
 first time a frame reaches that call. Taking the method without calling it
 (`fix = img.lens_corr`) is refused the same way. A mention in a comment or a string is

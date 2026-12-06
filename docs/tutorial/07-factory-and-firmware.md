@@ -167,7 +167,7 @@ The project's OTA flag steers the build automatically:
   firmware turns off `find_datamatrices()`, `find_displacement()` and `find_lbp()` the same
   way. The **OpenMV AE3** (`OPENMV_AE3`, its main core) turns off those three,
   `find_keypoints()` and the descriptor functions, and the **OpenMV Cam M7** (`OPENMV3`)
-  turns off `find_datamatrices()` alone. The **OpenMV Cam M4**'s
+  turns off the first three. The **OpenMV Cam M4**'s
   (`OPENMV2`) turns off `lens_corr()`, and leaves its add-on and network drivers out of the
   frozen set: `rtsp`, `mqtt`, `modbus`, `ssd1306`, `bno055`, `vl53l1x` and `tb6612`. An app
   that needs one ships it in `app/lib/`, copied from the firmware tree's `scripts/libraries/`;

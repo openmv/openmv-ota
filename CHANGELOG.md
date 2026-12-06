@@ -30,6 +30,11 @@ follow [Semantic Versioning](https://semver.org/spec/v2.0.0.html).
 
 ### Changed
 
+- **The OpenMV Cam M7 OTA firmware drops `find_displacement()` and `find_lbp()` too.** With
+  the frozen code this release adds it overflowed its 1664 KB code region by 80 bytes, already
+  without `find_datamatrices()`. It now turns off the same three methods as the H7 Plus, through
+  the board-directory overlay, and `build romfs` refuses an app that calls them. The stock
+  firmware is unchanged.
 - **The update server's image installs pinned versions.** `server/deploy/requirements.txt` pins
   every package the image installs, and the Dockerfile installs against it (`-c`), so a build is
   the set CI tested (a new CI job runs the server's tests at those pins) rather than whatever
