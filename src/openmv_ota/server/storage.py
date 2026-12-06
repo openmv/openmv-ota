@@ -10,6 +10,7 @@ from __future__ import annotations
 
 import abc
 import io
+import shutil
 from pathlib import Path
 from typing import BinaryIO
 
@@ -19,6 +20,10 @@ from .errors import ServerError
 class ArtifactStorage(abc.ABC):
     @abc.abstractmethod
     def put(self, key: str, data: bytes, content_type: str) -> None: ...
+
+    @abc.abstractmethod
+    def put_file(self, key: str, f: BinaryIO, content_type: str) -> None:
+        """Store what ``f`` reads, from its start, without holding it in memory."""
 
     @abc.abstractmethod
     def get(self, key: str) -> bytes: ...
@@ -53,6 +58,13 @@ class LocalArtifactStorage(ArtifactStorage):
         p = self._path(key)
         p.parent.mkdir(parents=True, exist_ok=True)
         p.write_bytes(data)
+
+    def put_file(self, key: str, f: BinaryIO, content_type: str) -> None:
+        p = self._path(key)
+        p.parent.mkdir(parents=True, exist_ok=True)
+        f.seek(0)
+        with p.open("wb") as out:
+            shutil.copyfileobj(f, out, 1 << 20)
 
     def get(self, key: str) -> bytes:
         try:
@@ -96,6 +108,11 @@ class S3ArtifactStorage(ArtifactStorage):
 
     def put(self, key: str, data: bytes, content_type: str) -> None:
         self._s3.put_object(Bucket=self._bucket, Key=key, Body=data, ContentType=content_type)
+
+    def put_file(self, key: str, f: BinaryIO, content_type: str) -> None:
+        # boto3 reads a seekable body in blocks (to checksum it, then to send it), never whole.
+        f.seek(0)
+        self._s3.put_object(Bucket=self._bucket, Key=key, Body=f, ContentType=content_type)
 
     def get(self, key: str) -> bytes:
         return self._s3.get_object(Bucket=self._bucket, Key=key)["Body"].read()

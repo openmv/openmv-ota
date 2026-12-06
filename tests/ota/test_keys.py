@@ -214,6 +214,42 @@ def test_a_private_key_is_written_as_standard_pkcs8_at_the_real_round_count(monk
     assert K.private_key_pem(priv, "correct horse") != pem  # a fresh salt and iv each time
 
 
+def _pem(der: bytes) -> bytes:
+    import base64
+    label = b"ENCRYPTED PRIVATE KEY"
+    return (b"-----BEGIN %s-----\n%s-----END %s-----\n"
+            % (label, base64.encodebytes(der), label))
+
+
+def test_pem_kdf_rounds_reads_ours_and_the_librarys():
+    """What `keys rewrap` and `keys status` go by: the round count inside the PEM."""
+    import base64
+
+    from cryptography.hazmat.primitives import serialization
+
+    from openmv_ota.ota import keys as K
+    priv = K.generate_private_key(algorithm_for(ES256))
+    ours = K.private_key_pem(priv, "pw")
+    assert K.pem_kdf_rounds(ours) == K.KDF_ROUNDS
+    lib = priv.private_bytes(serialization.Encoding.PEM, serialization.PrivateFormat.PKCS8,
+                             serialization.BestAvailableEncryption(b"pw"))
+    assert K.pem_kdf_rounds(lib) == 2048                      # every key minted before 2026-11
+    plain = priv.private_bytes(serialization.Encoding.PEM, serialization.PrivateFormat.PKCS8,
+                               serialization.NoEncryption())
+    assert K.pem_kdf_rounds(plain) is None
+
+    der = base64.b64decode(b"".join(ours.splitlines()[1:-1]))
+    assert K.pem_kdf_rounds(_pem(der)) == K.KDF_ROUNDS
+    other_oid = bytes.fromhex("06092a864886f70d01050e")      # an OID of the same length
+    assert K.pem_kdf_rounds(_pem(der.replace(K._OID_PBES2, other_oid))) is None
+    assert K.pem_kdf_rounds(_pem(der.replace(K._OID_PBKDF2, other_oid))) is None
+    rounds = K._der_int(K.KDF_ROUNDS)
+    assert K.pem_kdf_rounds(_pem(der.replace(rounds, b"\x04" + rounds[1:], 1))) is None
+    assert K.pem_kdf_rounds(_pem(bytes.fromhex("3000"))) is None    # nothing inside
+    assert K.pem_kdf_rounds(_pem(bytes.fromhex("300500"))) is None  # shorter than it says
+    assert K.pem_kdf_rounds(ours.replace(b"\n", b"\n!", 1)) is None   # not base64
+
+
 def test_write_private_is_owner_only_even_over_a_loose_file(tmp_path):
     from openmv_ota.ota.keys import write_private
     p = tmp_path / "ota-0100.pem"

@@ -227,6 +227,16 @@ Compare that pin with the `keykeeper_pin` your projects hold. Restore before key
 first starts on the new disk: `serve --init` against an empty directory makes new keys,
 which no publisher's pin follows.
 
+**Keys from before 2026-11.** Keykeeper encrypts each private key under the passphrase with
+PBKDF2-HMAC-SHA256 at 600 000 rounds. A ring made before 2026-11 holds its keys at the
+library's 2048, which a GPU tries millions of times a second, so a stolen backup of it is far
+cheaper to guess. `openmv-ota keykeeper rewrap` (same `--dir` and passphrase as `restore`)
+writes each such key again at 600 000: the same key under the same passphrase, so the chain,
+the pin and every seal stay as they are. It opens every key before it writes any. It is safe
+while keykeeper serves: the keys don't change, and each file is replaced whole, never written
+in place. Then take a new backup and replace the old ones, which hold the keys at the old
+rounds.
+
 One more setting exists — `OPENMV_OTA_TEST_OFFER_DOWNGRADES` — and it is **test-only**:
 it makes the server willing to *offer* a release at or below a device's current version,
 which a correct server never does, and which is the only way to exercise the device's own
