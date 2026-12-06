@@ -40,7 +40,7 @@
     },
     "OPENMV3": {
       "ota_firmware_small_tflm": true,
-      "ota_firmware_drops": {"IMLIB_ENABLE_DATAMATRICES": "find_datamatrices"},
+      "ota_firmware_drops": {"IMLIB_ENABLE_DATAMATRICES": "find_datamatrices", "IMLIB_ENABLE_FIND_DISPLACEMENT": "find_displacement", "IMLIB_ENABLE_FIND_LBP": "find_lbp"},
       "secure_element": {"chip": "soft", "key_area": 134246400, "bootloader_max": 28672},
       "display_name": "OpenMV Cam M7 (STM32F765/67)",
       "tls_verify": false,

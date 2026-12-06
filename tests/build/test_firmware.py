@@ -1521,11 +1521,14 @@ def test_board_overlay_asks_for_the_small_tflm_op_set_and_takes_a_feature_alread
     bd = repo / "boards" / "OPENMV3"
     bd.mkdir(parents=True)
     (bd / "board_config.mk").write_text("PORT=stm32\nMICROPY_PY_ML_TFLM = 1\n")
-    (bd / "imlib_config.h").write_text("#define IMLIB_ENABLE_DATAMATRICES\n")
+    (bd / "imlib_config.h").write_text("#define IMLIB_ENABLE_DATAMATRICES\n"
+                                       "#define IMLIB_ENABLE_FIND_DISPLACEMENT\n"
+                                       "#define IMLIB_ENABLE_FIND_LBP\n")
     overlay = fw._board_overlay(repo, "OPENMV3", tmp_path / "t1")
     assert (overlay / "board_config.mk").read_text().endswith("\nMICROPY_PY_ML_TFLM_SMALL = 1\n")
     assert "// #define IMLIB_ENABLE_DATAMATRICES  // dropped by openmv-ota" in (
         overlay / "imlib_config.h").read_text()
+    assert (overlay / "imlib_config.h").read_text().count("dropped by openmv-ota") == 3
     assert (bd / "board_config.mk").read_text() == "PORT=stm32\nMICROPY_PY_ML_TFLM = 1\n"   # tree untouched
 
     bd = repo / "boards" / "OPENMV4"

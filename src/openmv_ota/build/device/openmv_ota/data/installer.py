@@ -2251,7 +2251,10 @@ def _reset():  # pragma: no cover
     except Exception:  # hil-residual: an older runtime without the seam -- reset as before
         pass  # hil-residual: bare pass
     time.sleep_ms(50)  # hil-residual: bare settle (drains the logger's UART FIFO before reset)
-    machine.reset()  # hil-residual: terminal reset (no post-reset witness)
+    # A reset asked for: openmv_wdt.reset() clears its watchdog mark first, so the boot after an
+    # install does not read as a bite on the boards that infer one (openmv_wdt.reset_cause).
+    reset = getattr(openmv_wdt, "reset", None) or machine.reset  # hil-residual: picks the reset; the boot that follows is the witness
+    reset()  # hil-residual: terminal reset (no post-reset witness)
 
 
 def run(manifest_url, ca_pem, cfg, lockbox=None, vet=False):  # pragma: no cover

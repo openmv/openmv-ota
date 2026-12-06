@@ -1563,15 +1563,23 @@ async def _flush_all(budget_ms):  # pragma: no cover  (device: asyncio)
 _EXHAUSTED_FLUSH_MS = 3000  # the log can't get out over an exhausted stack anyway: try briefly
 
 
+def _reset_asked(machine):
+    """Reset, as a reset asked for: through ``openmv_wdt.reset()``, which first clears its
+    watchdog mark so the next boot does not read this as a bite (``openmv_wdt.reset_cause``),
+    or ``machine.reset()`` on firmware whose frozen helper predates it."""
+    reset = getattr(_wdt, "reset", None) or machine.reset
+    reset()
+
+
 def _reset_after_log():  # pragma: no cover  (device: reset)
-    """``machine.reset()``, once the last log line has left the UART. A reset cuts a transmit in
-    flight and the FIFO holds tens of bytes, so the line before it was lost: the RT1060 printed
-    no `run: fresh-heap reboot` line at all, only its first byte before the stub's banner. The
-    installer's own reboot settles the same way (``installer._reset``)."""
+    """A reset asked for (``_reset_asked``), once the last log line has left the UART. A reset
+    cuts a transmit in flight and the FIFO holds tens of bytes, so the line before it was lost:
+    the RT1060 printed no `run: fresh-heap reboot` line at all, only its first byte before the
+    stub's banner. The installer's own reboot settles the same way (``installer._reset``)."""
     import time  # hil-residual: device module, imported where it is used
     import machine  # hil-residual: same
     time.sleep_ms(50)  # hil-residual: bare settle (drains the logger's UART FIFO before reset)
-    machine.reset()  # hil-residual: terminal reset (no post-reset witness)
+    _reset_asked(machine)  # hil-residual: terminal reset (no post-reset witness)
 
 
 async def _reboot_exhausted():  # pragma: no cover  (device: reset)
