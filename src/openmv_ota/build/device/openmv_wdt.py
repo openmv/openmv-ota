@@ -89,13 +89,13 @@ ENABLED = False        # master switch
 #   mimxrt (RT) / alif (AE3): 0 -- the default machine.WDT (WDOG / alif WDT), off in deep sleep. (auto-
 #               selection falls back to 0 whenever the port has no "WWDG" id.)
 WDT_ID = None
-# The stm32 IWDG is a ONE-WAY DOOR: once armed it cannot be stopped by software, and it survives
-# machine.reset(), a romfs erase, AND a firmware reflash -- ONLY A POWER CYCLE clears it. So a device
-# that starves it in the field reset-loops forever and no OTA update can rescue it: someone has to
-# physically unplug it. (That is not hypothetical -- it cost this project a bench board and a manual
-# power cycle to diagnose.) It is therefore refused on stm32 by DEFAULT, whether it would come from
-# WDT_ID or from auto-selection. Set this True ONLY if you accept that risk: your app must never deep-
-# sleep (the IWDG keeps counting through it) AND must feed reliably enough that a starve is impossible.
+# The stm32 IWDG is a ONE-WAY DOOR for software: once armed nothing in the firmware can stop it, and
+# it keeps counting through deep sleep, so an app that sleeps past its timeout is reset out of every
+# sleep. A reset does stop it: on the N6, the OPENMV4P and the Portenta, after a release that armed it,
+# a DFU reflash and the boot stub's first boot (10-36 s, feeding nothing, against 8 s) went through
+# without a bite (HIL, 2026-12-06).
+# It is refused on stm32 by DEFAULT, whether it would come from WDT_ID or from auto-selection. Set this
+# True ONLY if your app never deep-sleeps AND feeds reliably enough that a starve is impossible.
 # Non-stm32 ports are unaffected -- their WDT(0) is the deep-sleep-safe WDOG / alif WDT, not an IWDG.
 ALLOW_STM32_IWDG = False
 # THE BOOT STUB'S WATCHDOG (boards with a boot stub: the N6, AE3, RT1060 and the H7 boards). Set
@@ -117,9 +117,9 @@ ALLOW_STM32_IWDG = False
 # resets STUB_TIMEOUT_MS later: leave this 0 on a board you develop on.
 #
 # The build refuses a timeout under 5000 ms or over what the board's watchdog can count (32768 ms
-# on the H7 boards, 131072 on the N6, 128000 on the RT1060, 10737 on the AE3). The caveats on the
-# IWDG above apply in full on stm32: nothing stops it once armed, so a device that deep-sleeps
-# must leave this 0.
+# on the H7 boards, 131072 on the N6, 128000 on the RT1060, 10737 on the AE3). On stm32 it is
+# the IWDG above: no software stops it once armed (a reset does) and it counts through deep sleep,
+# so a device that deep-sleeps leaves this 0.
 STUB_WDT_ID = 0
 STUB_TIMEOUT_MS = 0
 # ARM THE WATCHDOG FOR AN OTA INSTALL, even when ENABLED is False. During an install WE own the
@@ -467,10 +467,10 @@ def _reject_stm32_iwdg(wdt_id, why):  # pragma: no cover (device)  # hil-residua
     import os
     if ALLOW_STM32_IWDG or "STM32" not in os.uname().machine:
         return  # hil-residual: bare return (opted in, or not stm32 -> nothing to guard)
-    raise ValueError("openmv_wdt: refusing to arm the stm32 IWDG (%s). It cannot be stopped by "
-                     "software and survives reset, romfs erase and reflash -- only a POWER CYCLE "
-                     "clears it, so a starve bricks the board in the field. Fix the WWDG build/"
-                     "config, or set ALLOW_STM32_IWDG=True if you accept that." % why)
+    raise ValueError("openmv_wdt: refusing to arm the stm32 IWDG (%s). No software can stop it "
+                     "once armed, and it keeps counting through deep sleep, so a sleeping app is "
+                     "reset out of every sleep. Fix the WWDG build/config, or set "
+                     "ALLOW_STM32_IWDG=True if your app never deep-sleeps." % why)
 
 
 def _start(timeout_ms=None):  # pragma: no cover (device)  # hil-residual-fn: starts the hardware watchdog; runs only under ENABLED=True (opt-in manual edit + firmware rebuild) -- now exercised on HW by the watchdog HIL scenario (a passing run proves the armed path ran), but marker-less (no log line), so it stays a residual

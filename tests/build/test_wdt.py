@@ -71,9 +71,9 @@ def test_relax_is_a_noop_context_when_disabled():
 
 
 # --- the stm32 IWDG guard ---------------------------------------------------
-# The IWDG cannot be stopped by software and survives reset, romfs erase AND reflash -- only a
-# power cycle clears it, so arming it on a device that might starve it means someone has to go
-# physically unplug the board. These pin the guard that keeps that from happening by accident.
+# No software can stop the IWDG once armed, and it keeps counting through deep sleep, so an app
+# that sleeps is reset out of every sleep. These pin the guard that keeps it from being armed by
+# accident.
 
 class _FakeUname:
     def __init__(self, machine):
@@ -92,7 +92,7 @@ def test_stm32_iwdg_is_refused_by_default():
 @pytest.mark.parametrize("wdt_id", [0, "IWDG"])
 def test_reject_stm32_iwdg_raises_on_stm32(monkeypatch, wdt_id):
     _as_board(monkeypatch, "OpenMV H7 Plus with STM32H743")
-    with pytest.raises(ValueError, match="POWER CYCLE"):   # the message must say how to recover
+    with pytest.raises(ValueError, match="deep sleep"):    # the message must say why
         _mod._reject_stm32_iwdg(wdt_id, "test")
 
 

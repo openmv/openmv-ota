@@ -176,9 +176,9 @@ network bring-up in `relax()`.
 On a board without a stub the setting does nothing.
 
 Leave it 0 on a camera you develop on: a script stopped from the IDE feeds nothing, so the
-camera resets `STUB_TIMEOUT_MS` later. On stm32 the stub's watchdog is the IWDG, which nothing
-stops once armed and which keeps counting through deep sleep: a product that deep-sleeps
-leaves it off.
+camera resets `STUB_TIMEOUT_MS` later. On stm32 the stub's watchdog is the IWDG, which no
+software stops once armed (a reset does) and which keeps counting through deep sleep: a product
+that deep-sleeps leaves it off.
 
 ---
 
