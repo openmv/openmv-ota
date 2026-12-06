@@ -136,6 +136,40 @@ is enabled (a stalled download fails cleanly instead of hanging), and drops a do
 1 KB/s: an install gets a minute, plus a millisecond for every byte of the image it has written. All a no-op if you
 haven't enabled a watchdog.
 
+### The boot stub's watchdog
+
+The watchdog above runs once your app arms it. On a board with a boot stub (the N6, AE3,
+RT1062 and the STM32H7 boards) a second one can time the whole boot as well: the firmware's
+own startup, `boot.py`, and your setup. A trial release that hangs anywhere in those is reset
+into its next attempt, and when its attempts run out the stub boots the slot it came from.
+Set `STUB_TIMEOUT_MS` in `device/openmv_wdt.py` and every release you build asks the stub to
+arm it just before it jumps to the firmware:
+
+```python
+STUB_WDT_ID     = 0      # the board's machine.WDT(0): the IWDG on stm32, WDOG1 on the RT1062, the AE3's WDT
+STUB_TIMEOUT_MS = 30000  # 0 = off, the default
+```
+
+There is nothing to arm or start. `openmv_wdt` finds the watchdog running when `boot.py`
+imports it, within about a second of the stub's jump, and from then on every `feed()` and
+every `relax()` region reloads it, with `ENABLED = False` too. What is yours: feed it at least
+once every `STUB_TIMEOUT_MS` from the end of `boot.py` on, your setup included. Put a long
+network bring-up in `relax()`.
+
+| Board | `STUB_TIMEOUT_MS` the build takes |
+|---|---|
+| OpenMV Cam H7 Plus, OpenMV Pure Thermal, Arduino Portenta, Giga, Nicla Vision | 5000 – 32768 |
+| OpenMV N6 | 5000 – 131072 |
+| OpenMV Cam RT1062 | 5000 – 128000 |
+| OpenMV AE3 | 5000 – 10737 |
+
+On a board without a stub the setting does nothing.
+
+Leave it 0 on a camera you develop on: a script stopped from the IDE feeds nothing, so the
+camera resets `STUB_TIMEOUT_MS` later. On stm32 the stub's watchdog is the IWDG, which nothing
+stops once armed and which keeps counting through deep sleep: a product that deep-sleeps
+leaves it off.
+
 ---
 
 *[← 12 · The device library](12-device-library.md) · [Index](00-introduction.md) · [14 · Recovery →](14-recovery.md)*
