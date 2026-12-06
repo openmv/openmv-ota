@@ -211,6 +211,72 @@ except ImportError:
 _kick = None           # stub_wdt.kick while the stub's watchdog runs (see _stub_watch), else None
 
 
+# --- WHY THE BOARD RESET, WHERE THE CHIP CANNOT SAY ----------------------------------------------
+# On the Arduino boards (STM32H747) the bootloader clears the chip's reset flags before the
+# firmware runs, so ``machine.reset_cause()`` reads the same after a watchdog bite as after any
+# other reset. While a hardware watchdog is armed this module keeps a mark in backup memory
+# (openmv_backup); every reset the library makes on purpose (``reset()``) clears it first. A boot
+# that finds it set came from a reset nobody asked for: the watchdog's -- or a hard reset (the
+# reset pin, a debugger) while armed, which this cannot tell apart. A power cut clears it. The
+# stall guard's reset (stall_guard) leaves it set: that one is a watchdog's, in software. Every
+# other board reads its own flags, and this changes nothing there.
+
+_backup = None         # openmv_backup, loaded before anything is armed (see _boot_marked)
+_marked = None         # whether this boot found the mark set (None: not looked yet)
+
+
+def _flags_lost():
+    """True on a board whose chip's reset flags are cleared before the firmware runs."""
+    import os
+    return "STM32H747" in os.uname().machine
+
+
+def _boot_marked():
+    """Whether the last run ended with the mark set. Read once a boot, and cleared as it is
+    read, so it is the last run's: arming sets it again for this one. Loads openmv_backup here,
+    before a watchdog runs, so setting the mark under one costs two word writes."""
+    global _marked, _backup
+    if _marked is None:
+        _marked = False
+        if _flags_lost():
+            try:
+                import openmv_backup
+                if openmv_backup.wdt_mark():
+                    _marked = True
+                    openmv_backup.set_wdt_mark(False)
+                _backup = openmv_backup
+            except Exception:
+                pass                                  # no backup memory: no mark, as before
+    return _marked
+
+
+def _mark(on):
+    if _backup is not None:
+        try:
+            _backup.set_wdt_mark(on)
+        except Exception:
+            pass                                      # a mark must never be what breaks a reset
+
+
+def reset_cause():
+    """``machine.reset_cause()``, except on a board whose chip loses its reset flags before the
+    firmware runs (the Arduino boards): there it is ``machine.WDT_RESET`` when the last run ended
+    with a hardware watchdog armed and without a reset the library asked for (``reset()``). A
+    hard reset while armed reads the same; a power cut does not. Use it, not
+    ``machine.reset_cause()``, to tell a bite on those boards."""
+    if _boot_marked():
+        return _machine.WDT_RESET
+    return _machine.reset_cause()
+
+
+def reset():
+    """``machine.reset()``, saying first that it was asked for: on the boards ``reset_cause()``
+    infers a bite on, the next boot does not read it as one. Use it in place of
+    ``machine.reset()`` while a watchdog is armed. Imports nothing: it runs under one."""
+    _mark(False)
+    _machine.reset()
+
+
 def feed():
     """Feed the watchdog (call from your main loop). No-op when the watchdog is off.
 
@@ -414,6 +480,7 @@ def _start(timeout_ms=None):  # pragma: no cover (device)  # hil-residual-fn: st
     if _wdt is None:
         machine = _machine
         _ticker_start()      # the feed ISR exists BEFORE anything is armed: no relax() ever allocates
+        _boot_marked()       # ...and the last run's mark is read, openmv_backup loaded, before too
         if WDT_ID is not None:                        # explicit override
             if WDT_ID in (0, "IWDG"):                 # ...which must not smuggle in the IWDG on stm32
                 _reject_stm32_iwdg(WDT_ID, "WDT_ID=%r" % (WDT_ID,))
@@ -427,6 +494,7 @@ def _start(timeout_ms=None):  # pragma: no cover (device)  # hil-residual-fn: st
                 _reject_stm32_iwdg(0, "WWDG unavailable on stm32")
                 _wdt = machine.WDT(0, timeout_ms)       # mimxrt/alif: the default deep-sleep-safe WDT
         _feed = _wdt.feed
+        _mark(True)          # armed: a reset from here on that nobody asked for is the watchdog's
         _log_armed(timeout_ms)
 
 
@@ -514,12 +582,16 @@ def _stub_watch():
     """Take over the boot stub's watchdog when one runs: reload it now, and from feed() and the
     relax() ISR from here on. Runs at import -- boot.py imports this module first thing, and a
     soft reset re-imports it -- so nothing has to remember to call it. ALLOCATES the ticker, so
-    it runs here and never inside a relax() region. A board without one keeps no ticker."""
+    it runs here and never inside a relax() region. A board without one keeps no ticker.
+    Running, it is a hardware watchdog armed like any other: the mark reset_cause() reads is
+    set for it too, after the last run's is read."""
     global _kick
     if _stub_hw is None or not _stub_hw.running():
         return
     _kick = _stub_hw.kick
     _kick()
+    _boot_marked()
+    _mark(True)
     _ticker_start()
 
 

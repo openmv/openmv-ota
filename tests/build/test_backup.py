@@ -37,7 +37,8 @@ def test_the_region_is_read_by_its_element_size():
 
 
 def test_a_byte_wide_memory_is_written_a_word_at_a_time():
-    """The N6 resets on a byte write to its backup SRAM, so each store is a whole word."""
+    """Each store is a whole word: a slice write through mem_backup's memoryview resets the N6
+    on firmware without micropython#19658."""
     mem = bytearray(256)
     stores = []
 
@@ -56,7 +57,7 @@ def test_a_byte_wide_memory_is_written_a_word_at_a_time():
 def test_what_is_set_is_there_after_a_reset(make):
     _mem, region = make()
     _reset(region)
-    assert kb.capacity() == (region.size() - 8) // 2 // 4 * 4 - 12 and not kb.persistent()
+    assert kb.capacity() == (region.size() - 16) // 2 // 4 * 4 - 12 and not kb.persistent()
     assert kb.get("boots") is None and kb.get("boots", 0) == 0
     kb.set("boots", 1)
     kb.set("cfg", {"mode": "night", "gain": [1, 2]})
@@ -73,7 +74,7 @@ def test_writes_alternate_copies_and_a_write_cut_short_keeps_the_last_good_one()
     _reset(region)
     kb.set("a", 1)
     kb.set("a", 2)
-    half = (region.size() - 8) // 2 // 4 * 4
+    half = (region.size() - 16) // 2 // 4 * 4
     seqs = [struct.unpack("<H", bytes(mem[o + 4:o + 6]))[0] for o in (0, half)]
     assert sorted(seqs) == [1, 2]                              # one copy each, newest wins
 
@@ -129,7 +130,7 @@ def test_a_copy_that_does_not_read_as_one_is_skipped():
     mem, region = _bytes(512)
     _reset(region)
     kb.set("k", "v")
-    half = (region.size() - 8) // 2 // 4 * 4
+    half = (region.size() - 16) // 2 // 4 * 4
     good = bytes(mem[0:half])
 
     def copy0(head_and_body):
@@ -177,6 +178,31 @@ def test_the_hold_record_round_trips_saturates_and_reads_nothing_when_damaged():
     assert kb.hold() == b"012345 1 1 0"
     kb.set_hold(b"")
     assert kb.hold() == b"" and bytes(mem[-8:]) == b"\0" * 8
+
+
+@pytest.mark.parametrize("make", [_bytes, _words], ids=["bytes", "words"])
+def test_the_watchdog_mark_sits_between_the_store_and_the_hold_record(make):
+    mem, region = make()
+    _reset(region)
+    kb.set("k", "v" * (kb.capacity() - 10))                  # the store as full as it goes
+    kb.set_hold(b"abcdef 1 2 3")
+    assert kb.wdt_mark() is False
+    assert kb.set_wdt_mark(True) is True and kb.wdt_mark() is True
+    _reset(region)                                            # it outlives a reset
+    assert kb.wdt_mark() is True
+    assert kb.get("k") == "v" * (kb.capacity() - 10) and kb.hold() == b"abcdef 1 2 3"
+    raw = bytes(memoryview(mem).cast("B"))
+    assert raw[-16:-8] == b"OMWDARMD"                         # the 8 bytes before the hold
+    kb.set_wdt_mark(False)
+    assert kb.wdt_mark() is False and kb.hold() == b"abcdef 1 2 3"
+    assert kb.get("k") == "v" * (kb.capacity() - 10)
+
+
+def test_registers_or_nothing_keep_no_watchdog_mark():
+    _reset(kb._region_of(memoryview(array.array("I", [0] * 4))))   # the RT1062's 16 bytes
+    assert kb.wdt_mark() is None and kb.set_wdt_mark(True) is False
+    _reset(None)
+    assert kb.wdt_mark() is None and kb.set_wdt_mark(False) is False
 
 
 def test_a_board_without_backup_memory_has_neither():

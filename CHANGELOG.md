@@ -18,6 +18,19 @@ follow [Semantic Versioning](https://semver.org/spec/v2.0.0.html).
   over what the board's watchdog counts (10.7 s on the AE3, 32.7 s on the H7 boards, 128 s on
   the RT1062, 131 s on the N6). Off by default.
 
+- **`openmv_wdt.reset_cause()` tells a watchdog bite on the Arduino boards.** The bootloader on
+  the GIGA, Portenta H7 and Nicla Vision clears the chip's reset flags before the firmware runs,
+  so `machine.reset_cause()` read 0 after every reset, a bite included; the fleet's check that no
+  scenario bites unexpectedly was blind there. While a hardware watchdog is armed, `openmv_wdt`
+  now keeps a mark in backup memory (`openmv_backup`, the 8 bytes before the install-hold
+  record); a boot that finds it reads as `machine.WDT_RESET`. `openmv_wdt.reset()` clears it
+  first: use it in place of `machine.reset()` while armed. The library's own reboots (an
+  install, a fresh-heap reboot) already do. A hard reset while armed reads as a bite too; a power
+  cut clears the mark. Every other board reads its own flags, as before. `openmv_backup`'s
+  store is 8 bytes smaller, so a store an earlier release wrote can come back one write older,
+  once. It reaches a camera with its firmware (`openmv_wdt` is frozen) and the app's copy of the
+  library (`openmv-ota project lib update`). The HIL fleet runs `watchdog_bite` on the three
+  boards now.
 - **`project keys rewrap`.** Keys minted before 2026-11 sit encrypted at the library's 2048
   PBKDF2 rounds, against the 600 000 the tool has written since. `rewrap` writes each again at
   600 000, the same key under the same passphrase, opening every one before it writes any, and
@@ -27,6 +40,11 @@ follow [Semantic Versioning](https://semver.org/spec/v2.0.0.html).
 
 ### Changed
 
+- **The OpenMV Cam M7 OTA firmware drops `find_displacement()` and `find_lbp()` too.** With
+  the frozen code this release adds it overflowed its 1664 KB code region by 80 bytes, already
+  without `find_datamatrices()`. It now turns off the same three methods as the H7 Plus, through
+  the board-directory overlay, and `build romfs` refuses an app that calls them. The stock
+  firmware is unchanged.
 - **The update server's image installs pinned versions.** `server/deploy/requirements.txt` pins
   every package the image installs, and the Dockerfile installs against it (`-c`), so a build is
   the set CI tested (a new CI job runs the server's tests at those pins) rather than whatever

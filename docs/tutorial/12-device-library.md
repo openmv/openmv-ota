@@ -304,7 +304,9 @@ a counter bumped every frame. The EEPROM backend has not been run on hardware ye
 
 The OTA runtime's own install-hold record is the last 8 bytes of the backup memory, outside
 the store, in a fixed binary form: it is written on an install's failure path, under an armed
-watchdog, where encoding JSON could start a collect long enough to bite.
+watchdog, where encoding JSON could start a collect long enough to bite. The 8 bytes before it
+are `openmv_wdt`'s watchdog mark, kept the same way (see
+[Telling a bite](13-logging-and-watchdog.md#watchdog)).
 
 ## Safety properties at a glance
 
