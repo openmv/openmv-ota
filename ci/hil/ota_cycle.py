@@ -468,6 +468,7 @@ COVERAGE = {
     "install: TLS up": "install.tls",                    # a verified TLS socket to the server
     "install: fetched body": "install.fetched",          # a 2xx download body (manifest/image)
     "install: manifest accepted": "install.manifest_ok",  # sig + board/version/platform vetting passed
+    "install: vetted": "install.vetted",                 # a late offer vetted in place, before its reboot
     "install: slot cipher ready": "install.slot_cipher",  # the slot's tweaks derived from the manifest (an encrypting board)
     "install: staged installer": "install.staged",       # installer exec'd into RAM, about to run
     # Installer write-path primitives. The block-device (mimxrt) and XIP (stm32/alif) branches
@@ -638,6 +639,7 @@ COVERAGE = {
     "confirm: floor advanced": "confirm.floor",          # anti-rollback floor raised on confirm
     "checkin: response received": "run.checkin",
     "checkin: update offered": "run.offer",
+    "run: fresh-heap reboot": "run.fresh_heap",          # restart so the boot check-in installs
     "confirm: kept the running image": "confirm.promoted",
 }
 
@@ -691,6 +693,27 @@ SCENARIOS = {
                    "{cov_write}", "install.full", "install.armed", "confirm.promoted",
                    "{sync_idle}"],
         "forbid": ["install.delta", "install.fallback", "install.reject"],
+    },
+    # An offer on a check-in after the boot one, which is how a running camera hears of a
+    # release. It reboots to install from a fresh heap, but only once the manifest has been
+    # vetted where it stands: whoever answers the check-in names the release, and a new release
+    # id each poll once rebooted the camera each poll (_InstallGate.plan).
+    "late_offer": {
+        "desc": "update offered after the boot check-in -> manifest vetted in place -> "
+                "fresh-heap reboot -> the boot check-in installs it -> promote",
+        "publish": "delta", "app": "confirm", "end": "promoted", "publish_late": True,
+        "expect": ["run.checkin", "run.offer", "install.manifest_ok", "install.vetted",
+                   "run.fresh_heap", "install.start", "install.armed", "confirm.promoted"],
+        "forbid": ["install.fallback", "install.reject"],
+    },
+    "late_bad_sig": {
+        "desc": "a manifest whose signature does not verify, offered after the boot check-in "
+                "-> refused in place, and no reboot for it",
+        "publish": "bad_sig", "app": "confirm", "end": "golden", "publish_late": True,
+        "expect": ["run.checkin", "run.offer", "install.reject", "install.reject_sig",
+                   "run.poll_tail"],
+        "forbid": ["install.vetted", "run.fresh_heap", "install.start", "install.armed",
+                   "confirm.promoted", "boot.fallback"],
     },
     "corrupt": {
         # Junk that fails to inflate is not retried: only the link's failures are, and each
@@ -1394,7 +1417,7 @@ def regression_scenarios(board, network):
                 "bad_sig", "bad_key", "bad_version", "watchdog", "watchdog_hold",
                 "watchdog_recover", "watchdog_bite"] + (["body_corrupt"] if board in BODY_CORRUPT_BOARDS else [])
     scs = ["delta", "full", "rollback", "corrupt", "corrupt_sha", "bad_sig", "bad_key",
-           "bad_version", "retire", "reinstall"]
+           "bad_version", "late_offer", "late_bad_sig", "retire", "reinstall"]
     # no_slot BEFORE the watchdog group. It has no golden flash of its own: it seeds its marker file
     # over the REPL on whatever app the previous scenario left running, and on an armed-watchdog app
     # taking the REPL stops the feed -- the board bites, reboots, re-arms, and the seed never lands.
@@ -4414,6 +4437,27 @@ def run_cycle_no_slot(cap, expect, timeout_s):
             "reached_end": expect <= set(cap.points())}
 
 
+def _after_boot_checkin(cap, publish, timeout_s=180):
+    """``publish``, held back until the board's first check-in after run_cycle's reset has been
+    answered. That check-in finds nothing on offer, so the release arrives on a later one: the
+    offer a running camera gets, which it vets before it reboots for it. A stale check-in line
+    from the boot the reset ended does not count: only one after the new boot's log comes up."""
+    def late():
+        n = len(cap.markers)
+        deadline = time.time() + timeout_s
+        while time.time() < deadline:
+            since = [p for _, p in cap.markers[n:]]
+            if "log.configured" in since and \
+                    "run.checkin" in since[since.index("log.configured"):]:
+                break
+            time.sleep(1)
+        else:
+            log("late publish: no check-in from the new boot in %ds; publishing anyway"
+                % timeout_s)
+        publish()
+    return late
+
+
 def run_cycle(devid, golden, target, end, expect, cap, timeout_s, by_marker=False,
               after_reset=None):
     """Hard-reset the device and watch the server record + UART until the scenario's end
@@ -4714,6 +4758,8 @@ def main():
                     if spec.get("pin"):
                         pin_device(devid, pub_version)
                     trace["metrics"] = artifact_sizes(args.board)  # sizes -> ota_metrics report
+                if spec.get("publish_late") and cap is not None:
+                    publish = _after_boot_checkin(cap, publish)
             # THE MARKER UART MUST BE ALIVE BEFORE THE SCORED WINDOW OPENS. Every scenario is scored
             # on lines from this stream; if it is dead, the run takes its full timeout and then
             # reports a pile of missing markers -- which reads as a broken device and is not.

@@ -44,6 +44,13 @@ follow [Semantic Versioning](https://semver.org/spec/v2.0.0.html).
 
 ### Fixed
 
+- **A release offered after boot is vetted before the camera reboots for it.** An offer on a
+  check-in after the boot one rebooted the camera at once, to install from a fresh heap, before
+  its manifest was fetched: whoever answered the check-in could restart a camera every poll by
+  naming a new release each time. The library now runs the installer up to the erase first
+  (`install(..., vet=True)`: signature, version, lockbox, hold) and reboots only if that passes.
+  A vet that keeps failing for one release still reboots for it, at most once an hour. New HIL
+  scenarios `late_offer` and `late_bad_sig` publish after the boot check-in.
 - **One API token can no longer take every Live seat on a camera.** The relay held a room's
   viewers to 4 per grant, and an organization API token with observe scope minting a fresh
   grant every second took all 16. A viewer grant's relay token now names the credential it

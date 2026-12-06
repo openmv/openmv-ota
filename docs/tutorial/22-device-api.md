@@ -82,10 +82,14 @@ answers with. A check-in that fails outright is retried after 10, 20, 40 … s, 
 interval.
 
 How the device library takes an offer: it installs in place only on the **boot** check-in,
-before the app has filled the heap. An offer that arrives on a later check-in reboots the
-camera first (logged as `run: fresh-heap reboot`), and the boot check-in installs it. If that
-boot install fails, the camera retries in place on later check-ins and reboots for the same
-release again at most once an hour.
+before the app has filled the heap. An offer that arrives on a later check-in is vetted where
+it stands first: the manifest fetched and its signature, version and lockbox checked, all short
+of the erase (logged as `install: vetted`). Only then does the camera reboot (logged as
+`run: fresh-heap reboot`), and the boot check-in installs it. An offer that fails the vet costs
+no reboot, so whoever answers the check-in can't restart a camera by naming a new release each
+poll. If the boot install fails, or the vet keeps failing for one release (a heap too broken up
+to fetch it), the camera retries on later check-ins and reboots for that release at most once an
+hour.
 
 **`GET /d/{token}/{filename}`** — the capability gateway. The token is a signed, expiring
 credential minted only when a device is offered a release, and **one token

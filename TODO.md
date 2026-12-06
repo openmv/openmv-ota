@@ -74,10 +74,6 @@ budget for now; these are the free/cheap passes to run first, in order.
     to is the `device.product_mismatch` audit event, and that is where this stands.
   - Assigning a cohort by product declares its label account-wide: a label has no product,
     so a whole-account token lists it (limited tokens no longer do).
-  - Whoever answers the check-in can reboot a camera once a poll (a hostile server can loop
-    it): an offer with a new `release_id` after the boot check-in makes it reboot to install
-    from a fresh heap, before the manifest is fetched and vetted. Vet the manifest in place
-    first, so only a signed, newer release costs a reboot.
   - Recovery on a stub board sends no stub version, so it could never take a release with
     `min_stub` set. Nothing sets `min_stub` today.
   - The publish counter a platform build signs comes from the server and is only bounded
