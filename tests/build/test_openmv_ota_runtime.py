@@ -558,10 +558,32 @@ def test_gate_installs_in_place_on_the_boot_check_in():
     assert g.plan("R1", uptime_s=5) == "install"
 
 
-def test_gate_reboots_for_a_release_offered_after_boot():
+def test_gate_vets_a_release_offered_after_boot_before_it_reboots_for_it():
     g = rt._InstallGate()
     g.answered()                                    # boot check-in: nothing on offer
-    assert g.plan("R1", uptime_s=900) == "reboot"   # the boot check-in after the reboot takes it
+    assert g.plan("R1", uptime_s=900) == "vet"      # checked here; then the boot check-in takes it
+
+
+def test_gate_a_new_release_id_each_poll_never_adds_up_to_a_reboot():
+    """Whoever answers the check-in names the release. A new id in every answer once rebooted
+    the camera every poll; now each is vetted, and a refusal is not a reboot."""
+    g = rt._InstallGate()
+    g.answered()
+    for i in range(4 * rt._INPLACE_TRIES):
+        assert g.plan("R%d" % i, uptime_s=10 * rt._REBOOT_GAP_S) == "vet"
+        g.failed("R%d" % i, OSError("manifest signature does not verify"))
+
+
+def test_gate_a_vet_that_keeps_failing_reboots_at_most_hourly():
+    """One release whose manifest this heap cannot even fetch: the fresh heap is still the way
+    to it, on a failed boot install's terms."""
+    g = rt._InstallGate()
+    g.answered()
+    for _ in range(rt._INPLACE_TRIES):
+        assert g.plan("R1", uptime_s=600) == "vet"
+        g.failed("R1", OSError("manifest fetch failed: MemoryError()"))
+    assert g.plan("R1", uptime_s=rt._REBOOT_GAP_S - 1) == "vet"
+    assert g.plan("R1", uptime_s=rt._REBOOT_GAP_S) == "reboot"
 
 
 def test_gate_reboot_is_followed_by_a_boot_install_not_another_reboot():
@@ -632,7 +654,7 @@ def test_gate_a_newer_release_after_a_failed_boot_install_reboots():
     g = rt._InstallGate()
     g.plan("R1", uptime_s=8)
     g.failed("R1")
-    assert g.plan("R2", uptime_s=900) == "reboot"   # R2 was never tried from a fresh heap
+    assert g.plan("R2", uptime_s=900) == "vet"      # R2 was never tried from a fresh heap
 
 
 # --- the check-in comes first: out-of-memory relief ------------------------------------------
