@@ -6,8 +6,35 @@ follow [Semantic Versioning](https://semver.org/spec/v2.0.0.html).
 
 ## [Unreleased]
 
+### Added
+
+- **`openmv_wdt.reset_cause()` tells a watchdog bite on the Arduino boards.** The bootloader on
+  the GIGA, Portenta H7 and Nicla Vision clears the chip's reset flags before the firmware runs,
+  so `machine.reset_cause()` read 0 after every reset, a bite included; the fleet's check that no
+  scenario bites unexpectedly was blind there. While a hardware watchdog is armed, `openmv_wdt`
+  now keeps a mark in backup memory (`openmv_backup`, the 8 bytes before the install-hold
+  record); a boot that finds it reads as `machine.WDT_RESET`. `openmv_wdt.reset()` clears it
+  first: use it in place of `machine.reset()` while armed. The library's own reboots (an
+  install, a fresh-heap reboot) already do. A hard reset while armed reads as a bite too; a power
+  cut clears the mark. Every other board reads its own flags, as before. `openmv_backup`'s
+  store is 8 bytes smaller, so a store an earlier release wrote can come back one write older,
+  once. It reaches a camera with its firmware (`openmv_wdt` is frozen) and the app's copy of the
+  library (`openmv-ota project lib update`). The HIL fleet runs `watchdog_bite` on the three
+  boards now.
+- **`project keys rewrap`.** Keys minted before 2026-11 sit encrypted at the library's 2048
+  PBKDF2 rounds, against the 600 000 the tool has written since. `rewrap` writes each again at
+  600 000, the same key under the same passphrase, opening every one before it writes any, and
+  writes the key backup again too (replacing the old one, which holds the same keys at the old
+  count). `project keys status` counts the keys still at fewer rounds. `keykeeper rewrap` does
+  the same for a keykeeper ring made before then.
+
 ### Changed
 
+- **The OpenMV Cam M7 OTA firmware drops `find_displacement()` and `find_lbp()` too.** With
+  the frozen code this release adds it overflowed its 1664 KB code region by 80 bytes, already
+  without `find_datamatrices()`. It now turns off the same three methods as the H7 Plus, through
+  the board-directory overlay, and `build romfs` refuses an app that calls them. The stock
+  firmware is unchanged.
 - **The update server's image installs pinned versions.** `server/deploy/requirements.txt` pins
   every package the image installs, and the Dockerfile installs against it (`-c`), so a build is
   the set CI tested (a new CI job runs the server's tests at those pins) rather than whatever
@@ -30,12 +57,38 @@ follow [Semantic Versioning](https://semver.org/spec/v2.0.0.html).
   the fleet's updates at once but not a server walking it up the range. The project's ledger
   now keeps the highest counter it was handed, and `build ota-romfs` and `build factory-romfs`
   refuse one more than 2**32 above it (136 years of a publish a second).
+- **A release offered after boot is vetted before the camera reboots for it.** An offer on a
+  check-in after the boot one rebooted the camera at once, to install from a fresh heap, before
+  its manifest was fetched: whoever answered the check-in could restart a camera every poll by
+  naming a new release each time. The library now runs the installer up to the erase first
+  (`install(..., vet=True)`: signature, version, lockbox, hold) and reboots only if that passes.
+  A vet that keeps failing for one release still reboots for it, at most once an hour. New HIL
+  scenarios `late_offer` and `late_bad_sig` publish after the boot check-in.
 - **One API token can no longer take every Live seat on a camera.** The relay held a room's
   viewers to 4 per grant, and an organization API token with observe scope minting a fresh
   grant every second took all 16. A viewer grant's relay token now names the credential it
   was minted for (`exp.member.mac`, the member 16 hex digits of a hash of the token, signed
   with it), and the relay counts a member's sockets. Each website member has a token of their
   own, so the website needs no change.
+- **A slot whose app does not verify is no longer booted.** The boot stub on the Arduino GIGA,
+  Portenta H7 and Nicla Vision checked a slot's trailer and the firmware it installed, never the
+  app body boot.py mounts. An install a reset cut short mid-erase leaves the slot's trailer and
+  firmware over an erased app, so the stub booted that slot's firmware, boot.py refused its app
+  and mounted the other slot's app on it (seen once on the GIGA). The stub now hashes the app of
+  the slot it is about to boot, on every board where the slot cipher did not already, and boots
+  the other slot's firmware instead (a repair). A new HIL scenario, `body_corrupt`, erases the
+  booted slot's app from the camera and expects the repair, on those three boards and the N6.
+- **boot.py no longer mounts a spent trial the stub refused.** When the stub boots no slot it
+  jumps to the firmware its install record names, and the record still names the slot it
+  installed last. boot.py followed the record past its own attempt budget, which is right when
+  the stub booted that slot and wrong when it refused it: then the spent trial ran on every
+  boot. boot.py now reads the stub's boot journal, and follows the record past its budget only
+  when the stub booted a slot.
+- **A publish no longer holds its upload in memory.** The server read the image and every
+  delta into memory to check them, about 1.7 GiB a publish at the default caps (the image and
+  32 deltas), and an instance checks two at once. It now measures, inflates, hashes and stores
+  each part from the temporary file the upload is spooled to, a MiB at a time
+  (`ArtifactStorage.put_file`).
 - **The OpenMV Cam M7's first erase of a slot reads back erased.** Its install failed once at
   `erase verify failed at 0` and went through on the next attempt. The M7 reads its internal
   flash through the D-cache, and MicroPython left the cache alone when it erased or wrote the

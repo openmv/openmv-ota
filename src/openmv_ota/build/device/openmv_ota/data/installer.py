@@ -2251,17 +2251,21 @@ def _reset():  # pragma: no cover
     except Exception:  # hil-residual: an older runtime without the seam -- reset as before
         pass  # hil-residual: bare pass
     time.sleep_ms(50)  # hil-residual: bare settle (drains the logger's UART FIFO before reset)
-    machine.reset()  # hil-residual: terminal reset (no post-reset witness)
+    # A reset asked for: openmv_wdt.reset() clears its watchdog mark first, so the boot after an
+    # install does not read as a bite on the boards that infer one (openmv_wdt.reset_cause).
+    reset = getattr(openmv_wdt, "reset", None) or machine.reset  # hil-residual: picks the reset; the boot that follows is the witness
+    reset()  # hil-residual: terminal reset (no post-reset witness)
 
 
-def run(manifest_url, ca_pem, cfg, lockbox=None):  # pragma: no cover
+def run(manifest_url, ca_pem, cfg, lockbox=None, vet=False):  # pragma: no cover
     """Fetch the signed manifest at ``manifest_url`` -- an ``https://`` URL, or a file
     path (a manifest on a mounted filesystem, e.g. an SD card) with the artifacts
     beside it -- verify + vet it, then stream in and install the chosen image. Never returns: reboots into the new image's trial on
     success, or into whatever slot still verifies if anything fails after the erase commits.
     A pre-flight failure (bad URL/DNS/TLS, bad/forbidden manifest) raises to the app with
     ``/rom`` intact. Progress is logged from here (RAM + the frozen logger) at every 10%
-    step -- it can't be a caller callback, whose code is being erased."""
+    step -- it can't be a caller callback, whose code is being erased. ``vet`` returns at the
+    erase instead, once everything that refuses an install before it has passed."""
     import deflate
     import gc
 
@@ -2844,6 +2848,11 @@ def run(manifest_url, ca_pem, cfg, lockbox=None):  # pragma: no cover
         # Raised to the app with /rom intact, which logs it and does not count it as a failed
         # install (_InstallGate.failed); recovery logs it and asks again after its backoff.
         raise OSError("install held back %ds" % left)  # hil-residual: needs a failed install before it, which only the corrupt legs make, and they score the failure, not the check-in after it; _hold is host-tested
+    if vet:
+        # Everything that refuses an install before the erase has passed: the manifest verifies
+        # and is newer, the lockbox opens, nothing is held back. The caller reboots for it now.
+        log.info("install: vetted, worth a fresh-heap reboot")
+        return  # hil-residual: bare return to install(vet=True), right after its install.vetted witness
     erased = False
     # PREALLOCATE EVERYTHING THE ARMED REGION WILL NEED, BEFORE ARMING. An automatic gc.collect()
     # is one unsplittable pause -- 65-100 ms on the N6's multi-MB heap, i.e. at or past that port's

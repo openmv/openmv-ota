@@ -124,6 +124,71 @@ def private_key_pem(private_key, passphrase: str) -> bytes:
             % lines).encode("ascii")
 
 
+def _tlv(der: bytes, i: int) -> tuple[int, int]:
+    """Where the DER element at ``der[i]`` holds its value: ``(start, end)``."""
+    if i + 2 > len(der):
+        raise ValueError("short")
+    n, i = der[i + 1], i + 2
+    if n & 0x80:
+        k = n & 0x7F
+        n, i = int.from_bytes(der[i:i + k], "big"), i + k
+    if i + n > len(der):
+        raise ValueError("short")
+    return i, i + n
+
+
+def pem_kdf_rounds(data: bytes) -> int | None:
+    """The PBKDF2 rounds an encrypted PKCS#8 PEM was written at: :data:`KDF_ROUNDS` for what
+    :func:`private_key_pem` writes, 2048 for a key the library wrote (every key minted before
+    2026-11). ``None`` for anything else: a plaintext key, another scheme, not a key at all."""
+    import base64
+    import binascii
+
+    label = b"ENCRYPTED PRIVATE KEY"
+    head, foot = b"-----BEGIN %s-----" % label, b"-----END %s-----" % label
+    text = data.strip()
+    if not (text.startswith(head) and text.endswith(foot)):
+        return None
+    try:
+        der = base64.b64decode(b"".join(text[len(head):-len(foot)].split()), validate=True)
+        s, _e = _tlv(der, 0)                 # EncryptedPrivateKeyInfo
+        s, _e = _tlv(der, s)                 # its encryption algorithm
+        _s, e = _tlv(der, s)
+        if der[s:e] != _OID_PBES2:
+            return None
+        s, _e = _tlv(der, e)                 # PBES2 parameters
+        s, _e = _tlv(der, s)                 # the key derivation function
+        _s, e = _tlv(der, s)
+        if der[s:e] != _OID_PBKDF2:
+            return None
+        s, _e = _tlv(der, e)                 # PBKDF2 parameters: the salt, then the rounds
+        _s, e = _tlv(der, s)
+        if der[e] != 0x02:
+            return None
+        s, e = _tlv(der, e)
+        return int.from_bytes(der[s:e], "big")
+    except (ValueError, IndexError, binascii.Error):
+        return None
+
+
+def rewrap_pems(paths, passphrase: str) -> list:
+    """Re-encrypt, under the same ``passphrase``, each of ``paths`` written at fewer rounds than
+    :data:`KDF_ROUNDS` (a PEM in another scheme too). The key inside is unchanged. Every one is
+    opened before any is written, so a wrong passphrase rewrites none: ``OtaError`` names the
+    first that does not open. Returns the paths rewritten."""
+    weak = [p for p in paths if (pem_kdf_rounds(Path(p).read_bytes()) or 0) < KDF_ROUNDS]
+    opened = []
+    for p in weak:
+        try:
+            opened.append((p, load_private_key_pem(Path(p).read_bytes(), passphrase)))
+        except OtaError:
+            raise OtaError("%s doesn't open with this passphrase: no key was rewritten"
+                           % Path(p).name) from None
+    for p, key in opened:
+        write_private(p, private_key_pem(key, passphrase))
+    return [p for p, _key in opened]
+
+
 def write_private(path, data: bytes) -> None:
     """Write key material readable by its owner alone, from the first byte: created 0600,
     never written under the umask and narrowed after."""

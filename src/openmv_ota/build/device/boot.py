@@ -104,6 +104,11 @@ _RECORD_ENTRY_STRUCT = "<II32s"                   # dest installed_size installe
 _RECORD_ENTRY = struct.calcsize(_RECORD_ENTRY_STRUCT)   # 40
 _RECORD_BLOCK = 4096
 _REASON_TRIAL = 1
+# The stub's boot journal, in the record block's second half (mirror of
+# openmv_ota.ota.boot_journal): only whether this boot's entry says the stub booted no slot.
+_JOURNAL_OFF = 2048
+_JOURNAL_SLOT_NONE = 0xFF
+_JOURNAL_FULL = 1 << 9                  # the entry that filled the journal: later boots write none
 
 # --- Status markers (mirror of openmv_ota.ota.status) -----------------------
 
@@ -295,6 +300,32 @@ def parse_record(data):
         dest, size, h = struct.unpack_from(_RECORD_ENTRY_STRUCT, data, _RECORD_FIXED + i * _RECORD_ENTRY)
         components.append((dest, size, bytes(h)))
     return stub_version, slot, reason, components
+
+
+def stub_booted_none(data):
+    """True when the stub's newest boot-journal entry says it booted no slot: it found none it
+    could boot and jumped to the firmware its install record vouches for. The stub writes an
+    entry on every boot unlike the last, so the newest is this boot's -- unless the journal
+    filled (its last entry says so, and no boot since has written one): then, as for a block
+    with no entry at all, False. Steps by 16 bytes and ends at the second erased step in a
+    row, as the check-in's reader does. Pure."""
+    if data is None:
+        return False
+    last = None
+    blanks = 0
+    for at in range(_JOURNAL_OFF, len(data) - 15, 16):
+        raw = bytes(data[at:at + 16])
+        if raw == b"\xff" * 16:
+            blanks += 1
+            if blanks == 2:
+                break
+            continue
+        blanks = 0
+        if raw[0] == 1 and (binascii.crc32(raw[:12]) & 0xFFFFFFFF) == struct.unpack_from("<I", raw, 12)[0]:
+            last = raw
+    if last is None:
+        return False
+    return last[1] == _JOURNAL_SLOT_NONE and not struct.unpack_from("<I", last, 8)[0] & _JOURNAL_FULL
 
 
 def _sha256(data):
@@ -507,6 +538,9 @@ class OtaBoot:
         self.root_keys = root_keys
         self.max_attempts = max_attempts
         self.record = parse_record(record)   # the stub's install record block, if any
+        # The stub booted no slot this time (its journal says so): the record still names the
+        # slot it installed last, and what is in that slot now is whatever made the stub refuse it.
+        self.stub_none = stub_booted_none(record)
         self.stub = None                     # (stub_version, reason) when the record was followed
         self._pending = {}
 
@@ -585,7 +619,7 @@ class OtaBoot:
                         body, status, trailer, floor, self.product_id, self.root_keys,
                         self.verify, self.max_attempts, epoch_floor)
                 except OtaReject as e:
-                    if str(e) not in _POLICY_REJECTS:
+                    if str(e) not in _POLICY_REJECTS or self.stub_none:
                         break                                 # not this firmware's to run
                     t = parse_trailer(trailer)
                 if self.record[3] == [(c[0], c[3], c[5]) for c in t.components]:
@@ -622,10 +656,13 @@ class OtaBoot:
         # all live in the stub that burned the attempt and installed, and the two binaries are
         # updated independently (seen: a firmware built with max_attempts 3 refusing the slot a
         # stub with 20 had just installed -- and mounting the OTHER slot's app over it).
+        # The mark policy is the stub's only when the stub booted the slot: a stub that booted
+        # none (its journal says so) refused it too, and mounting it would run a spent trial on
+        # every boot after.
         if self.record is not None:
             stub_version, slot, reason, components = self.record
             name = ("A", "B")[slot]
-            chosen = self._pending.get(name) or policy.get(name)
+            chosen = self._pending.get(name) or (None if self.stub_none else policy.get(name))
             if chosen is not None:
                 t = chosen[4]
                 if components == [(c[0], c[3], c[5]) for c in t.components]:

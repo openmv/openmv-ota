@@ -718,7 +718,30 @@ def _write_keys(paths: ProjectPaths, provisioned) -> None:
 KEY_BACKUP_NAME = "keys-backup.bin"
 
 
-def backup_private_keys(root: str | Path, on_kept=None) -> Path:
+def _same_keys(old: bytes, pems: dict[str, bytes], passphrase: str) -> bool:
+    """Whether the backup ``old`` holds the keys ``pems`` does, however each is encrypted: the
+    same files, and each PEM opening under ``passphrase`` to the same key."""
+    from cryptography.hazmat.primitives import serialization
+
+    from openmv_ota.ota.errors import OtaError
+    from openmv_ota.ota.keys import load_private_key_pem
+
+    from . import keybackup
+
+    def plain(pem):
+        return load_private_key_pem(pem, passphrase).private_bytes(
+            serialization.Encoding.DER, serialization.PrivateFormat.PKCS8,
+            serialization.NoEncryption())
+    try:
+        files = keybackup.unpack_keys(old)
+        return set(files) == set(pems) and all(
+            data == pems[name] or (name.endswith(".pem") and plain(data) == plain(pems[name]))
+            for name, data in files.items())
+    except (ProjectError, OtaError):
+        return False
+
+
+def backup_private_keys(root: str | Path, on_kept=None, passphrase: str | None = None) -> Path:
     """Archive every private key file (already encrypted at rest) to
     ``<root>/keys-backup.bin`` -- the operator then moves it off-machine. Raises
     ``ProjectError`` if there are no private keys, or for a ``--dev`` project (its cached
@@ -732,14 +755,19 @@ def backup_private_keys(root: str | Path, on_kept=None) -> Path:
     A backup never replaces a different one. `project new --force --new-keys` makes new keys,
     and the backup of the old ones is then the only way left to update the fleet that trusts
     them: it moves into ``keys/private/`` (which every project's git ignores) as
-    ``keys-backup-<time>.bin``, and ``on_kept`` is told where."""
+    ``keys-backup-<time>.bin``, and ``on_kept`` is told where.
+
+    Given the ``passphrase``, a backup of the same keys encrypted differently is replaced, not
+    kept: after ``keys rewrap`` the old one is those keys at 2048 rounds, and a copy of it kept
+    beside them would undo the rewrap."""
     import os
     import time
 
-    from . import keybackup, passphrase
+    from . import keybackup
+    from . import passphrase as passphrase_mod
 
     check_project(root)              # the keys read, and the archive written, are its own
-    if passphrase.dev_passphrase_path(root).exists():
+    if passphrase_mod.dev_passphrase_path(root).exists():
         raise ProjectError(
             "refusing to back up a --dev project's keys: the cached dev passphrase lives "
             "beside them, so a copy is effectively plaintext -- dev keys are disposable, "
@@ -754,7 +782,8 @@ def backup_private_keys(root: str | Path, on_kept=None) -> Path:
         raise ProjectError("no private keys in %s to back up" % pem_dir, exit_code=1)
     out = Path(root) / KEY_BACKUP_NAME
     blob = keybackup.pack_keys(pems)
-    if out.is_file() and not out.is_symlink() and out.read_bytes() != blob:
+    if (out.is_file() and not out.is_symlink() and out.read_bytes() != blob
+            and not (passphrase and _same_keys(out.read_bytes(), pems, passphrase))):
         stamp = time.strftime("%Y%m%dT%H%M%S")
         kept = pem_dir / ("keys-backup-%s.bin" % stamp)
         n = 1

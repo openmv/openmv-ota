@@ -46,6 +46,7 @@ class KeyStatus:
     private_total: int       # total keys in the set
     epoch: int = 0           # the certificate epoch releases are signed at
     unretired: int = 0       # revoked keys cameras still accept (`keys retire` not run since)
+    weak: int = 0            # private PEMs at fewer KDF rounds than the tool writes (`keys rewrap`)
 
 
 def _load(root: Path) -> tuple[config_mod.OtaConfig, list, ProjectPaths]:
@@ -206,7 +207,32 @@ def key_status(root: Path) -> KeyStatus:
         private_total=len(trusted),
         epoch=current_epoch(trusted),
         unretired=sum(1 for k in trusted if k.revoked and key_epoch(k) == current_epoch(trusted)),
+        weak=len(weak_key_files(root)),
     )
+
+
+def weak_key_files(root: Path) -> list[Path]:
+    """The private keys in ``keys/private`` encrypted at fewer PBKDF2 rounds than the tool
+    writes (:data:`openmv_ota.ota.keys.KDF_ROUNDS`): every key minted before 2026-11 is at the
+    library's 2048, which a GPU guesses through at millions a second. A PEM in another scheme
+    counts too, so that :func:`rewrap_keys` names it rather than passing over it."""
+    from openmv_ota.ota.keys import KDF_ROUNDS, pem_kdf_rounds
+    private = ProjectPaths(Path(root)).private_keys_dir
+    if not private.is_dir():
+        return []
+    return [p for p in sorted(private.glob("*.pem"))
+            if (pem_kdf_rounds(p.read_bytes()) or 0) < KDF_ROUNDS]
+
+
+def rewrap_keys(root: Path, passphrase: str) -> list[str]:
+    """Re-encrypt every key :func:`weak_key_files` finds, under the same ``passphrase``
+    (:func:`openmv_ota.ota.keys.rewrap_pems`). The key inside is unchanged, so nothing a camera
+    or a server holds moves. Returns the file names rewritten."""
+    from openmv_ota.ota.keys import rewrap_pems
+    try:
+        return [p.name for p in rewrap_pems(weak_key_files(root), passphrase)]
+    except OtaError as e:
+        raise ProjectError("keys/private/%s" % e, exit_code=1) from None
 
 
 def rotate_signing_key(root: Path) -> tuple[int, int, list[str]]:

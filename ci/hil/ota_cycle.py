@@ -468,6 +468,7 @@ COVERAGE = {
     "install: TLS up": "install.tls",                    # a verified TLS socket to the server
     "install: fetched body": "install.fetched",          # a 2xx download body (manifest/image)
     "install: manifest accepted": "install.manifest_ok",  # sig + board/version/platform vetting passed
+    "install: vetted": "install.vetted",                 # a late offer vetted in place, before its reboot
     "install: slot cipher ready": "install.slot_cipher",  # the slot's tweaks derived from the manifest (an encrypting board)
     "install: staged installer": "install.staged",       # installer exec'd into RAM, about to run
     # Installer write-path primitives. The block-device (mimxrt) and XIP (stm32/alif) branches
@@ -562,10 +563,12 @@ COVERAGE = {
     # Every way the stub gives up on a slot or a boot. Forbidden in every stub-board scenario
     # but no_slot, where giving up on both slots is the point.
     "stub: component install failed": "stub.failed",
-    # Two of them a scenario CAN reach (blob_corrupt), so they are markers of their own:
-    # forbidden everywhere else, expected there.
+    # Three of them a scenario CAN reach (blob_corrupt, body_corrupt), so they are markers of
+    # their own: forbidden everywhere else, expected there.
     "stub: blob hash mismatch": "stub.blob_bad",              # a slot's firmware blob does not hash: never decoded
     "stub: install failed": "stub.install_failed",            # that slot is given up on, the next one tried
+    "stub: slot body does not verify": "stub.body_bad",       # a slot's app body, under its cipher: not booted
+    "stub: slot body does not hash": "stub.body_bad",         # ...and as stored, on a board without one
     "stub: attempt mark failed": "stub.failed",
     "stub: memory map restore failed": "stub.failed",
     "stub: record write failed": "stub.failed",
@@ -583,7 +586,6 @@ COVERAGE = {
     "stub: blob read failed": "stub.failed",
     "stub: flash cipher setup failed": "stub.failed",
     "stub: no hardware key": "stub.failed",
-    "stub: slot body does not verify": "stub.failed",
     "stub: slot convert failed": "stub.failed",
     "stub: converted slot does not verify": "stub.failed",
     # A fault inside the stub: at the jump (stm32, where it is skipped and logged) or anywhere
@@ -637,6 +639,7 @@ COVERAGE = {
     "confirm: floor advanced": "confirm.floor",          # anti-rollback floor raised on confirm
     "checkin: response received": "run.checkin",
     "checkin: update offered": "run.offer",
+    "run: fresh-heap reboot": "run.fresh_heap",          # restart so the boot check-in installs
     "confirm: kept the running image": "confirm.promoted",
 }
 
@@ -690,6 +693,27 @@ SCENARIOS = {
                    "{cov_write}", "install.full", "install.armed", "confirm.promoted",
                    "{sync_idle}"],
         "forbid": ["install.delta", "install.fallback", "install.reject"],
+    },
+    # An offer on a check-in after the boot one, which is how a running camera hears of a
+    # release. It reboots to install from a fresh heap, but only once the manifest has been
+    # vetted where it stands: whoever answers the check-in names the release, and a new release
+    # id each poll once rebooted the camera each poll (_InstallGate.plan).
+    "late_offer": {
+        "desc": "update offered after the boot check-in -> manifest vetted in place -> "
+                "fresh-heap reboot -> the boot check-in installs it -> promote",
+        "publish": "delta", "app": "confirm", "end": "promoted", "publish_late": True,
+        "expect": ["run.checkin", "run.offer", "install.manifest_ok", "install.vetted",
+                   "run.fresh_heap", "install.start", "install.armed", "confirm.promoted"],
+        "forbid": ["install.fallback", "install.reject"],
+    },
+    "late_bad_sig": {
+        "desc": "a manifest whose signature does not verify, offered after the boot check-in "
+                "-> refused in place, and no reboot for it",
+        "publish": "bad_sig", "app": "confirm", "end": "golden", "publish_late": True,
+        "expect": ["run.checkin", "run.offer", "install.reject", "install.reject_sig",
+                   "run.poll_tail"],
+        "forbid": ["install.vetted", "run.fresh_heap", "install.start", "install.armed",
+                   "confirm.promoted", "boot.fallback"],
     },
     "corrupt": {
         # Junk that fails to inflate is not retried: only the link's failures are, and each
@@ -943,7 +967,7 @@ SCENARIOS["watchdog_hold"] = dict(
 
 SCENARIOS["watchdog_bite"] = dict(
     publish="none", app="wdt_bite", end="golden",
-    desc="watchdog ENABLED: the WWDG bites when feeding stops (reset_cause=WDT), then recovers (single bite)",
+    desc="watchdog ENABLED: the WWDG bites when feeding stops (openmv_wdt.reset_cause()=WDT), then recovers (single bite)",
     expect=["log.configured", "boot.ready", "run.checkin", "wdt.stop", "wdt.bit", "app.wdt_reset"],
     forbid=["install.start", "install.armed", "confirm.promoted"],
 )
@@ -1011,6 +1035,32 @@ SCENARIOS["blob_corrupt"] = dict(
         forbid=[],
     ),
 )
+# THE BOOTED SLOT'S APP BODY DAMAGED, its trailer and firmware blob not: what an install a reset
+# cut short mid-erase leaves (the installer erases the slot from its start). The slot still
+# verifies by its trailer, so a stub that does not hash the body boots its firmware, boot.py
+# refuses its body and mounts the OTHER slot's app on that firmware. The stub hashes the body
+# before it boots a slot, so it refuses the slot and installs the other one's firmware: a
+# repair, and boot.py mounts the app that goes with it. Damaged from the camera (the first
+# block of the slot erased, see damage_booted_body), then reset; no bootloader needed, so it
+# runs on boards without DFU. The N6 refuses it under its cipher, as before: the control.
+SCENARIOS["body_corrupt"] = dict(
+    publish="delta", app="confirm", end="promoted",
+    desc="delta install -> promote, THEN the first block of the booted slot's app body is erased",
+    expect=["boot.mount", "run.offer", "install.start", "install.armed", "confirm.promoted"],
+    forbid=["install.fallback", "install.reject"],
+    then=dict(
+        desc="the booted slot's app body damaged: the stub refuses the slot and installs the "
+             "other slot's firmware, whose app boot.py mounts",
+        publish="none", version="1.1.0", end="golden", corrupt_body=True, phase="repair",
+        # Marker-scored, as blob_corrupt: the update is still published, so the camera starts
+        # taking it again (which rewrites the damaged slot); the repair is over by the first
+        # check-in.
+        by_marker=True,
+        expect=["log.configured", "boot.ready", "run.checkin"],
+        forbid=[],
+    ),
+)
+BODY_CORRUPT_BOARDS = ("OPENMV_N6", "ARDUINO_GIGA", "ARDUINO_PORTENTA_H7", "ARDUINO_NICLA_VISION")
 SCENARIOS["fw_corrupt"] = dict(
     publish="none", app="confirm", end="golden", corrupt_firmware=True,
     desc="firmware area damaged under a good record: the stub installs it again from the slot",
@@ -1038,7 +1088,6 @@ STUB_FAULT_ONLY = {
     "stub: installed area does not verify": "flash that read back right while programming "
                                             "reads wrong through the memory map",
     "stub: blob read failed": "a read of a slot's component failed",
-    "stub: slot body does not verify": "a slot's body is neither its ciphertext nor in the clear",
     "stub: slot convert failed": "the copy of a clear slot into the other slot failed",
     "stub: converted slot does not verify": "the ciphered copy does not read back through the engine",
     "stub: nothing to boot": "both slots and the firmware area destroyed: a board only USB recovers",
@@ -1144,6 +1193,15 @@ def _stub_marks(key, spec):
             # written again tries it first, refuses its blob and reads "repaired": the window's
             # own boot is never a "normal" one.
             marks.discard("stub.boot_normal")
+    if spec.get("corrupt_body"):
+        # The booted slot's app body damaged, its firmware and trailer not: the stub refuses the
+        # slot before it boots it and installs the other slot's firmware (a repair), which
+        # boot.py then mounts the app of. No fast-path boot is promised after it: the update is
+        # still published, so the camera takes it again into the damaged slot on its first
+        # check-in and the next boot is that trial's (seen on the N6 and the Nicla).
+        marks |= {"stub.body_bad", "stub.install", "stub.record_written",
+                  "stub.install_verified", "stub.boot_repaired", "stub.journal"}
+        marks -= {"stub.boot_normal", "stub.fast_path"}
     return marks
 
 
@@ -1259,8 +1317,8 @@ def scenario_markers(board, key, then=False):
         expect |= _stub_marks(key, s)
         if s["end"] != "no_slot":
             forbid.add("stub.failed")
-            forbid |= {"stub.blob_bad", "stub.install_failed", "stub.no_slot_boot",
-                       "stub.boot_repaired"} - expect
+            forbid |= {"stub.blob_bad", "stub.body_bad", "stub.install_failed",
+                       "stub.no_slot_boot", "stub.boot_repaired"} - expect
             if _stub_encrypts(board):
                 expect.add("stub.crypt")
             if _stub_slot_crypt(board) and "install.armed" in expect:
@@ -1352,11 +1410,14 @@ def regression_scenarios(board, network):
         # of those is fixed, so the premise they were dropped on is stale. Measure again.
         # `watchdog_hold` as everywhere `corrupt_sha` and `watchdog` both run: these are STM32H7s
         # with backup SRAM, where the hold is kept.
+        # `watchdog_bite` too: their chip loses its reset flags, so the bite is read off
+        # openmv_wdt's mark -- the scenario is that mark's test.
+        # `body_corrupt` last: the slot the stub booted, its app body damaged (see the scenario).
         return ["delta", "full", "rollback", "corrupt", "corrupt_sha",
                 "bad_sig", "bad_key", "bad_version", "watchdog", "watchdog_hold",
-                "watchdog_recover"]
+                "watchdog_recover", "watchdog_bite"] + (["body_corrupt"] if board in BODY_CORRUPT_BOARDS else [])
     scs = ["delta", "full", "rollback", "corrupt", "corrupt_sha", "bad_sig", "bad_key",
-           "bad_version", "retire", "reinstall"]
+           "bad_version", "late_offer", "late_bad_sig", "retire", "reinstall"]
     # no_slot BEFORE the watchdog group. It has no golden flash of its own: it seeds its marker file
     # over the REPL on whatever app the previous scenario left running, and on an armed-watchdog app
     # taking the REPL stops the feed -- the board bites, reboots, re-arms, and the seed never lands.
@@ -1378,8 +1439,8 @@ def regression_scenarios(board, network):
     # The deep-sleep-safe watchdog runs on every OTA board: the happy path (an armed WDT survives a
     # full OTA cycle -> promoted) on all of them, so every device PR proves the on-watchdog install
     # path. The negative path (the WDT actually BITES when feeding stops, then recovers as a single
-    # bite) is WWDG-specific (reset_cause==3), so watchdog_bite stays N6-only -- like no_slot is
-    # block-device-only.
+    # bite) is WWDG-specific (reset_cause==3), so watchdog_bite runs on the N6 here and on the
+    # Arduino boards in their list above -- like no_slot is block-device-only.
     if board not in WATCHDOG_BROKEN:                   # empty since 2026-09-26 (H7 Plus resolved)
         scs += ["watchdog", "watchdog_hold",         # ...holds a failed image back, armed...
                 "watchdog_recover"]                  # ...and survives run() rebuilding the network
@@ -1387,6 +1448,8 @@ def regression_scenarios(board, network):
         scs.append("watchdog_bite")
     if board in FW_CORRUPT_BOARDS:                     # last: their app is the plain confirm one,
         scs += ["fw_corrupt", "blob_corrupt"]          # and they take the REPL to reach DFU
+    if board in BODY_CORRUPT_BOARDS:
+        scs.append("body_corrupt")
     return scs
 
 
@@ -1787,16 +1850,23 @@ def bench_main_py(board, net, app="confirm"):
     elif app == "wdt_bite":
         # NEGATIVE watchdog test: prove the WWDG actually BITES when feeding stops. Arm + feed ~1 s
         # (steady feeding demonstrably works), then STOP -> the window expires and the board resets.
-        # On the next boot reset_cause()==3 (WDT) proves it bit; recover by feeding normally so it's a
-        # SINGLE bite, not a loop. (machine.reset() cleared the WWDG per §6.3, so boot ran unwatched.)
+        # On the next boot a watchdog reset cause (openmv_wdt.reset_cause(): on the Arduino boards,
+        # whose chip loses its flags, the library's mark) proves it bit; recover by feeding normally
+        # so it's a SINGLE bite, not a loop. (machine.reset() cleared the WWDG per §6.3, so boot ran
+        # unwatched.) The app's own note, set UNARMED before the test, is what says this boot follows
+        # ITS bite: on the Arduino boards the harness's hard reset of an armed app reads as a bite
+        # too, and taken alone that skipped the test.
         trial_policy = (
-            "    import machine, openmv_wdt, time\n"
-            "    openmv_wdt.start()\n"
-            "    if machine.reset_cause() == 3:\n"
+            "    import openmv_backup, openmv_wdt, time\n"
+            "    if openmv_wdt.reset_cause() == 3 and openmv_backup.get('hil_bite'):\n"
+            "        openmv_backup.delete('hil_bite')\n"
+            "        openmv_wdt.start()\n"
             "        _blog.warning('app: wdt BIT (reset_cause=WDT); recovered, feeding')\n"
             "        while True:\n"
             "            openmv_wdt.feed()\n"
             "            await asyncio.sleep_ms(20)\n"
+            "    openmv_backup.set('hil_bite', True)\n"
+            "    openmv_wdt.start()\n"
             "    _blog.info('app: wdt armed=%r, feeding 1s then stopping' % (openmv_wdt._wdt is not None))\n"
             "    t0 = time.ticks_ms()\n"
             "    while time.ticks_diff(time.ticks_ms(), t0) < 1000:\n"
@@ -1920,11 +1990,13 @@ def bench_main_py(board, net, app="confirm"):
         + start_run +
         trial_policy + "\n\n"
         "try:\n"
-        "    import machine as _m\n"
-        "    _blog.info('app: booting %s reset_cause=%d' % (openmv_ota.status().get('version'), _m.reset_cause()))\n"
+        "    import openmv_wdt as _w\n"
+        "    _blog.info('app: booting %s reset_cause=%d' % (openmv_ota.status().get('version'), _w.reset_cause()))\n"
         # A marker of its own for a watchdog reset (3 = machine.WDT_RESET), so a scenario can FORBID
         # one: the `watchdog` leg used to pass straight through a bite that landed after confirm.
-        "    if _m.reset_cause() == 3:\n"
+        # openmv_wdt.reset_cause(), not machine's: the Arduino boards' chip loses its reset flags,
+        # and only the library's mark says a bite there (machine's read 0 on every boot).
+        "    if _w.reset_cause() == 3:\n"
         "        _blog.warning('app: woke from a watchdog reset')\n"
         "    asyncio.run(main())\n"
         # BaseException, not Exception: a KeyboardInterrupt is NOT an Exception, and every mpremote
@@ -2033,7 +2105,8 @@ def prepare(board, checkout, network, app="confirm"):
         # the mimxrt WDOG on the RT1060 -- both 100 ms); the app then start()s + feeds it. The
         # positive `watchdog` scenario runs on both N6 and RT1060 (the RT leg additionally proves the
         # block-device write path is zero-alloc enough not to trip a GC pause past the window);
-        # `watchdog_bite` is N6-only (it asserts reset_cause()==3 after a deliberate stop).
+        # `watchdog_bite` runs on the N6 and the Arduino boards (it asserts openmv_wdt.reset_cause()
+        # ==3 after a deliberate stop).
         wdt_py = "%s/device/openmv_wdt.py" % CFG["project"]
         sh("sed -i 's/^ENABLED = False/ENABLED = True/' " + wdt_py)
         sh("grep -q '^ENABLED = True' " + wdt_py)     # fail LOUD if the sed didn't take (else the
@@ -2089,13 +2162,9 @@ _ERASE_BLOCK = (
 )
 
 
-def damage_booted_blob(board):
-    """Erase one block in the middle of the firmware blob of the slot that holds the published
-    update -- the slot a camera that took it is running from. Done from the camera, so it works
-    on a ciphered slot: the stored bytes change, and what the stub reads through the cipher no
-    longer hashes to what the trailer names. The trailer and the image (what the slot is
-    verified by before an install is tried) are untouched. Returns (slot index, offset)."""
-    from openmv_ota.ota.trailer import parse_trailer
+def _booted_update_slot(board):
+    """``(slot index, slot size, trailer)`` of the slot that holds the published update -- the
+    slot a camera that took it is running from -- read off the camera's own trailers."""
     images = _slot_images(board)
     if not images:
         raise RuntimeError("no published update in build/: nothing says which slot is booted")
@@ -2106,22 +2175,49 @@ def damage_booted_blob(board):
         if len(parts) != 4 or parts[0] != "TRAILER":
             continue
         index, slot = int(parts[1]), int(parts[2])
-        if bytes.fromhex(parts[3]) != update[slot - 4096:slot]:
-            continue
-        blob = parse_trailer(update[slot - 4096:slot]).components[0]
-        at = (blob.offset + blob.size // 2) & ~0xFFFF        # a whole erase block inside the blob
-        if at < blob.offset or at + 65536 > blob.offset + blob.size:
-            raise RuntimeError("the firmware blob (0x%x + %d) is too small to damage safely"
-                               % (blob.offset, blob.size))
-        rc, out = device_exec(_ERASE_BLOCK % (index * slot + at), timeout=60, check=False)
-        if "ERASED" not in (out or ""):
-            raise RuntimeError("could not erase a block of the blob (rc=%d): %s"
-                               % (rc, (out or "")[-300:]))
-        log("corrupt: a block of slot %s's firmware blob (at 0x%x) erased, from the camera"
-            % ("AB"[index], at))
-        return index, at
+        if bytes.fromhex(parts[3]) == update[slot - 4096:slot]:
+            return index, slot, update[slot - 4096:slot]
     raise RuntimeError("neither slot holds the published update (rc=%d): %s"
                        % (rc, (out or "")[-300:]))
+
+
+def _erase_slot_block(at, what):
+    rc, out = device_exec(_ERASE_BLOCK % at, timeout=60, check=False)
+    if "ERASED" not in (out or ""):
+        raise RuntimeError("could not erase a block of the %s (rc=%d): %s"
+                           % (what, rc, (out or "")[-300:]))
+
+
+def damage_booted_blob(board):
+    """Erase one block in the middle of the firmware blob of the slot that holds the published
+    update -- the slot a camera that took it is running from. Done from the camera, so it works
+    on a ciphered slot: the stored bytes change, and what the stub reads through the cipher no
+    longer hashes to what the trailer names. The trailer and the image (what the slot is
+    verified by before an install is tried) are untouched. Returns (slot index, offset)."""
+    from openmv_ota.ota.trailer import parse_trailer
+    index, slot, trailer = _booted_update_slot(board)
+    blob = parse_trailer(trailer).components[0]
+    at = (blob.offset + blob.size // 2) & ~0xFFFF        # a whole erase block inside the blob
+    if at < blob.offset or at + 65536 > blob.offset + blob.size:
+        raise RuntimeError("the firmware blob (0x%x + %d) is too small to damage safely"
+                           % (blob.offset, blob.size))
+    _erase_slot_block(index * slot + at, "blob")
+    log("corrupt: a block of slot %s's firmware blob (at 0x%x) erased, from the camera"
+        % ("AB"[index], at))
+    return index, at
+
+
+def damage_booted_body(board):
+    """Erase the first block of the slot that holds the published update -- the start of its
+    app body, the ROMFS image boot.py mounts -- from the camera, then reset it. The trailer and
+    the firmware blob are untouched (an erase block larger than the body may take the start
+    of the blob too, which changes nothing: the slot is refused for its body first). What an
+    install a reset cut short mid-erase leaves. Returns the slot index."""
+    index, slot, _trailer = _booted_update_slot(board)
+    _erase_slot_block(index * slot, "app body")
+    log("corrupt: the first block of slot %s's app body erased, from the camera" % "AB"[index])
+    device_exec("import machine; machine.reset()", timeout=20, check=False)
+    return index
 
 
 def corrupt_firmware_area(board, blob=False):
@@ -4341,6 +4437,27 @@ def run_cycle_no_slot(cap, expect, timeout_s):
             "reached_end": expect <= set(cap.points())}
 
 
+def _after_boot_checkin(cap, publish, timeout_s=180):
+    """``publish``, held back until the board's first check-in after run_cycle's reset has been
+    answered. That check-in finds nothing on offer, so the release arrives on a later one: the
+    offer a running camera gets, which it vets before it reboots for it. A stale check-in line
+    from the boot the reset ended does not count: only one after the new boot's log comes up."""
+    def late():
+        n = len(cap.markers)
+        deadline = time.time() + timeout_s
+        while time.time() < deadline:
+            since = [p for _, p in cap.markers[n:]]
+            if "log.configured" in since and \
+                    "run.checkin" in since[since.index("log.configured"):]:
+                break
+            time.sleep(1)
+        else:
+            log("late publish: no check-in from the new boot in %ds; publishing anyway"
+                % timeout_s)
+        publish()
+    return late
+
+
 def run_cycle(devid, golden, target, end, expect, cap, timeout_s, by_marker=False,
               after_reset=None):
     """Hard-reset the device and watch the server record + UART until the scenario's end
@@ -4641,6 +4758,8 @@ def main():
                     if spec.get("pin"):
                         pin_device(devid, pub_version)
                     trace["metrics"] = artifact_sizes(args.board)  # sizes -> ota_metrics report
+                if spec.get("publish_late") and cap is not None:
+                    publish = _after_boot_checkin(cap, publish)
             # THE MARKER UART MUST BE ALIVE BEFORE THE SCORED WINDOW OPENS. Every scenario is scored
             # on lines from this stream; if it is dead, the run takes its full timeout and then
             # reports a pile of missing markers -- which reads as a broken device and is not.
@@ -4749,6 +4868,10 @@ def main():
                 expect2, forbid2 = scenario_markers(args.board, args.scenario, then=True)
                 phase("corrupt_firmware", lambda: corrupt_firmware_area(
                     args.board, blob=then.get("corrupt_blob", False)))
+                _await_boot(args.board)
+            elif then.get("corrupt_body"):
+                expect2, forbid2 = scenario_markers(args.board, args.scenario, then=True)
+                phase("corrupt_body", lambda: damage_booted_body(args.board))
                 _await_boot(args.board)
             # SCORE PHASE 2 ON ITS MARKERS, not on a version transition. The assertion is that
             # the integrity gate fires from a non-golden start and the bad image never promotes --

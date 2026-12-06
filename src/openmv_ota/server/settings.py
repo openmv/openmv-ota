@@ -101,8 +101,9 @@ class ServerSettings(BaseSettings):
     # Parsed whole, under the interpreter lock, at publish and at every advisory scan: a size
     # a tenant chooses is time every other request waits. 5000 components fit in 2 MiB.
     max_sbom_bytes: int = 2 * 1024 * 1024
-    # A publish holds its parts in memory while it checks them (up to the caps above, deltas
-    # included): one instance checks this many at once. One more waits up to publish_wait_s for
+    # A publish inflates and hashes its parts while it checks them (read from the temporary files
+    # the upload is spooled to, never whole in memory; up to the caps above, deltas included): one
+    # instance checks this many at once. One more waits up to publish_wait_s for
     # a place, then is a 503 with a Retry-After. The wait stays well inside the CLI's 30 s read
     # timeout, which also covers the check itself once the place is had.
     max_concurrent_publishes: int = Field(default=2, ge=1)

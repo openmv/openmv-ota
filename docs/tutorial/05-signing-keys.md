@@ -117,7 +117,8 @@ openmv-ota project keys rotate   # advance to the next OTA key
 - **`status`** reports the current signing key + algorithm, how far through the
   pool you are (`#3 of 32`), how many keys are used / remaining / revoked, the
   factory-key count, the certificate epoch releases are signed at, and how many private PEMs are on this machine (so you know if
-  you're on the signing machine).
+  you're on the signing machine). Keys encrypted at fewer rounds than the tool writes now are
+  counted on that line, with the command that rewrites them.
 
 - **`rotate`** advances `[ota].signing_key_id` to the next key in the
   pre-provisioned pool — it doesn't mint a key. Old releases keep verifying (their
@@ -241,6 +242,25 @@ encrypt what a camera downloads.
 They are minted with the signing keys, encrypted at rest under the same passphrase,
 and they fail the same way: lose the signing key and you cannot sign an update the
 fleet will accept; lose the board key and you cannot encrypt one the fleet can read.
+
+### Keys from before 2026-11: `rewrap`
+
+```bash
+openmv-ota project keys rewrap
+```
+
+A private key on disk is encrypted under the passphrase with PBKDF2-HMAC-SHA256 at 600 000
+rounds, so a stolen copy costs a guesser 600 000 hashes a try. Keys minted before 2026-11 were
+written at the library's 2048, which a GPU tries millions of times a second. `rewrap` writes each
+of those again at 600 000: the same key under the same passphrase, so nothing a camera or the
+server holds changes. It opens every key before it writes any, so a wrong passphrase rewrites
+none. It writes `keys-backup.bin` again too, and the old one is replaced rather than kept,
+because it holds the same keys at the old count. Replace the copies of it you moved off the
+machine as well. A project with no such keys gets a one-line answer and no passphrase prompt.
+
+| Option | Meaning |
+|---|---|
+| `--key-passphrase-file FILE` | Passphrase (read from FILE) the keys are under, and stay under. Without it, `OPENMV_OTA_KEY_PASSPHRASE`, then a prompt (a `--dev` project uses its cached one). |
 
 ### External backends (HSM / cloud KMS)
 

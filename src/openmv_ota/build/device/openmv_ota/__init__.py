@@ -1264,18 +1264,26 @@ class _InstallGate:
         self._answered = True
 
     def plan(self, key, uptime_s):
-        """``"install"`` (in place, now) or ``"reboot"`` (restart; the boot check-in installs)."""
+        """``"install"`` (in place, now), ``"vet"`` (check the offer's manifest here, and restart
+        only if it passes; the boot check-in installs) or ``"reboot"`` (restart as it stands).
+
+        A release offered after the boot check-in is vetted before it costs a reboot. Whoever
+        answers the check-in names the release, and a new ``release_id`` in every answer once
+        rebooted the camera once a poll. Only a signed, newer release the camera would install
+        does now. A vet that keeps failing for one release (a heap too broken up to fetch its
+        manifest, say) still reboots, on the same terms as a failed boot install: at most once
+        an hour, and only for the same release, so a new id each poll never adds up to one."""
         if not self._answered:               # the boot check-in: the freshest heap this boot has
             self._answered = True
             self._boot_key = key
             return "install"
         if self._held:                       # a hold is in force: each boot counts toward its end,
             return "install"                 # so whoever answers must not be able to add boots
-        if key != self._boot_key:            # offered since boot: reboot, the boot install takes it
-            return "reboot"
         if (self._key == key and self._fails >= _INPLACE_TRIES
                 and uptime_s >= _REBOOT_GAP_S):
-            return "reboot"                  # the boot install failed, and so has every retry
+            return "reboot"                  # every try at it this boot failed: a fresh heap is left
+        if key != self._boot_key:            # offered since boot: a reboot takes it, once its
+            return "vet"                     # manifest checks out here
         return "install"
 
     def failed(self, key, err=None):
@@ -1476,13 +1484,15 @@ async def _poll_forever(server_url, self_test, poll_after_s, ca, ntp_host, recov
                         _gate.answered()  # hil-residual: gate bookkeeping on the (unexercised) defer path -- once confirmed, the offer reboots for a fresh heap
                     else:
                         key = resp.get("release_id") or manifest_url  # hil-residual: the release key (host-tested gate input); dominated by install.start downstream only across a call
-                        if _gate.plan(key, _uptime_s()) == "reboot":  # hil-residual: host-tested decision (_InstallGate.plan); the reboot arm is witnessed by `run: fresh-heap reboot`, the install arm by install.start
+                        step = _gate.plan(key, _uptime_s())  # hil-residual: host-tested decision (_InstallGate.plan); the vet arm is witnessed by install.vetted, the install arm by install.start
+                        if step == "reboot":  # hil-residual: the escalation arm needs a vet or a boot install to fail three times over an hour of uptime; host-tested in _InstallGate
                             await _reboot_for_install()  # hil-residual: the witness is the CALLEE's first line (`run: fresh-heap reboot`)
                         try:  # hil-residual: failure-count guard around install(); witnessed by install.start (callee)
-                            install(manifest_url, ca, resp.get("lockbox"))  # hil-residual: install() reboots on success (no post-return witness); that it ran is proven by install.start / install.staged
+                            install(manifest_url, ca, resp.get("lockbox"), step == "vet")  # hil-residual: install() reboots on success (no post-return witness); a vet returns, witnessed by install.vetted (callee) and run.fresh_heap below
                         except Exception as e:  # hil-residual: a pre-erase install failure; witnessed by the caller's `run: cycle failed`
                             _gate.failed(key, e)  # hil-residual: counter bookkeeping (host-tested _InstallGate)
                             raise  # hil-residual: bare re-raise to the cycle handler below
+                        await _reboot_for_install()  # hil-residual: only a vet returns here (an install reboots); the witness is the CALLEE's first line (`run: fresh-heap reboot`, run.fresh_heap on late_offer)
             except Exception as e:  # hil-residual: post-check-in failure (a verdict on the release, or an install fault); exercised by corrupt/bad_sig
                 # Retry next poll -- but SAY SO. Swallowed silently, a board that can never install
                 # (e.g. the installer read blowing the heap) is indistinguishable on the wire and in
@@ -1553,25 +1563,42 @@ async def _flush_all(budget_ms):  # pragma: no cover  (device: asyncio)
 _EXHAUSTED_FLUSH_MS = 3000  # the log can't get out over an exhausted stack anyway: try briefly
 
 
+def _reset_asked(machine):
+    """Reset, as a reset asked for: through ``openmv_wdt.reset()``, which first clears its
+    watchdog mark so the next boot does not read this as a bite (``openmv_wdt.reset_cause``),
+    or ``machine.reset()`` on firmware whose frozen helper predates it."""
+    reset = getattr(_wdt, "reset", None) or machine.reset
+    reset()
+
+
+def _reset_after_log():  # pragma: no cover  (device: reset)
+    """A reset asked for (``_reset_asked``), once the last log line has left the UART. A reset
+    cuts a transmit in flight and the FIFO holds tens of bytes, so the line before it was lost:
+    the RT1060 printed no `run: fresh-heap reboot` line at all, only its first byte before the
+    stub's banner. The installer's own reboot settles the same way (``installer._reset``)."""
+    import time  # hil-residual: device module, imported where it is used
+    import machine  # hil-residual: same
+    time.sleep_ms(50)  # hil-residual: bare settle (drains the logger's UART FIFO before reset)
+    _reset_asked(machine)  # hil-residual: terminal reset (no post-reset witness)
+
+
 async def _reboot_exhausted():  # pragma: no cover  (device: reset)
     """The network stack stayed out of memory after a rebuild: reboot, the one thing that frees
     a wedged module's buffers along with the heap. Says why first (see _exhausted_step)."""
     log.warning("run: network stack out of memory after a rebuild; rebooting")  # hil-residual: field diagnostic -- an exhausted stack has no bench scenario
     await _flush_all(_EXHAUSTED_FLUSH_MS)  # hil-residual: bounded flush, as for the fresh-heap reboot
     quiet_all()  # hil-residual: host-tested (quiet_all); the camera surviving the reset is the witness
-    import machine  # hil-residual: device module, imported where it is used
-    machine.reset()  # hil-residual: terminal reset (no post-reset witness)
+    _reset_after_log()  # hil-residual: terminal reset (no post-reset witness)
 
 
 async def _reboot_for_install():  # pragma: no cover  (device: reset)
     """Restart so the BOOT check-in installs the offered update from a fresh heap (see
     _InstallGate). Pushes the log out first (bounded) so the line below reaches the cloud
     console: a device that reboots for an update and then does not take it must say so."""
-    import machine  # hil-residual: import ahead of the field-diagnostic line below (no fleet marker)
-    log.warning("run: fresh-heap reboot; the boot check-in installs the update")  # hil-residual: field diagnostic (and the cloud console's record of why the device rebooted); the bench's offers can land on a periodic check-in, but no scenario expects this line yet
+    log.warning("run: fresh-heap reboot; the boot check-in installs the update")  # HIL witness (run.fresh_heap, late_offer) + the cloud console's record of why the device rebooted
     await _flush_all(_REBOOT_FLUSH_MS)  # hil-residual: bounded log flush (the app keeps running meanwhile)
     quiet_all()  # hil-residual: host-tested (quiet_all); the camera surviving the reset is the witness
-    machine.reset()  # hil-residual: terminal reset (no post-reset witness)
+    _reset_after_log()  # hil-residual: terminal reset (no post-reset witness)
 
 
 def _resolve_clock(ntp_host):  # pragma: no cover  (device: RTC + network)
@@ -2200,7 +2227,7 @@ def sync():  # pragma: no cover
     return applied  # hil-residual: bare return of the applied names
 
 
-def install(url, ca=None, lockbox=None):  # pragma: no cover
+def install(url, ca=None, lockbox=None, vet=False):  # pragma: no cover
     """Fetch the signed update **manifest** at ``url`` and install the image it points to:
     verify the manifest's signature (same trusted keys as the image trailer), check the
     device-relative fields (board / platform / anti-rollback) and pick a representation,
@@ -2233,7 +2260,11 @@ def install(url, ca=None, lockbox=None):  # pragma: no cover
     image ships one, else the firmware's built-in store (``builtin_ca()``); ``bytes`` are
     used as-is, and a ``str`` is a path to read. Ignored for a file install -- there is no
     connection to authenticate. ``lockbox`` is what the server sends with an offer of an update
-    encrypted for each camera: its key, wrapped for this camera alone."""
+    encrypted for each camera: its key, wrapped for this camera alone.
+
+    ``vet=True`` stops short of the erase and returns: the manifest verified, vetted, the
+    lockbox opened and no hold in force -- everything that would refuse the install before it
+    touches flash. :func:`run` vets a release offered after boot before it reboots for it."""
     import _ota_config as cfg
     _use_cfg_stride(cfg)
     here = __file__.rsplit("/", 1)[0]
@@ -2263,6 +2294,9 @@ def install(url, ca=None, lockbox=None):  # pragma: no cover
             import openmv_installer  # hil-residual: frozen module (firmware-resident); no bench marker until a classic joins the fleet
             run = openmv_installer.run  # hil-residual: same-source binding (the freeze copies data/installer.py verbatim)
             log.info("install: staged frozen installer (exec would not fit)")  # hil-residual: witnessed on classic boards only
+    if vet:  # hil-residual: the branch; the vet arm is witnessed by install.vetted (callee, late_offer), the other by install.start
+        run(url, ca, cfg, lockbox, True)  # hil-residual: returns once the offer is vetted, witnessed by the installer's install.vetted
+        return  # hil-residual: bare return to run(), which reboots (run.fresh_heap)
     run(url, ca, cfg, lockbox)  # hil-residual: terminal call into the installer (reboots on success, no post-return witness); that it ran is proven by install.download / install.writing / install.armed
 
 

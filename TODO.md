@@ -12,11 +12,6 @@ file's own history has the longer design notes behind each line.
   recovered on the bench. The camera now rebuilds its network stack, then reboots, instead of
   sitting dead. Left: find what held sockets open in the field (a bench H7 Plus is soaking on the
   hosted cloud).
-- **A slot the stub installs but boot.py rejects** — seen once on the Giga, after the Cortex-M4
-  boot loop: the stub installed slot B's firmware (its components verify), but B's ROMFS body
-  failed boot.py's body hash (most likely the loop cut a re-download short), so the camera ran B's
-  firmware with A's app. The stub checks the components and boot.py the body; a slot either one
-  rejects should be one neither uses.
 - **Device lockdown** — debug-port and boot protection for the N6, the AE3 and the RT1062
   (residual-threats: planned; not offered on the STM32H7 boards); until then bench/bus
   access is accepted. It is also what makes a camera's
@@ -79,19 +74,8 @@ budget for now; these are the free/cheap passes to run first, in order.
     to is the `device.product_mismatch` audit event, and that is where this stands.
   - Assigning a cohort by product declares its label account-wide: a label has no product,
     so a whole-account token lists it (limited tokens no longer do).
-  - Whoever answers the check-in can reboot a camera once a poll (a hostile server can loop
-    it): an offer with a new `release_id` after the boot check-in makes it reboot to install
-    from a fresh heap, before the manifest is fetched and vetted. Vet the manifest in place
-    first, so only a signed, newer release costs a reboot.
-  - On a stub board whose trial slot spent the stub's own budget and whose other slot does
-    not verify, the stub jumps by its record and `boot.py` mounts the spent trial on every
-    boot, never reaching recovery. `boot.py` should read the stub journal's no-slot reason.
   - Recovery on a stub board sends no stub version, so it could never take a release with
     `min_stub` set. Nothing sets `min_stub` today.
-  - Keys minted before 2026-11 keep their 2048-round encryption until rewritten: add a
-    `keys rewrap`.
-  - A publisher's upload is held in memory whole: about 1.7 GiB a request at the default
-    caps (an instance checks `max_concurrent_publishes`, 2, at once). Stream it to disk.
   - A `manage` token can admin-bind a camera id nobody registered; the owner's registration
     is then a 404 and no API call undoes it.
   - One sequential webhook worker over a global queue: a tenant with many endpoints that
@@ -103,8 +87,7 @@ budget for now; these are the free/cheap passes to run first, in order.
   - An anonymous client naming an account can push real boards out of that account's
     capped unclaimed list with made-up ids.
   - Stub: nothing calls `port_wdt_start` although the design says the stub arms the
-    trailer's watchdog; a failed install runs one boot on the RAM copy of an erased record;
-    boards without slot encryption do not check `body_sha256` in the stub.
+    trailer's watchdog; a failed install runs one boot on the RAM copy of an erased record.
   - Round 6 (server): a device pin on an
     id that is learned-bound to another account hides the camera from its owner until it
     registers; a learned binding from an unsigned check-in takes any account string.
