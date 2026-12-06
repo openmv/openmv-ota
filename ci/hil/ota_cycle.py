@@ -522,6 +522,11 @@ COVERAGE = {
     "boot: marked slot XIP": "boot.marked",
     "boot: slot marker verified": "boot.marked_verify",       # marker read back + verified
     "boot: stub ": "boot.stub",                               # a boot-stub board: the stub chose + installed the slot
+    # The firmware taking over the stub's watchdog (openmv_wdt._stub_watch), and the two ways
+    # the release's trailer and the running watchdog can disagree.
+    "boot: watchdog running, armed by the stub": "boot.stub_wdt",
+    "boot: watchdog asked for, not running": "boot.stub_wdt_missing",       # a stub that cannot arm it
+    "boot: watchdog running, armed before this boot": "boot.stub_wdt_stale",  # a reset did not stop it
     # The AE3: its firmware keys the chip's cipher engine for the slot the stub booted.
     "boot: slot engine on": "boot.engine_on",                 # keyed and switched on, before the slot is read
     "boot: slot engine off": "boot.engine_off",               # the booted slot is stored in the clear
@@ -558,6 +563,10 @@ COVERAGE = {
     "stub: boot reinstalled": "stub.boot_reinstalled",        # jumping: the firmware area was installed again
     "stub: boot repaired": "stub.boot_repaired",              # jumping: a newer slot verified but would not install
     "stub: journal entry": "stub.journal",                    # a boot worth an entry in the boot journal
+    # The watchdog a release's trailer asks the stub to arm (openmv_wdt.STUB_TIMEOUT_MS), armed
+    # just before the jump; the build refuses any id but 0, which every stub port has.
+    "stub: wdt armed": "stub.wdt_armed",
+    "stub: wdt id unknown": "stub.failed",
     "stub: journal write failed": "stub.failed",
     # Every way the stub gives up on a slot or a boot. Forbidden in every stub-board scenario
     # but no_slot, where giving up on both slots is the point.
@@ -966,6 +975,33 @@ SCENARIOS["watchdog_recover"] = dict(
 )
 
 
+# THE BOOT STUB'S WATCHDOG (openmv_wdt.STUB_TIMEOUT_MS). prepare() sets it in the project, so the
+# golden and the release both ask the stub to arm it and every boot of the leg runs under it: from
+# the stub's jump through boot.py, the app's setup, the check-ins, the delta install and the trial.
+# The stub_wdt app feeds nothing of its own but openmv_wdt.feed() and a relax() around its network
+# bring-up -- ENABLED stays False -- so the leg proves the library keeps the stub's watchdog fed.
+# Delta's expect/forbid, plus: the stub armed it, the firmware took it over, the trailer and the
+# watchdog agreed at every boot, and no boot woke from a watchdog reset.
+# DISPATCH ONLY. Whether a reset stops the stm32 IWDG decides whether the leg after this one
+# starts under it (and a bootloader DFU flash longer than the timeout would be bitten): the
+# `boot.stub_wdt_stale` marker of a following leg answers that per chip, run by hand first.
+SCENARIOS["stub_wdt"] = dict(
+    SCENARIOS["delta"],
+    desc="stub watchdog: the stub arms it at every boot and the firmware feeds it through a delta "
+         "OTA cycle",
+    app="stub_wdt",
+    stub_wdt=True,                                           # + stub.wdt_armed (see _stub_marks)
+    expect=SCENARIOS["delta"]["expect"] + ["boot.stub_wdt"],
+    forbid=SCENARIOS["delta"]["forbid"] + ["app.wdt_reset", "boot.stub_wdt_missing",
+                                           "boot.stub_wdt_stale"],
+)
+
+# The stub watchdog's timeout for the stub_wdt leg: under every stub board's limit (the AE3's
+# 10737 ms is the lowest) and well over the 5 s floor, so a stretch the firmware leaves unfed
+# shows as a bite rather than hiding inside a 30 s window.
+STUB_WDT_TIMEOUT_MS = 8000
+
+
 def _has_stub(board):
     """True when the PACKAGE's boards.json gives this board a boot-stub layout (read from the
     package, like the flash config, so the harness never carries a second copy)."""
@@ -1179,6 +1215,8 @@ def _stub_marks(key, spec):
         marks |= {"stub.body_bad", "stub.install", "stub.record_written",
                   "stub.install_verified", "stub.boot_repaired", "stub.journal"}
         marks -= {"stub.boot_normal", "stub.fast_path"}
+    if spec.get("stub_wdt"):
+        marks.add("stub.wdt_armed")                          # every boot: golden's and the trial's
     return marks
 
 
@@ -1822,6 +1860,20 @@ def bench_main_py(board, net, app="confirm"):
             "            openmv_ota.confirm()\n"
             "        await asyncio.sleep_ms(20)\n"
         )
+    elif app == "stub_wdt":
+        # The boot stub's watchdog: nothing to start, openmv_wdt.feed() reloads it. `running=True`
+        # witnesses that the firmware took over the watchdog the stub armed.
+        trial_policy = (
+            "    import openmv_wdt\n"
+            "    _blog.info('app: stub wdt running=%r' % openmv_wdt.stub_running())\n"
+            "    confirmed = False\n"
+            "    while True:\n"
+            "        openmv_wdt.feed()\n"
+            "        if not confirmed:\n"
+            "            confirmed = True\n"
+            "            openmv_ota.confirm()\n"
+            "        await asyncio.sleep_ms(100)\n"
+        )
     elif app == "wdt_bite":
         # NEGATIVE watchdog test: prove the WWDG actually BITES when feeding stops. Arm + feed ~1 s
         # (steady feeding demonstrably works), then STOP -> the window expires and the board resets.
@@ -1905,6 +1957,14 @@ def bench_main_py(board, net, app="confirm"):
     # and wraps the whole run so any crash is VISIBLE there. Without this a trial that boots
     # but faults in the app is invisible: an uncaught exception prints to the USB REPL, not
     # the UART, so a corrupt-trial hang looks identical to a silent network stall.
+    # The network bring-up blocks for seconds. Under the stub's watchdog (stub_wdt) it runs in a
+    # relax() region, as an app is told to: the timer ISR feeds it, bounded by RELAX_MAX_MS.
+    if app == "stub_wdt":
+        bring_up_call = ("    import openmv_wdt\n"
+                         "    with openmv_wdt.relax():\n"
+                         "        await _bring_up()\n")
+    else:
+        bring_up_call = "    await _bring_up()\n"
     return (
         "import asyncio\n"
         "import logging\n"
@@ -1931,7 +1991,7 @@ def bench_main_py(board, net, app="confirm"):
         # a BaseException) -- the board can simply say who it is instead.
         "    _blog.info('app: device_id %s' % openmv_ota.identity().get('device_id'))\n"
         "    openmv_ota.sync()  # apply bundled coprocessor resources early (no-op if none)\n"
-        "    await _bring_up()\n"
+        + bring_up_call +
         # Seal and open a record with this board's keys: the one device-side use of the keys the
         # harness can witness without a server -- a soft key area, an SE050 or the Giga's ATECC608,
         # and the N6's sealed record -- on every wifi/lan board, every cycle.
@@ -2076,6 +2136,13 @@ def prepare(board, checkout, network, app="confirm"):
         sh("sed -i 's/^ENABLED = False/ENABLED = True/' " + wdt_py)
         sh("grep -q '^ENABLED = True' " + wdt_py)     # fail LOUD if the sed didn't take (else the
         log("prepare: openmv_wdt ENABLED=True (watchdog scenario)")  # watchdog would silently no-op
+    if app == "stub_wdt":
+        # The release (and the golden) ask the boot stub to arm its watchdog: the build reads
+        # STUB_TIMEOUT_MS from this frozen copy into every trailer it signs.
+        wdt_py = "%s/device/openmv_wdt.py" % CFG["project"]
+        sh("sed -i 's/^STUB_TIMEOUT_MS = 0$/STUB_TIMEOUT_MS = %d/' %s" % (STUB_WDT_TIMEOUT_MS, wdt_py))
+        sh("grep -q '^STUB_TIMEOUT_MS = %d$' %s" % (STUB_WDT_TIMEOUT_MS, wdt_py))   # fail LOUD
+        log("prepare: openmv_wdt STUB_TIMEOUT_MS=%d (stub_wdt scenario)" % STUB_WDT_TIMEOUT_MS)
     open(CFG["project"] + "/app/main.py", "w").write(bench_main_py(board, network, app))
     global _COPROC_NONCE
     _COPROC_NONCE = write_coproc_payload(CFG["project"], board)   # None off the coprocessor boards
