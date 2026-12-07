@@ -285,6 +285,7 @@ def _build_one(p, repo: Path, name: str, out_dir: Path, *, jobs, incremental,
             build_args.append("FROZEN_MANIFEST=%s" % (tmp / "manifest.py").as_posix())
             overlay = _board_overlay(repo, name, tmp)
             if overlay is not None:
+                _bootloader_checks_stub(p, repo, name, overlay, tmp, jobs)
                 build_args.append("OMV_BOARD_CONFIG_DIR=%s/" % overlay.as_posix())
                 genlink = _gen_linker_for_overlay(repo, tmp)
                 if genlink is not None:
@@ -562,6 +563,62 @@ def _board_overlay(repo: Path, name: str, tmp: Path) -> Path | None:
                              "firmware disagree" % (name, define), exit_code=2)
     cfg.write_text(text, encoding="utf-8")
     return overlay
+
+
+def _define_int(path: Path, name: str) -> int | None:
+    """The integer a ``#define`` in ``path`` gives ``name`` (``0x..``, decimal, in parentheses or
+    with a ``U``), or None when the file or the define is missing."""
+    try:
+        text = path.read_text(encoding="utf-8")
+    except OSError:
+        return None
+    m = re.search(r"(?m)^[ \t]*#define[ \t]+%s[ \t]+\(?(0[xX][0-9A-Fa-f]+|\d+)[uU]?\)?"
+                  % re.escape(name), text)
+    return int(m.group(1), 0) if m else None
+
+
+def _bootloader_checks_stub(p, repo: Path, name: str, overlay: Path, tmp: Path, jobs) -> None:
+    """Have the bootloader this build makes check the boot stub before it jumps to it, on a
+    board whose stub config says how (:func:`openmv_ota.build.stub.boot_magic`).
+
+    The check (``stub/common/boot_verify.c``) is built with the project's roots into ``tmp``;
+    the overlay's ``board_config.h`` adds it to the bootloader's link (only the bootloader's
+    link script defines both ``BOOTLOADER`` and ``LINKER_SCRIPT``), and its ``board_config.mk``
+    turns the bootloader's jump target into a call to it. The firmware tree is not edited. On a
+    chip with a secure boot key the bootloader then runs only a stub sealed under the project's
+    roots, and asks for DFU otherwise -- with the tree's own request, which must be the one the
+    check was written for."""
+    from . import stub as stub_mod
+    magic = stub_mod.boot_magic(name)
+    if magic is None:
+        return
+    tree = (_define_int(overlay / "boot_config.h", "OMV_BOOT_MAGIC_ADDR"),
+            _define_int(repo / "boot" / "include" / "header.h", "OMV_BOOT_MAGIC_VALUE"))
+    if tree != magic:
+        shown = ["0x%08x" % v if v is not None else "nothing" for v in tree]
+        raise BuildError("the %s bootloader in this firmware checkout asks for DFU with %s at %s "
+                         "(boot_config.h, boot/include/header.h), but the boot stub's check was "
+                         "written for 0x%08x at 0x%08x: a bootloader that cannot ask for DFU "
+                         "would loop on a stub it refuses. Update openmv-ota, or build an "
+                         "openmv release it supports." % (name, shown[1], shown[0], magic[1], magic[0]),
+                         exit_code=2)
+    obj = stub_mod.build_boot_verify(p, name, tmp / "boot_verify.o", jobs)
+    header = tmp / "omv_ota_boot.h"
+    header.write_text("// openmv-ota: the bootloader's check of the boot stub (boot_verify.o).\n"
+                      "#include <stdint.h>\nuint32_t omv_ota_boot_check(void);\n", encoding="utf-8")
+    mk = overlay / "board_config.mk"
+    mk.write_text(mk.read_text(encoding="utf-8")
+                  + "\n# openmv-ota: the bootloader checks the boot stub before it jumps to it "
+                  "(stub/common/boot_verify.c,\n# linked from board_config.h).\n"
+                  "OMV_BOOT_CFLAGS += -include %s -UOMV_BOOT_JUMP "
+                  "'-DOMV_BOOT_JUMP=(omv_ota_boot_check())'\n" % header.as_posix(),
+                  encoding="utf-8")
+    h = overlay / "board_config.h"
+    h.write_text(h.read_text(encoding="utf-8")
+                 + "\n// openmv-ota: the bootloader's check of the boot stub, in its link only (once:\n"
+                 "// the link script includes this file more than once).\n"
+                 "#if defined(LINKER_SCRIPT) && defined(BOOTLOADER) && !defined(OMV_OTA_BOOT_CHECK)\n"
+                 "#define OMV_OTA_BOOT_CHECK\nINPUT(%s)\n#endif\n" % obj.as_posix(), encoding="utf-8")
 
 
 _FLASH_ORIGIN_RE = re.compile(

@@ -52,6 +52,12 @@
 #define OMV_BOOT_XSPI_FLASH_RST_PIN (13)            // index in stub_pins
 #define STUB_LED_PIN                (0)             // index in stub_pins
 
+// The bootloader's "stay in DFU" request (its boot_config.h OMV_BOOT_MAGIC_ADDR and header.h
+// OMV_BOOT_MAGIC_VALUE): where the bootloader's check of this stub asks for DFU when the stub
+// may not run (common/boot_verify.c). `build firmware` refuses a firmware tree that differs.
+#define STUB_BOOT_MAGIC_ADDR        0x3401FFFC
+#define STUB_BOOT_MAGIC_VALUE       0xB00710AD
+
 #ifndef LINKER_SCRIPT
 #include "port_stm32.h"
 

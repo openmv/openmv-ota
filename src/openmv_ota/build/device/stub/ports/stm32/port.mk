@@ -61,10 +61,11 @@ SRC_C += $(addprefix $(HAL_DIR)/src/, \
 ifeq ($(HAL_SERIES),n6)
 CFLAGS += -DHAL_IWDG_MODULE_ENABLED      # the N6 HAL config leaves the IWDG module out
 CFLAGS += -DHAL_CRYP_MODULE_ENABLED      # ...and CRYP: SAES derives the flash key (mce.c)
-CFLAGS += -DSTUB_SECURE_BOOT_FUSES       # the secure boot fuses are readable (mce.c)
+CFLAGS += -DSTUB_SECURE_BOOT_FUSES       # the secure boot fuses are readable (secure_gate.c)
 CFLAGS += -Ilib/aes
 SRC_C += $(PORT_DIR)/xspi.c \
          $(PORT_DIR)/mce.c \
+         $(PORT_DIR)/secure_gate.c \
          $(PORT_DIR)/mce_stream.c \
          lib/aes/aes128.c \
          $(HAL_DIR)/src/stm32n6xx_hal_xspi.c \
@@ -73,7 +74,10 @@ SRC_C += $(PORT_DIR)/xspi.c \
 # BSEC, SAES and the MCE are the chip's security peripherals: reach them as the bootloader
 # and the firmware do (both are built -mcmse), through their secure aliases. The rest of
 # the stub keeps the addressing it has always run with.
-$(BUILD)/mce.o $(BUILD)/stm32n6xx_hal_cryp.o $(BUILD)/stm32n6xx_hal_cryp_ex.o: CFLAGS += -mcmse
+$(BUILD)/mce.o $(BUILD)/secure_gate.o $(BUILD)/stm32n6xx_hal_cryp.o $(BUILD)/stm32n6xx_hal_cryp_ex.o: CFLAGS += -mcmse
+# The bootloader's check of the stub reads the same fuses (Makefile, target boot_verify).
+BOOT_VERIFY_PORT_SRC := $(PORT_DIR)/secure_gate.c
+$(BUILD)/boot/secure_gate.o: CFLAGS += -mcmse
 endif
 
 ifeq ($(HAL_SERIES),h7)

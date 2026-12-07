@@ -194,6 +194,11 @@ def test_a_board_build_that_fails_at_its_stub_records_nothing(make_project, monk
     (repo / ".git" / "info" / "exclude").write_text("build/\n")
 
     def broken(args):
+        if "boot_verify" in args:            # the bootloader's check builds; the stub itself fails
+            kv = dict(a.split("=", 1) for a in args if "=" in a)
+            Path(kv["BUILD"]).mkdir(parents=True, exist_ok=True)
+            (Path(kv["BUILD"]) / "boot_verify.o").write_bytes(b"\x7fELF")
+            return
         raise BuildError("stub build failed (make): exit 2")
     monkeypatch.setattr(stub_mod, "_run_make", broken)
     out = tmp_path / "out"

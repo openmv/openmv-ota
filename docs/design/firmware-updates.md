@@ -258,7 +258,11 @@ Last 4 KiB of the firmware area, written after all components are installed.
   (`unsigned-refused`) and stops with its LED blinking. The way back is a signed factory
   image over USB: its slots verify, and the stub installs from them. "A secure boot key"
   is the port's to read (`port_secure_boot`): on the N6, the key-table hash in fuse words
-  160-167 or the `secure_boot` bits in fuse word 18. Ports that cannot tell answer no.
+  160-167 or the `secure_boot` bits in fuse word 18. None of those words is shadowed: the
+  chip holds an unshadowed word in its register only after software reloads it from the
+  fuse array, and the read clears it again, so each is reloaded just before it is read
+  (`ports/stm32/secure_gate.c`); a word that cannot be reloaded counts as set. Ports that
+  cannot tell answer no.
   `[ota].secure_boot = "always"` builds a stub that answers yes on any board, for a bench
   that cannot burn fuses; the fleet's `no_slot_secure` leg runs the N6 that way and ends
   with that factory flash.
@@ -347,9 +351,9 @@ no verified slot, so the installed firmware was not booted).
 
 ## Stub image footer
 
-The stub is flashed over USB and never updates itself, so nothing in the field verifies
-it today. Its image still carries a signature, so that a bootloader can check it under
-the project's root later without a stub change. `build firmware` and `build stub` write
+The stub is flashed over USB and never updates itself. Its image carries a signature so
+that the bootloader can check it under the project's root (see [The bootloader checks the
+stub](#the-bootloader-checks-the-stub)). `build firmware` and `build stub` write
 `<board>-stub.bin` as the stub's whole sector (up to the firmware's start in `boards.json`): the code,
 0xFF padding, and a 512-byte footer at the sector's end. The stub itself never reads it.
 
@@ -382,6 +386,34 @@ region, SHA-256 over `image_size` bytes of the sector. `build inspect <board>-st
 decodes the footer and `build verify <board>-stub.bin` checks it against
 `keys/root_keys.json`. A sealed stub is already its whole sector, so the
 `stub ‖ 0xFF ‖ firmware` image for the FIRMWARE partition pads nothing before the firmware.
+
+### The bootloader checks the stub
+
+On the N6 the OpenMV bootloader that `build firmware` makes checks the stub's footer before
+it jumps to it, on a chip that holds a secure boot key (the same `port_secure_boot` the stub
+asks) or in a project with `[ota].secure_boot = "always"`. The firmware tree is not edited:
+the check (`stub/common/boot_verify.c`) is built from the stub's sources with the stub's
+keys header into one object, the build's board overlay adds that object to the bootloader's
+link (`INPUT()` in `board_config.h`, under the guards only the bootloader's link script
+defines) and turns the bootloader's jump target into a call to it (`OMV_BOOT_JUMP`). It runs
+after the bootloader has handed back USB and memory-mapped the flash.
+
+A stub the bootloader runs has a footer whose framing and CRC are good, whose certificate is
+a **factory** certificate from one of the project's roots (an OTA, issuer or desk key does
+not seal a stub), whose signature the certified key made, whose product id is this project's
+(0 bakes no guard, as in the stub), whose `stub_version` is at least the `STUB_VERSION` the
+bootloader was built with, and whose code hashes to what it names. Anything else and the
+bootloader writes its own "stay in DFU" request (`OMV_BOOT_MAGIC_ADDR`, mirrored in the
+board's `stub_config.h`; the build refuses a tree whose bootloader listens elsewhere) and
+resets: it then waits in DFU, without its timeout, until a download ends with a reset. DFU
+stays open on a closed chip; what it takes still has to verify. A chip without a secure boot
+key jumps as it always has.
+
+Measured on the N6 secure node (2026-12-07, an unfused chip, bootloader written with the
+J-Link's flash download): built `always`, a stub with one signature byte flipped (its CRC
+made good) and one with a code byte flipped each held the board in DFU for 30 s; the good
+stub, written the same way, booted. Built as the fuses say, the bootloader booted the stub
+with the bad signature: the gate read the chip as open.
 
 ## Stub algorithm
 
