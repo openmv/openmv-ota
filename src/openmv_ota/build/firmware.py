@@ -76,6 +76,8 @@ _KEY_STORE_MODULE = "key_store.c"        # likewise, on a board that keeps its o
 _FLASH_CRYPT_C = _DEVICE_DIR / "flash_crypt.c"
 _SLOT_ENGINE_MODULE = "openmv_slot_engine.py"   # frozen where the firmware keys the engine
 _FLASH_CRYPT_MODULE = "flash_crypt.c"    # likewise, on a board whose stub keeps the slots encrypted
+_STUB_WDT_C = _DEVICE_DIR / "stub_wdt.c"
+_STUB_WDT_MODULE = "stub_wdt.c"          # likewise, on a board with a boot stub
 
 # The OTA installer verifies its download's TLS against a PEM CA bundle. micropython used to
 # build mbedtls DER-only, so an OTA build pointed it at a patched copy of the per-port config;
@@ -267,13 +269,14 @@ def _build_one(p, repo: Path, name: str, out_dir: Path, *, jobs, incremental,
     cmod: Path | None = None
     kmod: Path | None = None
     xmod: Path | None = None
+    wmod: Path | None = None
     carried: list = []
     # A link where the build writes in the firmware tree takes the write where it points: the
     # generated _ota_config.py with the payload keys, and the frozen modules make compiles it
     # into. The tree's build/ is git-ignored, so the clean check does not see a link there.
     for rel in ("build/" + name, "build/openmv-ota-" + name, "lib/micropython/mpy-cross/build",
                 "modules/" + _VERIFY_MODULE, "modules/" + _KEY_STORE_MODULE,
-                "modules/" + _FLASH_CRYPT_MODULE):
+                "modules/" + _FLASH_CRYPT_MODULE, "modules/" + _STUB_WDT_MODULE):
         check_path(repo, rel, BuildError)
     try:
         build_args = ["TARGET=%s" % name, "-j%d" % (jobs or os.cpu_count() or 1)]
@@ -289,12 +292,13 @@ def _build_one(p, repo: Path, name: str, out_dir: Path, *, jobs, incremental,
             cmod = _install_verify_module(repo)
             kmod = _install_key_store_module(repo, name)
             xmod = _install_crypt_module(repo, name)
+            wmod = _install_stub_wdt_module(repo, name)
             speed = _mbedtls_speed_arg(p, repo, name, tmp)
             if speed is not None:
                 build_args.append(speed)
         if ota:
             carried = carry.apply(repo)
-        digest = _inputs_digest(tmp, build_args, [cmod, kmod, xmod] + [f for _, f in carried])
+        digest = _inputs_digest(tmp, build_args, [cmod, kmod, xmod, wmod] + [f for _, f in carried])
         if not incremental or _stale_inputs(repo, name, digest):
             _run_make(repo, ["TARGET=%s" % name, "clean"])
         _ensure_mpy_cross(repo)
@@ -320,7 +324,7 @@ def _build_one(p, repo: Path, name: str, out_dir: Path, *, jobs, incremental,
                               build_dir=tmp if (ota and keep_build_dir) else None)
     finally:
         carry.unapply(repo, carried)               # restore the firmware tree
-        for mod in (cmod, kmod, xmod):
+        for mod in (cmod, kmod, xmod, wmod):
             if mod is not None:
                 mod.unlink(missing_ok=True)
 
@@ -1019,6 +1023,19 @@ def _install_crypt_module(repo: Path, name: str) -> Path | None:
         return None
     dst.parent.mkdir(parents=True, exist_ok=True)
     dst.write_text(_flash_crypt_sources(name), encoding="utf-8")
+    return dst
+
+
+def _install_stub_wdt_module(repo: Path, name: str) -> Path | None:
+    """On a board with a boot stub, drop the ``stub_wdt`` C module (the firmware's view of the
+    watchdog the stub arms) into the firmware's ``modules/`` dir. Returns the installed path
+    for the caller to remove after the build; None on any other board, or if a file is already
+    there (left intact rather than clobbered)."""
+    dst = repo / "modules" / _STUB_WDT_MODULE
+    if get_board(name).stub is None or dst.exists():
+        return None
+    dst.parent.mkdir(parents=True, exist_ok=True)
+    shutil.copy2(_STUB_WDT_C, dst)
     return dst
 
 

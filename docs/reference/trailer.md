@@ -58,10 +58,10 @@ two 64-bit fields sit together at offsets 40 and 48.
 | 24 | `payload_version` | `uint32` | The app's `app_version` (from `settings.json`), encoded `(major<<24)\|(minor<<16)\|(patch<<8)\|build` so versions compare as plain integers. It is the **anti-rollback input** for a camera with a real `product_id`: the installer and `boot.py` reject an image below the device's recorded floor, and `confirm()` raises that floor to this value. It never *orders* the slots — the install counter does — which is what keeps reinstalling the same version legal. |
 | 28 | `uart_en` | `uint8` | `1` = the boot stub logs on the debug UART below. |
 | 29 | `uart_id` | `uint8` | That UART, in the firmware's `machine.UART` numbering. |
-| 30 | `wdt_en` | `uint8` | Reserved for a watchdog the boot stub arms before jumping to the firmware. The stub does not act on it yet. |
-| 31 | `wdt_id` | `uint8` | That watchdog, in the firmware's `machine.WDT` numbering. |
+| 30 | `wdt_en` | `uint8` | `1` = the boot stub arms the watchdog below just before it jumps to the firmware (`openmv_wdt.STUB_TIMEOUT_MS`). The build sets it only for a board with a stub. |
+| 31 | `wdt_id` | `uint8` | That watchdog, in the firmware's `machine.WDT` numbering: `0`, the one every stub arms. |
 | 32 | `baud` | `uint32` | The debug UART's baud rate. |
-| 36 | `wdt_timeout_ms` | `uint32` | The watchdog timeout. |
+| 36 | `wdt_timeout_ms` | `uint32` | The watchdog timeout: 5000 ms up to the longest the board's watchdog counts (`boards.json`, `stub.wdt_max_ms`). |
 | 40 | `product_id` | `uint64` | Target product id; the cross-flash guard. The build auto-assigns a nonzero id — the low 63 bits of `sha256("<product>:<board>")` — so this is `0` (check skipped) only if the project sets it to `0` on purpose. 32 bits collide at a few thousand products, and two product lines sharing an id means one line's devices accept the other's firmware. |
 | 48 | `publish_seq` | `uint64` | The account's **publish counter**: one number per build, taken from the update server, strictly increasing across every product the account publishes. It is the anti-rollback input for a camera built with `product_id = 0` — the only camera that can be moved between products, whose images a per-product version cannot order. `0` for every other project, and ignored by every other camera. |
 | 56 | `built` | `uint32` | When the image was built, in Unix seconds (`0` in an image that does not say). The camera's clock is never set earlier than the image it runs was built. |

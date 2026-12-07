@@ -93,5 +93,6 @@ static inline bool port_secure_boot(void) {
 int port_uart_init(uint32_t id, uint32_t baud);                     // -1: unknown id
 void port_uart_putc(char c);
 int port_wdt_start(uint32_t id, uint32_t timeout_ms);               // -1: unknown id
+void port_wdt_kick(void);                                           // reload it if it runs, else nothing
 
 #endif // STUB_PORT_H

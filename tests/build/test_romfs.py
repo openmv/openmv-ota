@@ -2004,6 +2004,32 @@ def test_stub_settings_read_the_device_modules_as_text(tmp_path):
     assert stub_settings(tmp_path)["wdt_en"] == 0                       # a bool is not an id
 
 
+def test_stub_settings_check_the_watchdog_against_the_boards_stub(tmp_path):
+    from openmv_ota.build.romfs import STUB_TIMEOUT_MIN_MS, stub_settings
+    dev = tmp_path / "device"
+    dev.mkdir()
+
+    def wdt(wdt_id, ms):
+        (dev / "openmv_wdt.py").write_text("STUB_WDT_ID = %d\nSTUB_TIMEOUT_MS = %d\n" % (wdt_id, ms))
+
+    wdt(0, 8000)
+    on = stub_settings(tmp_path, "OPENMV_N6")
+    assert (on["wdt_en"], on["wdt_id"], on["wdt_timeout_ms"]) == (1, 0, 8000)
+    assert stub_settings(tmp_path, "OPENMV4")["wdt_en"] == 0        # no stub: nothing to arm it
+    wdt(0, 10737)
+    assert stub_settings(tmp_path, "OPENMV_AE3")["wdt_timeout_ms"] == 10737   # its longest
+    wdt(0, 10738)
+    with pytest.raises(BuildError, match="OPENMV_AE3's boot stub takes 5000 to 10737 ms"):
+        stub_settings(tmp_path, "OPENMV_AE3")
+    wdt(0, STUB_TIMEOUT_MIN_MS - 1)
+    with pytest.raises(BuildError, match="STUB_TIMEOUT_MS = 4999"):
+        stub_settings(tmp_path, "OPENMV_RT1060")
+    wdt(1, 8000)
+    with pytest.raises(BuildError, match="arms watchdog 0 only"):
+        stub_settings(tmp_path, "ARDUINO_GIGA")
+    assert stub_settings(tmp_path, "OPENMV4")["wdt_en"] == 0        # nor refused where unused
+
+
 def test_ota_trailer_carries_the_stub_uart_and_watchdog(make_project):
     from openmv_ota.build.romfs import build_romfs
     from openmv_ota.ota import parse_trailer

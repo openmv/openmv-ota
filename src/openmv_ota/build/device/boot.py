@@ -809,6 +809,17 @@ def factory_keys(kind, se, challenge, device_id=""):
 # inert and the logic above stays importable for tests.
 
 def _main(cfg):  # pragma: no cover  (hardware / QEMU only)
+    # FIRST: the boot stub's watchdog, when the release asked for one. Importing openmv_wdt picks
+    # it up and reloads it; the steps below reload it again as they go (openmv_wdt.STUB_TIMEOUT_MS).
+    try:
+        import openmv_wdt
+    except ImportError:  # hil-residual: every OTA firmware freezes openmv_wdt; a build without it has no stub watchdog to feed
+        openmv_wdt = None  # hil-residual: same branch as the line above
+    feed = openmv_wdt.feed if openmv_wdt is not None else (lambda: None)
+    stub_wdt = openmv_wdt is not None and openmv_wdt.stub_running()
+    if stub_wdt:
+        log.info("boot: watchdog running, armed by the stub")
+
     import os
 
     import uctypes
@@ -913,6 +924,7 @@ def _main(cfg):  # pragma: no cover  (hardware / QEMU only)
         pass  # hil-residual: nothing to recover on a board with no keys
     except Exception as e:  # hil-residual: recover() failing outright (an I2C bus fault); boot carries on
         log.warning("boot: se recovery failed: %r" % (e,))  # hil-residual: inject-only, as the line above
+    feed()
 
     _set_stride(getattr(cfg, "CONTROL_STRIDE", 16))
     record_addr = getattr(cfg, "STUB_RECORD_ADDR", None)
@@ -935,6 +947,7 @@ def _main(cfg):  # pragma: no cover  (hardware / QEMU only)
                     copy.append(c)  # hil-residual: same line of thought as the call above
                     ob.reread = reread  # hil-residual: bare assign, same branch
         slot, trailer, reject_reason = ob.run()
+        feed()
     except OtaReject as e:
         log.error("boot: no bootable slot: %s" % e)
         # NOT the end of the road under v2. There is no factory image to retreat to, so hand
@@ -950,6 +963,13 @@ def _main(cfg):  # pragma: no cover  (hardware / QEMU only)
         raise  # hil-residual: unreachable unless recovery declined (no SERVER_URL stamped)
     if ob.stub is not None:  # hil-residual: boards with a boot stub only
         log.info("boot: stub %d installed %s, reason %d" % (ob.stub[0], slot, ob.stub[1]))  # hil-residual: same
+    # The watchdog against the release that asked for it. Asked for and not running: a stub that
+    # predates it, or an id the board doesn't have. Running unasked: it was armed at an earlier
+    # boot and a reset did not stop it -- openmv_wdt reloads it all the same.
+    if trailer.wdt_en and not stub_wdt:
+        log.warning("boot: watchdog asked for, not running")
+    elif stub_wdt and not trailer.wdt_en:
+        log.warning("boot: watchdog running, armed before this boot")
     if reject_reason is None:
         log.info("boot: mounted %s (payload %d)" % (slot, trailer.payload_version))
     else:
@@ -996,6 +1016,7 @@ def _main(cfg):  # pragma: no cover  (hardware / QEMU only)
         except (ImportError, AttributeError):  # hil-residual: ports without pyb.USB_VCP (mimxrt, alif) have no DTR query; their window runs in full
             attended = None  # hil-residual: same branch as the line above
         start = time.ticks_ms()
+        feed()                                     # the window below is 2 s of waiting
         challenge = keys_challenge(sys.stdin, lambda ms: p.poll(ms),
                                    lambda: time.ticks_diff(time.ticks_ms(), start),
                                    attended=attended)
@@ -1015,6 +1036,7 @@ def _main(cfg):  # pragma: no cover  (hardware / QEMU only)
             sys.stdout.write(answer + "\n")  # hil-residual: answered during `flash factory`, before a HIL run's capture starts; the flash's own "keys made/present" report proves it
             time.sleep_ms(100)  # hil-residual: same branch as the line above
         log.info("boot: keys %s" % answer)
+    feed()                                         # the network write below may erase flash
     # THE NETWORK run() KEPT WHILE A WATCHDOG WAS ARMED (openmv_ota._save_network): written here,
     # before the app, because a reset disarms the watchdog and only the app arms it again.
     # The module goes again after: what it read stays out of the app's heap until the app asks.
@@ -1030,6 +1052,7 @@ def _main(cfg):  # pragma: no cover  (hardware / QEMU only)
         pass  # hil-residual: same branch as the line above
     except Exception as e:  # hil-residual: a /flash that will not take the write; kept for the next boot
         log.warning("boot: could not save the network for recovery (%r)" % (e,))  # hil-residual: same branch as the line above
+    feed()                                         # the app's first STUB_TIMEOUT_MS starts here
     log.info("boot: ready, running app")
 
 

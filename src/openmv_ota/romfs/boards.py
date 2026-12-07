@@ -78,6 +78,9 @@ class StubLayout:
     # firmware is in the chip's own MRAM, its slots on a flash part beside it), under a key
     # the camera makes on its first boot.
     slots_encrypted: bool = False
+    # The longest timeout the watchdog the stub arms can count (openmv_wdt.STUB_TIMEOUT_MS):
+    # its counter's width times its slowest clock. The build refuses a longer one.
+    wdt_max_ms: int = 0
 
     @property
     def slot_crypt(self) -> bool:
@@ -150,8 +153,12 @@ def _stub(name: str, raw) -> StubLayout | None:
     if not isinstance(slots_encrypted, bool) or (encrypted and slots_encrypted):
         raise ValueError("boards.json: %s stub slots_encrypted must be true or false, and not "
                          "set beside encrypted (which covers the slots too)" % name)
+    wdt_max_ms = raw.get("wdt_max_ms")
+    if not isinstance(wdt_max_ms, int) or isinstance(wdt_max_ms, bool) or wdt_max_ms <= 0:
+        raise ValueError("boards.json: %s stub wdt_max_ms must be a positive number of "
+                         "milliseconds" % name)
     return StubLayout(origin, dest, size, t2_dest, t2_max, prefer, exclude, cp_dest, cp_max, record,
-                      encrypted, slots_encrypted)
+                      encrypted, slots_encrypted, wdt_max_ms)
 
 
 def firmware_image_name(name: str) -> str:

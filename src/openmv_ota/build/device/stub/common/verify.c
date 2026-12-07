@@ -43,6 +43,7 @@ bool sha256_flash(uint32_t addr, uint32_t len, uint8_t out[32]) {
         if (port_flash_read(addr, hash_chunk, n) != 0) {
             return false;
         }
+        port_wdt_kick();
         sha256_update(&ctx, hash_chunk, n);
         addr += n;
         len -= n;

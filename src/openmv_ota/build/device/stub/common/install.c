@@ -172,6 +172,7 @@ static bool flash_equals(uint32_t addr, const uint8_t *data, uint32_t n) {
 
 // One decoded block (n <= STUB_FLASH_BLOCK bytes) at a block-aligned address.
 static int flush_block(uint32_t addr, const uint8_t *data, uint32_t n) {
+    port_wdt_kick();
     port_led_blink(50);
     if (flash_equals(addr, data, n)) {
         return 0;
@@ -358,6 +359,7 @@ static int scrub_area(const slot_t *s) {
             continue;
         }
         if (!block_blank(addr)) {
+            port_wdt_kick();
             port_led_blink(50);
             if (port_flash_erase(addr) != 0) {
                 return -1;
@@ -467,6 +469,7 @@ static int erase_slot_blocks(const slot_t *s) {
     }
     for (uint32_t addr = s->start; addr < s->start + s->crypt_size && addr < last; addr += STUB_SLOT_BLOCK) {
         if (!block_blank_n(addr, STUB_SLOT_BLOCK)) {
+            port_wdt_kick();
             port_led_blink(50);
             if (port_flash_erase(addr) != 0) {
                 return -1;
@@ -528,6 +531,7 @@ int convert_slot(slot_t *src, slot_t *dst) {
     uint32_t pad = (dst->start + src->crypt_size + STUB_SLOT_BLOCK - 1) & ~(uint32_t) (STUB_SLOT_BLOCK - 1);
     for (uint32_t addr = pad; addr < last; addr += STUB_SLOT_BLOCK) {
         if (!block_blank_n(addr, STUB_SLOT_BLOCK)) {
+            port_wdt_kick();
             port_led_blink(50);
             if (port_flash_erase(addr) != 0) {
                 goto done;

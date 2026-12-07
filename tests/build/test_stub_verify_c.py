@@ -41,6 +41,7 @@ _HARNESS_C = r"""
 #include "port.h"
 
 int port_flash_read(uint32_t addr, uint8_t *buf, uint32_t size) { (void) addr; memset(buf, 0, size); return 0; }
+void port_wdt_kick(void) {}
 void log_line(const char *s) { (void) s; }
 void log_kv(const char *k, uint32_t v) { (void) k; (void) v; }
 

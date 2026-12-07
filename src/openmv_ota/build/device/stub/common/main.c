@@ -51,9 +51,25 @@ static void jump(uint32_t reason) {
     port_jump(STUB_FIRMWARE_ADDR);
 }
 
+// The watchdog the slot's signed trailer asks for, armed last, so it times the firmware from
+// its first instruction. A firmware that never feeds it is reset, and on a trial that reset
+// costs the next attempt. A boot no slot verifies for arms nothing: no signed trailer asked.
+static void arm_wdt(const slot_t *s) {
+    if (!s->hdr->wdt_en) {
+        return;
+    }
+    if (port_wdt_start(s->hdr->wdt_id, s->hdr->wdt_timeout_ms) != 0) {
+        log_line("wdt id unknown");
+        return;
+    }
+    log_line("wdt armed");
+    log_kv("wdt timeout ms", s->hdr->wdt_timeout_ms);
+}
+
 // Boot a slot: the journal hears of it first.
 static void boot(const slot_t *s, uint32_t reason) {
     journal_commit(slots, (uint8_t) s->index, (uint8_t) reason);
+    arm_wdt(s);
     jump(reason);
 }
 
