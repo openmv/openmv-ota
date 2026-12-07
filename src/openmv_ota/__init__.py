@@ -8,4 +8,4 @@ on its boot-and-rollback and device-library pages).
 """
 
 # pyproject.toml's [project].version; tests/test_cli_top.py holds the two together.
-__version__ = "1.0.13"
+__version__ = "1.0.14"

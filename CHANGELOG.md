@@ -6,6 +6,8 @@ follow [Semantic Versioning](https://semver.org/spec/v2.0.0.html).
 
 ## [Unreleased]
 
+## [1.0.14] - 2026-12-07
+
 ### Added
 
 - **The boot stub arms the watchdog a release asks for.** `STUB_TIMEOUT_MS` in
