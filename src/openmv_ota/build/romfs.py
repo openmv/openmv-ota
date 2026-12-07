@@ -27,10 +27,31 @@ from .staging import iter_files, stage_app
 
 
 PUBLISH_SEQ_MAX = 1 << 48      # the publish counter a build signs is below this
+PUBLISH_SEQ_JUMP = 1 << 32     # ...and no more than this above the last one the project saw
 
 
-def checked_publish_seq(publish_seq) -> int:
+def _check_publish_seq_jump(project: Path, seq: int) -> None:
+    """Refuse a counter far above the last one the server handed this project, then keep it.
+
+    The bound below 2**48 stops a counter that ends the fleet's updates at once; it does not
+    stop a server walking the fleet up the range, or one that hands out 2**47. An honest
+    server's counter moves by one a build, plus whatever the account's other projects and
+    machines took in between: 2**32 is 136 years of a publish a second, so a step past it is
+    not one. The project's ledger keeps the highest seen (it is committed, so a fresh clone
+    starts from the team's)."""
+    from openmv_ota.project import ledger
+    last = ledger.last_publish_seq(project)
+    if seq - last > PUBLISH_SEQ_JUMP:
+        raise BuildError("the server's publish counter is %d, %d above the last one this project "
+                         "was given (%d); a counter jumps by one a build, so this build will not "
+                         "sign it (it is signed into the release, and cameras take nothing below "
+                         "it afterwards)" % (seq, seq - last, last), exit_code=2)
+    ledger.record_publish_seq(project, seq)
+
+
+def checked_publish_seq(publish_seq, project: Path | None = None) -> int:
     """``publish_seq`` (None for a project that takes none) as the counter a build signs.
+    With ``project``, also no jump from the last one it was given (see _check_publish_seq_jump).
 
     It comes from the update server and is signed into the release: a camera that confirms
     the release takes nothing below it, ever. A server that answered with a number near the
@@ -41,6 +62,8 @@ def checked_publish_seq(publish_seq) -> int:
         raise BuildError("the server's publish counter is %r, which is not a counter this "
                          "build will sign (it is signed into the release, and cameras take "
                          "nothing below it afterwards)" % (publish_seq,), exit_code=2)
+    if project is not None and publish_seq is not None:
+        _check_publish_seq_jump(Path(project), seq)
     return seq
 
 
@@ -467,7 +490,7 @@ def build_romfs(
                   if p.config.ota else None)
     if ota_signer is not None:
         # The counter goes on the signer that signs the trailer, which is this one.
-        ota_signer.publish_seq = checked_publish_seq(publish_seq)
+        ota_signer.publish_seq = checked_publish_seq(publish_seq, project)
         app_version, vendor = ota_signer.app_version, ota_signer.vendor
     else:
         settings = _read_settings(app_dir)
@@ -889,7 +912,7 @@ def build_factory_romfs(
     key_id = factory_key if factory_key is not None else FACTORY_KEY_ID_BASE
     signer = _load_signer(p, app_dir, key_id, require_role="factory",
                           key_passphrase_file=key_passphrase_file, allow_dev_key=allow_dev_key)
-    signer.publish_seq = checked_publish_seq(publish_seq)
+    signer.publish_seq = checked_publish_seq(publish_seq, project)
     ctx = ModelContext(
         sdk_home=p.sdk_home, vela_path=p.vela_path, stedgeai_path=p.stedgeai_path,
         vela_optimise=vela_optimise, stedgeai_optimization=stedgeai_optimization,
@@ -1580,7 +1603,7 @@ def build_ota_romfs(
     app_dir = Path(app) if app else project / "app"
     signer = _load_signer(p, app_dir, p.config.signing_key_id, require_role="ota",
                           key_passphrase_file=key_passphrase_file, allow_dev_key=allow_dev_key)
-    publish_seq = checked_publish_seq(publish_seq)
+    publish_seq = checked_publish_seq(publish_seq, project)
     new_pv = signer.payload_version
 
     # 1) compile + sign the romfs bundle, then render the download image(s) from it.

@@ -2185,3 +2185,41 @@ def test_an_app_that_imports_a_driver_the_m4_ota_firmware_left_out_is_refused(tm
     (app / "broken.py").write_text("import rtsp\ndef f(:\n")
     build_mod._refuse_dropped_imports(app, "OPENMV2")              # unparsable: mpy-cross says so
     build_mod._refuse_dropped_imports(tmp_path / "missing", "OPENMV2")
+
+
+def test_a_counter_far_above_the_last_one_the_project_was_given_is_not_signed(tmp_path):
+    """The bound below 2**48 stops a counter that ends the fleet's updates at once, not a server
+    walking it up the range. The project's ledger keeps the highest counter it was handed, and a
+    step of more than 2**32 from it (136 years of a publish a second) is refused."""
+    from openmv_ota.build.errors import BuildError
+    from openmv_ota.build.romfs import PUBLISH_SEQ_JUMP, checked_publish_seq
+    from openmv_ota.project import ledger
+    assert ledger.last_publish_seq(tmp_path) == 0
+    assert checked_publish_seq(4242, tmp_path) == 4242
+    assert ledger.last_publish_seq(tmp_path) == 4242
+    assert checked_publish_seq(4242 + PUBLISH_SEQ_JUMP, tmp_path) == 4242 + PUBLISH_SEQ_JUMP
+    last = 4242 + PUBLISH_SEQ_JUMP
+    with pytest.raises(BuildError, match="above the last one this project was given") as e:
+        checked_publish_seq(last + PUBLISH_SEQ_JUMP + 1, tmp_path)
+    assert e.value.exit_code == 2 and ledger.last_publish_seq(tmp_path) == last
+    # a lower one (another machine's older ledger, a counter handed out before) is no jump,
+    # and the highest stays
+    assert checked_publish_seq(5000, tmp_path) == 5000 and ledger.last_publish_seq(tmp_path) == last
+    # nothing taken, nothing kept; and without a project there is no ledger to read
+    assert checked_publish_seq(None, tmp_path) == 0 and ledger.last_publish_seq(tmp_path) == last
+    assert checked_publish_seq(1 << 40) == 1 << 40
+    # a first build of a fresh project takes the same bound from 0
+    with pytest.raises(BuildError, match="above the last one"):
+        checked_publish_seq(PUBLISH_SEQ_JUMP + 1, tmp_path / "fresh")
+
+
+def test_the_ledger_reads_no_counter_from_a_damaged_entry(tmp_path):
+    from openmv_ota.project import ledger
+    ledger.record_publish_seq(tmp_path, 7)
+    assert ledger.last_publish_seq(tmp_path) == 7
+    for bad in ("7", True, -3, None):
+        path = ledger.ledger_path(tmp_path)
+        data = __import__("json").loads(path.read_text())
+        data["publish_seq"] = bad
+        path.write_text(__import__("json").dumps(data))
+        assert ledger.last_publish_seq(tmp_path) == 0

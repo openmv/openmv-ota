@@ -60,6 +60,19 @@ follow [Semantic Versioning](https://semver.org/spec/v2.0.0.html).
 
 ### Fixed
 
+- **The boot stub refuses a slot signed by a key that may not sign images.** It checked a
+  slot's certificate against the roots but never read its `kind`, so a trailer signed by an
+  issuer or a desk key whose certificate chains to a root verified there (boot.py refused it).
+  It now takes an OTA or a factory key only, as boot.py does. It also refuses a trailer that
+  lists no components: every slot on a board with a stub carries its firmware, and a signed one
+  that listed none had the install scrub the firmware area (on the N6 and RT1062) and write
+  nothing into it. Both are tested on the stub's own `verify.c`, compiled for the host.
+- **A platform build refuses a publish counter far above the last one it was given.** The
+  counter comes from the server and is signed into the release; a camera that runs it takes
+  nothing below it after. The build refused only 2**48 and up, which stops a counter that ends
+  the fleet's updates at once but not a server walking it up the range. The project's ledger
+  now keeps the highest counter it was handed, and `build ota-romfs` and `build factory-romfs`
+  refuse one more than 2**32 above it (136 years of a publish a second).
 - **A release offered after boot is vetted before the camera reboots for it.** An offer on a
   check-in after the boot one rebooted the camera at once, to install from a fresh heap, before
   its manifest was fetched: whoever answered the check-in could restart a camera every poll by

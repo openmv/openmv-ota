@@ -144,7 +144,10 @@ void verify_slot(slot_t *s, uint64_t rollback_floor, uint64_t epoch_floor) {
     if (h->header_version != TRAILER_VERSION) {
         return reject(s, "version");
     }
-    if (h->comp_count > TRAILER_MAX_COMPONENTS) {
+    // At least one: on a board with a stub every slot carries the firmware it installs (the
+    // build packs it), and a signed trailer that lists none would have the install scrub the
+    // firmware area and write nothing into it.
+    if (h->comp_count == 0 || h->comp_count > TRAILER_MAX_COMPONENTS) {
         return reject(s, "components");
     }
     uint32_t cert_off = sizeof(trailer_header_t) + h->comp_count * sizeof(component_t);
@@ -159,7 +162,10 @@ void verify_slot(slot_t *s, uint64_t rollback_floor, uint64_t epoch_floor) {
 
     // Certificate: issued by one of the embedded roots, for a key we can use.
     const certificate_t *cert = (const certificate_t *) (t + cert_off);
-    if (cert->magic != CERT_MAGIC || cert->version != CERT_VERSION) {
+    // ...of a kind this stub knows, as boot.py requires (an OTA key, or a factory key): a kind
+    // added later means something this stub cannot honour.
+    if (cert->magic != CERT_MAGIC || cert->version != CERT_VERSION ||
+        (cert->kind != CERT_KIND_OTA && cert->kind != CERT_KIND_FACTORY)) {
         return reject(s, "cert");
     }
     if (cert->root_id >= STUB_ROOT_KEY_COUNT) {

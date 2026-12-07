@@ -221,6 +221,14 @@ A database sequence hands these out at millions per second, so the round trip is
 not the contention. Gaps are fine — a build that fails after taking a number simply burns
 it, and nothing anywhere requires them to be contiguous.
 
+The number is signed into the image, and a camera that runs it takes nothing below it after,
+so the build does not sign just any number the server answers with. It refuses one of 2^48 or
+more, and one more than 2^32 above the highest this project has been handed: 2^32 is 136 years
+of a publish a second, so an honest counter never takes that step, even with the account's
+other projects and machines building in between. The project keeps that highest number in
+its ledger (`.openmv-ota/ledger.json`), which is committed, so a fresh clone starts from the
+team's.
+
 Do not try to remove the round trip with a block allocator — a worker grabbing a thousand
 numbers and handing them out locally. It breaks the one property the whole arrangement
 rests on: that a freshly built image has a higher number than whatever a camera is
