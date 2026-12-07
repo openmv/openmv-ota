@@ -386,6 +386,33 @@ the table's hash, booting an image signed with key *k* revokes keys 0..*k*-1, so
 seven are kept for a rotation. Until a chip is locked down the signature changes nothing: the
 ROM checks it, and boots either way.
 
+### Locking a chip: `flash lockdown`
+
+`flash lockdown` takes an N6 from open to locked one irreversible step at a time, over the
+camera's REPL:
+
+| Step | What it does |
+|---|---|
+| `--step status` | Reads only: fuse words 18, 124 and 160-167, the ROM's verdict on the bootloader this boot, the key table in the bootloader's header, and whether debug is open. |
+| `--step hash` | Burns the table hash into fuse words 160-167, locks them and reads them back. |
+| `--step close` | Burns the life cycle (word 18) and DFT_DISABLE (word 124): after the next power cycle the ROM runs only a bootloader the table signs. |
+
+The two burning steps need `--confirm` with the camera's unique id, as `status` prints it.
+Nothing on an open chip shows whether the burned hash is right: until a chip is closed, the
+ROM's verdict covers only the bootloader's signature, not the fuses, and a chip closed on a
+wrong hash runs no bootloader at all. So the fuse words are exactly what ST's own provisioning
+burns: the table hash in big-endian words, as STM32CubeProgrammer's `-otp fwrite` writes the
+hash file.
+Locking the debug port is not a step: it is the last fuse a chip ever gets.
+
+| Option | |
+|---|---|
+| `-b`, `--board` | `OPENMV_N6` |
+| `--step` | `status`, `hash` or `close` |
+| `--confirm UID` | the camera's unique id: what a burning step needs |
+| `--serial SN` | the camera's USB serial number, when several are attached |
+| `--mpremote PATH` | mpremote to use (default: `python -m mpremote`) |
+
 ## See also
 
 - [Integrating as a platform](25-platform-integration.md) — one key set for a fleet that moves between products.

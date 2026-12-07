@@ -17,6 +17,13 @@ follow [Semantic Versioning](https://semver.org/spec/v2.0.0.html).
   in a BSEC scratch register for the firmware to read; on the N6 secure node the ROM accepted
   the signed bootloader's signature.
 
+- **`flash lockdown` (OPENMV_N6).** `--step status` reads where a camera is on the way to
+  locked: fuse words 18, 124 and 160-167, the ROM's verdict, the bootloader's key table, the
+  debug port. `--step hash` and `--step close` burn the table hash and the life cycle, each
+  only with `--confirm` and the camera's id. The hash goes in as ST's own provisioning burns
+  it (big-endian words, as STM32CubeProgrammer's `-otp fwrite` writes the hash file): nothing
+  on an open chip shows a wrong hash, and a chip closed on one never boots again.
+
 - **`[ota].debug = "open"`.** A locked N6 boots with its debug port shut; with `"open"` the
   bootloader opens it again on every boot, for bringing a locked chip up with a probe. The
   chip's debug-lock fuse overrides it.
