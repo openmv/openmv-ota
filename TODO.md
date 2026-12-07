@@ -76,8 +76,6 @@ budget for now; these are the free/cheap passes to run first, in order.
     so a whole-account token lists it (limited tokens no longer do).
   - Recovery on a stub board sends no stub version, so it could never take a release with
     `min_stub` set. Nothing sets `min_stub` today.
-  - The publish counter a platform build signs comes from the server and is only bounded
-    (below 2**48). Record it in the project ledger and refuse a jump.
   - A `manage` token can admin-bind a camera id nobody registered; the owner's registration
     is then a 404 and no API call undoes it.
   - One sequential webhook worker over a global queue: a tenant with many endpoints that
@@ -88,10 +86,7 @@ budget for now; these are the free/cheap passes to run first, in order.
     extend one (not un-revoke it).
   - An anonymous client naming an account can push real boards out of that account's
     capped unclaimed list with made-up ids.
-  - Stub: `verify.c` never reads the certificate's `kind`; nothing calls `port_wdt_start`
-    although the design says the stub arms the trailer's watchdog; a failed install runs
-    one boot on the RAM copy of an erased record; a signed trailer with `comp_count == 0`
-    scrubs the firmware area on the N6 and RT1062.
+  - Stub: a failed install runs one boot on the RAM copy of an erased record.
   - Round 6 (server): a device pin on an
     id that is learned-bound to another account hides the camera from its owner until it
     registers; a learned binding from an unsigned check-in takes any account string.

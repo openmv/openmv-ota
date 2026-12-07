@@ -27,10 +27,31 @@ from .staging import iter_files, stage_app
 
 
 PUBLISH_SEQ_MAX = 1 << 48      # the publish counter a build signs is below this
+PUBLISH_SEQ_JUMP = 1 << 32     # ...and no more than this above the last one the project saw
 
 
-def checked_publish_seq(publish_seq) -> int:
+def _check_publish_seq_jump(project: Path, seq: int) -> None:
+    """Refuse a counter far above the last one the server handed this project, then keep it.
+
+    The bound below 2**48 stops a counter that ends the fleet's updates at once; it does not
+    stop a server walking the fleet up the range, or one that hands out 2**47. An honest
+    server's counter moves by one a build, plus whatever the account's other projects and
+    machines took in between: 2**32 is 136 years of a publish a second, so a step past it is
+    not one. The project's ledger keeps the highest seen (it is committed, so a fresh clone
+    starts from the team's)."""
+    from openmv_ota.project import ledger
+    last = ledger.last_publish_seq(project)
+    if seq - last > PUBLISH_SEQ_JUMP:
+        raise BuildError("the server's publish counter is %d, %d above the last one this project "
+                         "was given (%d); a counter jumps by one a build, so this build will not "
+                         "sign it (it is signed into the release, and cameras take nothing below "
+                         "it afterwards)" % (seq, seq - last, last), exit_code=2)
+    ledger.record_publish_seq(project, seq)
+
+
+def checked_publish_seq(publish_seq, project: Path | None = None) -> int:
     """``publish_seq`` (None for a project that takes none) as the counter a build signs.
+    With ``project``, also no jump from the last one it was given (see _check_publish_seq_jump).
 
     It comes from the update server and is signed into the release: a camera that confirms
     the release takes nothing below it, ever. A server that answered with a number near the
@@ -41,6 +62,8 @@ def checked_publish_seq(publish_seq) -> int:
         raise BuildError("the server's publish counter is %r, which is not a counter this "
                          "build will sign (it is signed into the release, and cameras take "
                          "nothing below it afterwards)" % (publish_seq,), exit_code=2)
+    if project is not None and publish_seq is not None:
+        _check_publish_seq_jump(Path(project), seq)
     return seq
 
 
@@ -244,7 +267,7 @@ def _build_trailer(signer: _OtaSigner, p, body: bytes, system_info: dict,
         body_sha256=hashlib.sha256(body).digest(),
         certificate=signer.certificate,
         components=list(components),
-        **stub_settings(p.root),
+        **stub_settings(p.root, system_info["board"]),
     )
     trailer.signature = signer.backend.sign(signed_region(trailer))
     return pack_trailer(trailer)
@@ -272,12 +295,23 @@ def _module_setting(path: Path, name: str):
         return None
 
 
-def stub_settings(root: Path) -> dict:
+# The shortest stub watchdog the build accepts. boot.py takes it over within about a second of
+# the stub's jump on the bench boards (openmv_wdt.STUB_TIMEOUT_MS), and one boot step may run
+# a couple of seconds more unfed: a shorter window resets healthy boots.
+STUB_TIMEOUT_MIN_MS = 5000
+
+
+def stub_settings(root: Path, board: str | None = None) -> dict:
     """The boot stub's resources, from the project's device modules -- the one place a
     project configures them. ``openmv_log`` (``ENABLED``, ``UART``, ``BAUD``) picks the stub's
     debug UART; ``openmv_wdt`` (``STUB_WDT_ID``, ``STUB_TIMEOUT_MS``) the watchdog it arms
     before jumping. Ids are the firmware's ``machine.UART``/``machine.WDT`` numbering. Anything
-    unset or disabled leaves the trailer's field 0, which the stub reads as "none"."""
+    unset or disabled leaves the trailer's field 0, which the stub reads as "none".
+
+    For ``board``, the watchdog is checked against what the board's stub can arm: a board
+    without a stub gets none (the project's other boards may still want one), and an id other
+    than 0 or a timeout outside ``STUB_TIMEOUT_MIN_MS`` and the board's ``wdt_max_ms`` is
+    refused."""
     device = Path(root) / "device"
     log = device / "openmv_log.py"
     wdt = device / "openmv_wdt.py"
@@ -289,6 +323,17 @@ def stub_settings(root: Path) -> dict:
     timeout = _module_setting(wdt, "STUB_TIMEOUT_MS")
     wdt_on = isinstance(wdt_id, int) and not isinstance(wdt_id, bool) and \
         isinstance(timeout, int) and timeout > 0
+    if wdt_on and board is not None:
+        stub = boards_mod.get_board(board).stub
+        if stub is None:
+            wdt_on = False
+        elif wdt_id != 0:
+            raise BuildError("device/openmv_wdt.py: STUB_WDT_ID = %d, but %s's boot stub arms "
+                             "watchdog 0 only" % (wdt_id, board), exit_code=1)
+        elif not STUB_TIMEOUT_MIN_MS <= timeout <= stub.wdt_max_ms:
+            raise BuildError("device/openmv_wdt.py: STUB_TIMEOUT_MS = %d, but %s's boot stub "
+                             "takes %d to %d ms" % (timeout, board, STUB_TIMEOUT_MIN_MS,
+                                                    stub.wdt_max_ms), exit_code=1)
     return {
         "uart_en": 1 if uart_on else 0,
         "uart_id": uart if uart_on else 0,
@@ -445,7 +490,7 @@ def build_romfs(
                   if p.config.ota else None)
     if ota_signer is not None:
         # The counter goes on the signer that signs the trailer, which is this one.
-        ota_signer.publish_seq = checked_publish_seq(publish_seq)
+        ota_signer.publish_seq = checked_publish_seq(publish_seq, project)
         app_version, vendor = ota_signer.app_version, ota_signer.vendor
     else:
         settings = _read_settings(app_dir)
@@ -867,7 +912,7 @@ def build_factory_romfs(
     key_id = factory_key if factory_key is not None else FACTORY_KEY_ID_BASE
     signer = _load_signer(p, app_dir, key_id, require_role="factory",
                           key_passphrase_file=key_passphrase_file, allow_dev_key=allow_dev_key)
-    signer.publish_seq = checked_publish_seq(publish_seq)
+    signer.publish_seq = checked_publish_seq(publish_seq, project)
     ctx = ModelContext(
         sdk_home=p.sdk_home, vela_path=p.vela_path, stedgeai_path=p.stedgeai_path,
         vela_optimise=vela_optimise, stedgeai_optimization=stedgeai_optimization,
@@ -1047,10 +1092,12 @@ def _gzip_small(data: bytes, wbits: int) -> bytes:
 
 # --- OTA download image (the gzipped slot-sized image a server hosts) --------
 
-SINGLE_WBITS = 11     # 2 KiB inflate window: a classic's heap after the app + runtime lib cannot
-#                        give DeflateIO 8 KiB contiguous, and on the OpenMV Cam M7 4 KiB fitted by
-#                        ~100 bytes: a few bytes more of the device library and its encrypted
-#                        install was a MemoryError before the erase. 2 KiB costs a little ratio.
+SINGLE_WBITS = 10     # 1 KiB inflate window. A classic's heap after the app + runtime lib has
+#                        ~13 KB free in holes, none large: on the OpenMV Cam M7 4 KiB fitted by
+#                        ~100 bytes, then 2 KiB by 8 blocks -- its largest hole at the window's
+#                        allocation was 2176 bytes, and 1984 once the device library grew by a
+#                        few dozen bytes (MemoryError before the erase, every run). 1 KiB fits
+#                        any of four holes there. It costs the M7's image 6% (56.8 -> 60.3 KB).
 
 
 def _image_wbits(board: str, single: bool) -> int | None:
@@ -1556,7 +1603,7 @@ def build_ota_romfs(
     app_dir = Path(app) if app else project / "app"
     signer = _load_signer(p, app_dir, p.config.signing_key_id, require_role="ota",
                           key_passphrase_file=key_passphrase_file, allow_dev_key=allow_dev_key)
-    publish_seq = checked_publish_seq(publish_seq)
+    publish_seq = checked_publish_seq(publish_seq, project)
     new_pv = signer.payload_version
 
     # 1) compile + sign the romfs bundle, then render the download image(s) from it.

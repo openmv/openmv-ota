@@ -89,3 +89,17 @@ def last_release(root, board: str) -> dict | None:
     """The most recently recorded release for a board, or None."""
     rels = _load(root)["boards"].get(board, {}).get("releases", [])
     return rels[-1] if rels else None
+
+
+def last_publish_seq(root) -> int:
+    """The highest publish counter the server has handed this project's builds (0: none yet)."""
+    seq = _load(root).get("publish_seq", 0)
+    return seq if isinstance(seq, int) and not isinstance(seq, bool) and seq > 0 else 0
+
+
+def record_publish_seq(root, seq: int) -> None:
+    """Keep ``seq`` if it is the highest this project has been handed."""
+    data = _load(root)
+    if seq > last_publish_seq(root):
+        data["publish_seq"] = seq
+        _save(root, data)

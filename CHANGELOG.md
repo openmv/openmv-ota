@@ -8,6 +8,16 @@ follow [Semantic Versioning](https://semver.org/spec/v2.0.0.html).
 
 ### Added
 
+- **The boot stub arms the watchdog a release asks for.** `STUB_TIMEOUT_MS` in
+  `device/openmv_wdt.py` was carried in every trailer and ignored. The stub now arms that
+  watchdog just before it jumps to the firmware, so it times the firmware's own startup,
+  `boot.py` and the app's setup too, and a trial that hangs anywhere in them is reset into its
+  next attempt. The firmware never arms it: `openmv_wdt` takes it over at import (within about
+  a second of the jump on the bench boards), and `feed()` and `relax()` reload it from then on,
+  with `ENABLED = False` too. The build refuses an id other than 0 and a timeout under 5 s or
+  over what the board's watchdog counts (10.7 s on the AE3, 32.7 s on the H7 boards, 128 s on
+  the RT1062, 131 s on the N6). Off by default.
+
 - **`openmv_wdt.reset_cause()` tells a watchdog bite on the Arduino boards.** The bootloader on
   the GIGA, Portenta H7 and Nicla Vision clears the chip's reset flags before the firmware runs,
   so `machine.reset_cause()` read 0 after every reset, a bite included; the fleet's check that no
@@ -41,9 +51,28 @@ follow [Semantic Versioning](https://semver.org/spec/v2.0.0.html).
   was newest. Dependabot moves the pins monthly, a release a week old at the earliest. On
   2026-12-04 fastapi 0.165.1 with opentelemetry-api 1.46.0 failed every request until 1.46.1,
   four hours later; an image built then would have.
+- **Single-image boards' updates are compressed for a 1 KiB inflate window (was 2 KiB).** On
+  the OpenMV Cam M7 the camera's largest free run at the decompressor's allocation was 2176
+  bytes, and 1984 once the device library grew by a few dozen bytes: every encrypted install
+  from the SD card failed with `MemoryError` before the erase (the image was left in place). A
+  1 KiB window fits any of four runs there. The M7's image is 6% larger (56.8 KB to 60.3 KB).
+  The manifest carries the window, so a camera reads either.
 
 ### Fixed
 
+- **The boot stub refuses a slot signed by a key that may not sign images.** It checked a
+  slot's certificate against the roots but never read its `kind`, so a trailer signed by an
+  issuer or a desk key whose certificate chains to a root verified there (boot.py refused it).
+  It now takes an OTA or a factory key only, as boot.py does. It also refuses a trailer that
+  lists no components: every slot on a board with a stub carries its firmware, and a signed one
+  that listed none had the install scrub the firmware area (on the N6 and RT1062) and write
+  nothing into it. Both are tested on the stub's own `verify.c`, compiled for the host.
+- **A platform build refuses a publish counter far above the last one it was given.** The
+  counter comes from the server and is signed into the release; a camera that runs it takes
+  nothing below it after. The build refused only 2**48 and up, which stops a counter that ends
+  the fleet's updates at once but not a server walking it up the range. The project's ledger
+  now keeps the highest counter it was handed, and `build ota-romfs` and `build factory-romfs`
+  refuse one more than 2**32 above it (136 years of a publish a second).
 - **A release offered after boot is vetted before the camera reboots for it.** An offer on a
   check-in after the boot one rebooted the camera at once, to install from a fresh heap, before
   its manifest was fetched: whoever answered the check-in could restart a camera every poll by

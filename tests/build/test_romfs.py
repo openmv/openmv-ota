@@ -2004,6 +2004,32 @@ def test_stub_settings_read_the_device_modules_as_text(tmp_path):
     assert stub_settings(tmp_path)["wdt_en"] == 0                       # a bool is not an id
 
 
+def test_stub_settings_check_the_watchdog_against_the_boards_stub(tmp_path):
+    from openmv_ota.build.romfs import STUB_TIMEOUT_MIN_MS, stub_settings
+    dev = tmp_path / "device"
+    dev.mkdir()
+
+    def wdt(wdt_id, ms):
+        (dev / "openmv_wdt.py").write_text("STUB_WDT_ID = %d\nSTUB_TIMEOUT_MS = %d\n" % (wdt_id, ms))
+
+    wdt(0, 8000)
+    on = stub_settings(tmp_path, "OPENMV_N6")
+    assert (on["wdt_en"], on["wdt_id"], on["wdt_timeout_ms"]) == (1, 0, 8000)
+    assert stub_settings(tmp_path, "OPENMV4")["wdt_en"] == 0        # no stub: nothing to arm it
+    wdt(0, 10737)
+    assert stub_settings(tmp_path, "OPENMV_AE3")["wdt_timeout_ms"] == 10737   # its longest
+    wdt(0, 10738)
+    with pytest.raises(BuildError, match="OPENMV_AE3's boot stub takes 5000 to 10737 ms"):
+        stub_settings(tmp_path, "OPENMV_AE3")
+    wdt(0, STUB_TIMEOUT_MIN_MS - 1)
+    with pytest.raises(BuildError, match="STUB_TIMEOUT_MS = 4999"):
+        stub_settings(tmp_path, "OPENMV_RT1060")
+    wdt(1, 8000)
+    with pytest.raises(BuildError, match="arms watchdog 0 only"):
+        stub_settings(tmp_path, "ARDUINO_GIGA")
+    assert stub_settings(tmp_path, "OPENMV4")["wdt_en"] == 0        # nor refused where unused
+
+
 def test_ota_trailer_carries_the_stub_uart_and_watchdog(make_project):
     from openmv_ota.build.romfs import build_romfs
     from openmv_ota.ota import parse_trailer
@@ -2159,3 +2185,41 @@ def test_an_app_that_imports_a_driver_the_m4_ota_firmware_left_out_is_refused(tm
     (app / "broken.py").write_text("import rtsp\ndef f(:\n")
     build_mod._refuse_dropped_imports(app, "OPENMV2")              # unparsable: mpy-cross says so
     build_mod._refuse_dropped_imports(tmp_path / "missing", "OPENMV2")
+
+
+def test_a_counter_far_above_the_last_one_the_project_was_given_is_not_signed(tmp_path):
+    """The bound below 2**48 stops a counter that ends the fleet's updates at once, not a server
+    walking it up the range. The project's ledger keeps the highest counter it was handed, and a
+    step of more than 2**32 from it (136 years of a publish a second) is refused."""
+    from openmv_ota.build.errors import BuildError
+    from openmv_ota.build.romfs import PUBLISH_SEQ_JUMP, checked_publish_seq
+    from openmv_ota.project import ledger
+    assert ledger.last_publish_seq(tmp_path) == 0
+    assert checked_publish_seq(4242, tmp_path) == 4242
+    assert ledger.last_publish_seq(tmp_path) == 4242
+    assert checked_publish_seq(4242 + PUBLISH_SEQ_JUMP, tmp_path) == 4242 + PUBLISH_SEQ_JUMP
+    last = 4242 + PUBLISH_SEQ_JUMP
+    with pytest.raises(BuildError, match="above the last one this project was given") as e:
+        checked_publish_seq(last + PUBLISH_SEQ_JUMP + 1, tmp_path)
+    assert e.value.exit_code == 2 and ledger.last_publish_seq(tmp_path) == last
+    # a lower one (another machine's older ledger, a counter handed out before) is no jump,
+    # and the highest stays
+    assert checked_publish_seq(5000, tmp_path) == 5000 and ledger.last_publish_seq(tmp_path) == last
+    # nothing taken, nothing kept; and without a project there is no ledger to read
+    assert checked_publish_seq(None, tmp_path) == 0 and ledger.last_publish_seq(tmp_path) == last
+    assert checked_publish_seq(1 << 40) == 1 << 40
+    # a first build of a fresh project takes the same bound from 0
+    with pytest.raises(BuildError, match="above the last one"):
+        checked_publish_seq(PUBLISH_SEQ_JUMP + 1, tmp_path / "fresh")
+
+
+def test_the_ledger_reads_no_counter_from_a_damaged_entry(tmp_path):
+    from openmv_ota.project import ledger
+    ledger.record_publish_seq(tmp_path, 7)
+    assert ledger.last_publish_seq(tmp_path) == 7
+    for bad in ("7", True, -3, None):
+        path = ledger.ledger_path(tmp_path)
+        data = __import__("json").loads(path.read_text())
+        data["publish_seq"] = bad
+        path.write_text(__import__("json").dumps(data))
+        assert ledger.last_publish_seq(tmp_path) == 0
