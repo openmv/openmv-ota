@@ -2128,6 +2128,7 @@ def set_secure_boot(board, forced):
         text = text.replace("[ota]\n", "[ota]\n" + line)
     open(path, "w").write(text)
     log("build: firmware, stub %s" % ("forced to its secure boot path" if forced else "as the fuses say"))
+    _forget_firmware_key()         # what is built now is not what the next golden would build
     # The stub's bench UART, as prepare() sets it for every other build of this project: with
     # no slot that verifies there is no trailer to take a UART from, and the stub is silent.
     penv = dict(os.environ, PATH=CFG["sdk"] + "/make:" + os.environ["PATH"],
@@ -2209,14 +2210,95 @@ def prepare(board, checkout, network, app="confirm"):
     # no CDC write to defer, no REPL to take, and nothing to re-deliver after the golden flash.
 
 
+# What the project's last `build firmware` was built from, kept beside its outputs. A leg builds
+# its golden once per scenario (each scenario is its own process), and in most of them only the
+# app changes: rebuilding the same firmware was a third of an N6 leg (19 builds, 65 of 188 min).
+# The project outlives the leg, so the key covers everything a later run could change as well.
+_FIRMWARE_KEY = ".hil-firmware-key"
+# What `build firmware` never reads: the app and the coprocessor app (rewritten per scenario:
+# the bench main.py, the version, the coprocessor nonce) and the build's own outputs.
+_NOT_FIRMWARE_INPUTS = ("app", "app-coprocessor", "build")
+
+
+def _firmware_key_path():
+    return os.path.join(CFG["project"], "build", _FIRMWARE_KEY)
+
+
+def _forget_firmware_key():
+    try:
+        os.unlink(_firmware_key_path())
+    except FileNotFoundError:
+        pass
+
+
+def _tree_files(root, skip=()):
+    """``(relative path, path)`` of every file under ``root``, sorted, leaving out caches, .git
+    and the top-level directories named in ``skip``."""
+    for dirpath, dirs, names in os.walk(root):
+        top = os.path.normpath(dirpath) == os.path.normpath(root)
+        dirs[:] = sorted(d for d in dirs
+                         if d not in ("__pycache__", ".git") and not (top and d in skip))
+        for n in sorted(names):
+            path = os.path.join(dirpath, n)
+            if os.path.isfile(path):
+                yield os.path.relpath(path, root), path
+
+
+def _firmware_key(board):
+    """A digest of everything `build firmware` reads for ``board``: the project but for
+    _NOT_FIRMWARE_INPUTS, the openmv_ota package doing the build (its carried fixes and stub
+    sources included), the firmware tree (commit, submodule commits, anything on top of them)
+    and the SDK. None when the firmware tree cannot be read: the build then runs, and says why."""
+    import openmv_ota
+    from openmv_ota.project import load_project
+    h = hashlib.sha256(("%s\0%s\0" % (board, CFG["sdk"])).encode())
+    for tag, root, skip in (("project", CFG["project"], _NOT_FIRMWARE_INPUTS),
+                            ("package", os.path.dirname(openmv_ota.__file__), ())):
+        for rel, path in _tree_files(root, skip):
+            with open(path, "rb") as f:
+                h.update(("%s:%s\0" % (tag, rel)).encode() + hashlib.sha256(f.read()).digest())
+    try:
+        repo = str(load_project(CFG["project"]).firmware_path)
+        for argv in (["rev-parse", "HEAD"], ["submodule", "status", "--recursive"],
+                     ["status", "--porcelain", "--untracked-files=all"],
+                     ["diff", "HEAD", "--binary"]):
+            h.update(subprocess.run(["git", "-C", repo] + argv, capture_output=True,
+                                    check=True, timeout=300).stdout + b"\0")
+    except Exception as e:                    # any doubt means build it
+        log("build: no firmware key (%s) -- building the firmware" % e)
+        return None
+    return h.hexdigest()
+
+
 def build_golden(board):
     log("build: firmware + factory-romfs (golden 1.0.0)")
     set_version("1.0.0")
     penv = dict(os.environ, PATH=CFG["sdk"] + "/make:" + os.environ["PATH"])
-    for step in ("firmware", "factory-romfs"):
+
+    def build(step):
         extra = ["--allow-dev-key"] + (["--no-account"] if step == "factory-romfs" else [])
         subprocess.run([ota("openmv-ota"), "build", step, CFG["project"], "-b", board] + extra,
                        env=penv, check=True, timeout=900)
+
+    key = _firmware_key(board)
+    try:
+        with open(_firmware_key_path()) as f:
+            last = f.read().strip()
+    except OSError:
+        last = None
+    if key is not None and key == last:
+        log("build: firmware unchanged since the last golden (%s) -- reusing it" % key[:12])
+        try:
+            build("factory-romfs")
+            return
+        except subprocess.CalledProcessError:
+            log("build: factory-romfs refused the firmware it was handed -- building it again")
+    _forget_firmware_key()          # a build that fails part way leaves nothing to reuse
+    build("firmware")
+    if key is not None:
+        with open(_firmware_key_path(), "w") as f:
+            f.write(key + "\n")
+    build("factory-romfs")
 
 
 # The booted slot is found by its trailer, which is stored in the clear on every board: the
