@@ -293,6 +293,7 @@ def _clocked(monkeypatch, raw):
 # DFU, then the stub installing the new firmware and that firmware's boot -- all before the wait.
 _FLASHED = ["INFO openmv_ota: boot: ready, running app",
             "INFO openmv_ota: boot: ready, running app",
+            "stub: version 0x00000001",
             "stub: installing slot 0x00000001",
             "stub: boot normal",
             "INFO openmv_ota: boot: ready, running app"]
@@ -303,7 +304,7 @@ def test_await_boot_takes_a_boot_that_came_before_the_call(monkeypatch):
     wait counts from the flash's mark, not from its own call."""
     _clocked(monkeypatch, list(_FLASHED))
     assert ota_cycle._await_boot("OPENMV4P", budget=180, since=1,
-                                 after="stub: installing slot") is True
+                                 after="stub: version") is True
     assert ota_cycle.time.time() == 0.0, "a boot already there must not cost a single poll"
 
 
@@ -311,16 +312,32 @@ def test_await_boot_skips_the_old_firmwares_reboots_before_the_install(monkeypat
     """A soft reboot of the old firmware after the mark is not the new firmware's boot."""
     _clocked(monkeypatch, _FLASHED[:2])
     assert ota_cycle._await_boot("OPENMV4P", budget=10, since=1,
-                                 after="stub: installing slot") is False
+                                 after="stub: version") is False
+
+
+def test_await_boot_takes_a_boot_with_no_install(monkeypatch):
+    """The AE3's last factory flash of a leg: the stub converts the slot written in the clear and
+    finds its record matching, so it installs nothing -- and prints no install line."""
+    _clocked(monkeypatch, ["INFO openmv_ota: boot: ready, running app",
+                           "INFO openmv_ota: boot: ready, running app",
+                           "stub: ospi jedec 0x00c28039",
+                           "stub: version 0x00000001",
+                           "stub: slot in the clear: converting",
+                           "stub: record matches 0x00000001",
+                           "stub: firmware area verified",
+                           "stub: boot normal",
+                           "INFO openmv_ota: boot: ready, running app"])
+    assert ota_cycle._await_boot("OPENMV_AE3", budget=180, since=1, after="stub: version") is True
+    assert ota_cycle.time.time() == 0.0
 
 
 def test_await_boot_waits_for_the_boot_after_an_install(monkeypatch):
-    raw = _FLASHED[:3]
+    raw = _FLASHED[:4]
     _clocked(monkeypatch, raw)
     tick = ota_cycle.time.sleep
-    monkeypatch.setattr(ota_cycle.time, "sleep", lambda s: tick(s) or raw.append(_FLASHED[4]))
+    monkeypatch.setattr(ota_cycle.time, "sleep", lambda s: tick(s) or raw.append(_FLASHED[5]))
     assert ota_cycle._await_boot("OPENMV4P", budget=10, since=1,
-                                 after="stub: installing slot") is True
+                                 after="stub: version") is True
 
 
 def test_the_factory_flash_waits_from_its_mark_for_the_boot_after_the_install():
@@ -328,7 +345,7 @@ def test_the_factory_flash_waits_from_its_mark_for_the_boot_after_the_install():
     end = body.index("showed no boot")
     call = body[body.rindex("_await_boot(", 0, end):end]
     assert "since=_FLASH_MARK" in call
-    assert 'after="stub: installing slot"' in call
+    assert 'after="stub: version"' in call
 
 
 def test_bench_app_reports_a_keyboardinterrupt_death():

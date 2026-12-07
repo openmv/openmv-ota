@@ -2615,10 +2615,13 @@ def _flash_dfu_cli(board, bad_romfs=False):
     #
     # The flash command can return after that boot: on the OPENMV4P and the AE3 it does on every
     # flash, and a wait that counted from here then spent its whole 180 s (13 times a run on the
-    # 4P). So count from the flash's mark, and take the first boot after the stub installs: the
-    # firmware's soft reboots while the CLI drives it into DFU come before any install.
+    # 4P). So count from the flash's mark, and take the first boot after the stub's first line:
+    # the old firmware's soft reboots while the CLI drives it into DFU print no stub line, and
+    # every stub boot prints its version, whether it installs the slot, converts a slot written
+    # in the clear, or finds its record matching (the AE3's last flash of a leg: no install line,
+    # and a wait keyed on one spent its 180 s).
     if _has_stub(board) and _CAP is not None and not _await_boot(
-            board, budget=180, since=_FLASH_MARK, after="stub: installing slot"):
+            board, budget=180, since=_FLASH_MARK, after="stub: version"):
         log("flash: %s showed no boot on its UART within 180 s of the factory flash" % board)
     _ensure_cdc(board)                       # POST-flash: allow_erase stays False -- never wipe the golden just written
 
