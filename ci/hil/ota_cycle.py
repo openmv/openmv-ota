@@ -1754,10 +1754,16 @@ class UartCapture:
         (IMXRT1060RM 57.8.1.4.2), so an SWD/nRST reset leaves a stale TOUT from any bite earlier in
         the leg: seen as `reset_cause=3` on the first boot of a watchdog_recover window. Every later
         boot comes from machine.reset() -- a WDOG software reset on mimxrt, which does rewrite WRSR
-        -- or from a real bite, so from the second boot on the marker means what it says."""
+        -- or from a real bite, so from the second boot on the marker means what it says.
+
+        A boot counts once its app runs (`boot: ready`): the app is what reads the cause. A boot
+        the harness cuts short before then cannot report one, and counted by its first line it
+        made the next boot the "second": on the Arduino H747s, where openmv_wdt's mark reads a
+        hard reset while armed as a bite, the golden verify's reset and the cycle's hard reset 3 s
+        later failed a Nicla watchdog leg (#216's fleet run) on its own resets."""
         boots = 0
         for _, p in self.markers:
-            if p == "log.configured":
+            if p == "boot.ready":
                 boots += 1
             elif p == "app.wdt_reset" and boots >= 2:
                 return True

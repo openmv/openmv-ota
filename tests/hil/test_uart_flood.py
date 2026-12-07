@@ -64,9 +64,20 @@ def _boots(*seq):
 
 def test_a_watchdog_reset_counts_only_after_the_harness_reset_boot():
     # The first boot is the harness's own reset: a stale mimxrt WRSR can call it a watchdog reset.
-    first = _boots("run.poll_tail", "log.configured", "app.wdt_reset", "wdt.armed", "run.checkin")
+    first = _boots("run.poll_tail", "log.configured", "boot.ready", "app.wdt_reset", "wdt.armed",
+                   "run.checkin")
     assert not first.wdt_reset_after_first_boot()
     # A later boot that woke from a bite is the device's doing (the N6's reset loop).
-    later = _boots("log.configured", "wdt.armed", "log.configured", "app.wdt_reset")
+    later = _boots("log.configured", "boot.ready", "wdt.armed", "log.configured", "boot.ready",
+                   "app.wdt_reset")
     assert later.wdt_reset_after_first_boot()
-    assert not _boots("log.configured", "log.configured", "run.checkin").wdt_reset_after_first_boot()
+    assert not _boots("log.configured", "boot.ready", "log.configured", "boot.ready",
+                      "run.checkin").wdt_reset_after_first_boot()
+
+
+def test_a_boot_cut_short_before_its_app_is_not_the_first_boot():
+    # The Nicla's watchdog leg: the golden verify's reset, then the cycle's hard reset while that
+    # boot was still in boot.py. Its app never ran, so the next boot's is the window's first.
+    cut = _boots("log.configured", "boot.mount", "log.configured", "boot.ready", "app.wdt_reset",
+                 "wdt.armed", "run.checkin")
+    assert not cut.wdt_reset_after_first_boot()
