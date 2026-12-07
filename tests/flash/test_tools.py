@@ -75,6 +75,18 @@ def test_find_cubeprog_not_found_raises(monkeypatch):
         tools.find_cubeprog()
 
 
+def test_find_signing_tool_prefers_the_sdk_then_path(tmp_path, monkeypatch):
+    monkeypatch.setattr(tools.shutil, "which", lambda _n: "/usr/bin/STM32_SigningTool_CLI")
+    binp = tmp_path / "stcubeprog" / "bin"
+    binp.mkdir(parents=True)
+    assert tools.find_signing_tool(sdk_home=tmp_path) == "/usr/bin/STM32_SigningTool_CLI"
+    (binp / "STM32_SigningTool_CLI").write_text("")
+    assert tools.find_signing_tool(sdk_home=tmp_path) == str(binp / "STM32_SigningTool_CLI")
+    monkeypatch.setattr(tools.shutil, "which", lambda _n: None)
+    with pytest.raises(FlashError, match="STM32_SigningTool_CLI not found"):
+        tools.find_signing_tool()
+
+
 def test_installed_sdk_home_picks_the_newest_with_a_dfu_util(tmp_path):
     for v, dfu in (("1.9.0", True), ("1.10.0", True), ("1.11.0", False), ("dev", True)):
         (tmp_path / ("openmv-sdk-" + v) / "bin").mkdir(parents=True)

@@ -90,6 +90,12 @@ static inline bool port_secure_boot(void) {
 }
 #endif
 
+// The bootloader's check of the stub (boot_verify.c), on a port whose bootloader has one: keep
+// the boot ROM's verdict on the bootloader where the firmware can read it, and open debug on a
+// closed chip when the project asks (STUB_BOOT_DEBUG_OPEN).
+void port_boot_note(void);
+void port_debug_open(void);
+
 int port_uart_init(uint32_t id, uint32_t baud);                     // -1: unknown id
 void port_uart_putc(char c);
 int port_wdt_start(uint32_t id, uint32_t timeout_ms);               // -1: unknown id

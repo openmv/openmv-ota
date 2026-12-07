@@ -135,6 +135,10 @@ bool omv_ota_stub_ok(const uint8_t *sector, uint32_t sector_size, uint32_t min_s
 // the bootloader's own (boot_config.h's OMV_BOOT_MAGIC_ADDR, header.h's value), mirrored in
 // the board's stub_config.h; `build firmware` checks the two still agree.
 uint32_t omv_ota_boot_check(void) {
+    port_boot_note();
+    #ifdef STUB_BOOT_DEBUG_OPEN
+    port_debug_open();
+    #endif
     if (!port_secure_boot() ||
         omv_ota_stub_ok((const uint8_t *) STUB_FLASH_ORIGIN, STUB_FLASH_LENGTH, STUB_VERSION, NULL)) {
         return STUB_FLASH_ORIGIN;

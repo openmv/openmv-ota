@@ -99,6 +99,11 @@ BOOT_VERIFY_OBJS := $(addprefix $(BUILD)/boot/, $(notdir $(BOOT_VERIFY_SRC:.c=.o
 $(BUILD)/boot:
 	mkdir -p $@
 
+# BOOT_DEBUG_OPEN=1: on a closed chip the bootloader opens debug again ([ota].debug = "open").
+ifeq ($(BOOT_DEBUG_OPEN), 1)
+$(BOOT_VERIFY_OBJS): CFLAGS += -DSTUB_BOOT_DEBUG_OPEN
+endif
+
 $(BUILD)/boot/%.o: %.c | $(BUILD)/boot
 	@echo "CC $(notdir $<) (bootloader check)"
 	@$(CC) $(CFLAGS) -c -o $@ $<

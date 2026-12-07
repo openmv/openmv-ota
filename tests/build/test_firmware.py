@@ -10,6 +10,7 @@ import pytest
 
 from openmv_ota.build import firmware as fw
 from openmv_ota.build.errors import BuildError
+from openmv_ota.project.errors import ProjectError
 
 
 def _fake_make(artifacts):
@@ -1857,3 +1858,45 @@ def test_the_stub_wdt_module_goes_in_on_a_stub_board_only(tmp_path):
     assert dst == repo / "modules" / "stub_wdt.c"
     assert "MP_REGISTER_MODULE(MP_QSTR_stub_wdt" in dst.read_text()
     assert fw._install_stub_wdt_module(repo, "OPENMV_N6") is None   # not clobbered
+
+
+def test_a_project_with_a_rom_key_table_gets_a_signed_bootloader(make_project, monkeypatch):
+    """`project keys rom create` gives the N6 a boot ROM key table: the build then puts a
+    bootloader signed with ROM key 0 where the tree's unsigned one would go. Without a table the
+    tree's is collected as it was."""
+    import subprocess as sp
+
+    from openmv_ota.flash.errors import FlashError
+    from openmv_ota.project import secure_boot
+    monkeypatch.setattr(fw, "_run_make", _fake_make(["bin/firmware.bin", "bin/bootloader.bin"]))
+    monkeypatch.setattr(fw, "_ensure_mpy_cross", lambda repo: None)
+    import openmv_ota.flash.tools as tools
+    monkeypatch.setattr(tools, "find_signing_tool", lambda sdk_home: "/sdk/SigningTool")
+    signed = []
+
+    def sign(root, board, elf, out, *, tool, objcopy, key_passphrase_file=None):
+        signed.append((board, elf, tool, objcopy))
+        Path(out).write_bytes(b"SIGNED")
+    monkeypatch.setattr(secure_boot, "sign_bootloader", sign)
+    root, repo, _app = make_project(ota=True)
+    with open(Path(repo) / ".git" / "info" / "exclude", "a") as f:   # as a real tree ignores it
+        f.write("build/\n")
+    fw.build_firmware(root, firmware=repo)
+    assert signed == [] and (root / "build" / "OPENMV_N6-bootloader.bin").read_bytes() == b"FW"
+
+    secure_boot.create(root, "OPENMV_N6")
+    fw.build_firmware(root, firmware=repo)
+    [(board, elf, tool, objcopy)] = signed
+    assert board == "OPENMV_N6" and elf.as_posix().endswith("/build/OPENMV_N6/bin/bootloader.elf")
+    assert tool == "/sdk/SigningTool" and objcopy.endswith("objcopy")
+    assert (root / "build" / "OPENMV_N6-bootloader.bin").read_bytes() == b"SIGNED"
+
+    for err, match in ((ProjectError("bad table"), "OPENMV_N6: bad table"),
+                       (FlashError("STM32_SigningTool_CLI not found"), "OPENMV_N6: STM32_Signing"),
+                       (OSError("no elf"), "signing the bootloader for the boot ROM failed: no elf"),
+                       (sp.CalledProcessError(1, ["objcopy"]), "for the boot ROM failed")):
+        def boom(*a, _e=err, **k):
+            raise _e
+        monkeypatch.setattr(secure_boot, "sign_bootloader", boom)
+        with pytest.raises(BuildError, match=match):
+            fw.build_firmware(root, firmware=repo)

@@ -348,6 +348,44 @@ since the pool is what `rotate` draws from (4 is a floor, not a target), and
 default of 32 is essentially free. Signing volume is trivial everywhere — an OTA build signs
 a handful of times a release, far under any free tier.
 
+## The boot ROM's keys (`OPENMV_N6`): `rom`
+
+The keys above sign what the boot stub and the firmware check. Below them, the N6's boot ROM
+checks the bootloader, against a table of eight P-256 keys of its own. Once a chip is locked
+down, fuse words 160-167 hold the table's hash, and from then on the ROM runs only a bootloader
+one of those keys signed. So the table is made once per project:
+
+```
+$ openmv-ota project keys rom create -b OPENMV_N6
+$ openmv-ota project keys rom show -b OPENMV_N6
+Boot ROM key table for OPENMV_N6 (stm32n6-ecdsa-p256), signing key 0
+  key 0  f692936e42b0f8e00b55f85f8820311ae074654367cadd44891e044785e68409
+  key 1  b8eb8a51a65c01c1c44673d15fda77bb1384cb241ecea06c1bc17db94a6df4f1
+  key 2  5536df7ccdbd15a1da36dfd731e23e430e7ede5ae9f822fa949c81c86d5549b9
+  key 3  37906301c106f9655db770207389a2b08a9909cbaac866b15f509703d74a79d4
+  key 4  f47aa8beab9739280149fdb54f9250414f7b9f4e163ad3f2076ebbe6815703c1
+  key 5  64107e66866870cbd31a638cafe1eab53552db86f9e9e7f640b5ee304e6c18e6
+  key 6  08c4aeb405baff5900ad32153aebc0c285f423efe5df06ae3cfd2d71bf7434d2
+  key 7  414045b898af7722965e161cbff566b02eabc608119174996490343546fe039b
+  table hash  d542ca076ec65c2107fad8064b49d02895e6545df8c1d113cd360b655855ae06
+  fuse words  160=0xd542ca07  161=0x6ec65c21  162=0x07fad806  163=0x4b49d028  164=0x95e6545d  165=0xf8c1d113  166=0xcd360b65  167=0x5855ae06
+```
+
+`keys/secure_boot/OPENMV_N6.json` is the public half (commit it). The private keys go to
+`keys/private/rom-OPENMV_N6-0.pem` .. `-7.pem`, encrypted under the project passphrase like
+every other private key, and into `keys backup` with them: a chip fused with the table runs
+only a bootloader they sign, so losing them leaves a locked camera that can never take a new
+bootloader. `create` refuses to make a second table. A table made elsewhere, as eight keys in
+the layout ST's tools write (`privateKey00.pem` .. `privateKey07.pem`), is adopted with
+`rom import -b OPENMV_N6 --from DIR --password-file FILE`: the keys are re-encrypted under the
+project passphrase.
+
+From then on `build firmware` signs the N6 bootloader with key 0 (STM32_SigningTool_CLI, from
+the SDK) and checks the signed header carries the table. Only key 0 signs: once a chip holds
+the table's hash, booting an image signed with key *k* revokes keys 0..*k*-1, so the other
+seven are kept for a rotation. Until a chip is locked down the signature changes nothing: the
+ROM checks it, and boots either way.
+
 ## See also
 
 - [Integrating as a platform](25-platform-integration.md) — one key set for a fleet that moves between products.
