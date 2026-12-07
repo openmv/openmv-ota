@@ -1754,10 +1754,16 @@ class UartCapture:
         (IMXRT1060RM 57.8.1.4.2), so an SWD/nRST reset leaves a stale TOUT from any bite earlier in
         the leg: seen as `reset_cause=3` on the first boot of a watchdog_recover window. Every later
         boot comes from machine.reset() -- a WDOG software reset on mimxrt, which does rewrite WRSR
-        -- or from a real bite, so from the second boot on the marker means what it says."""
+        -- or from a real bite, so from the second boot on the marker means what it says.
+
+        A boot counts once its app runs (`boot: ready`): the app is what reads the cause. A boot
+        the harness cuts short before then cannot report one, and counted by its first line it
+        made the next boot the "second": on the Arduino H747s, where openmv_wdt's mark reads a
+        hard reset while armed as a bite, the golden verify's reset and the cycle's hard reset 3 s
+        later failed a Nicla watchdog leg (#216's fleet run) on its own resets."""
         boots = 0
         for _, p in self.markers:
-            if p == "log.configured":
+            if p == "boot.ready":
                 boots += 1
             elif p == "app.wdt_reset" and boots >= 2:
                 return True
@@ -2612,7 +2618,16 @@ def _flash_dfu_cli(board, bad_romfs=False):
     # off USB the whole time. Probing the CDC then reads as a board that vanished, and the probe's
     # power cycle cuts the stub off mid-work. Watch the UART for the firmware's own boot first;
     # a board that never gets there falls through to the probe as before.
-    if _has_stub(board) and _CAP is not None and not _await_boot(board, budget=180):
+    #
+    # The flash command can return after that boot: on the OPENMV4P and the AE3 it does on every
+    # flash, and a wait that counted from here then spent its whole 180 s (13 times a run on the
+    # 4P). So count from the flash's mark, and take the first boot after the stub's first line:
+    # the old firmware's soft reboots while the CLI drives it into DFU print no stub line, and
+    # every stub boot prints its version, whether it installs the slot, converts a slot written
+    # in the clear, or finds its record matching (the AE3's last flash of a leg: no install line,
+    # and a wait keyed on one spent its 180 s).
+    if _has_stub(board) and _CAP is not None and not _await_boot(
+            board, budget=180, since=_FLASH_MARK, after="stub: version"):
         log("flash: %s showed no boot on its UART within 180 s of the factory flash" % board)
     _ensure_cdc(board)                       # POST-flash: allow_erase stays False -- never wipe the golden just written
 
@@ -2741,7 +2756,7 @@ def _msc_disk(budget=75):
         time.sleep(3)
 
 
-def _await_boot(board, marker="boot: ready", budget=150):
+def _await_boot(board, marker="boot: ready", budget=150, since=None, after=None):
     """Wait for the board to boot by WATCHING ITS UART, touching nothing. True once seen.
 
     Prefer this to _await_cdc wherever the app is supposed to keep running. An mpremote probe is not
@@ -2752,14 +2767,22 @@ def _await_boot(board, marker="boot: ready", budget=150):
     board or a bad image; left alone, the same board reached `app: network up` 5.2 s later and ran
     the OTA loop indefinitely.
 
+    Only lines from the call on count, not a previous boot's. `since` counts from that index of the
+    capture instead, for a boot that can land before the call; `after` then takes only a marker that
+    follows the first line holding it, which tells that boot from an older one in the same stretch.
+
     Falls back to the CDC probe only when there is no capture to watch (a board with no cov_uart).
     """
     if _CAP is None:
         return _await_cdc(board, budget=budget)
-    seen = len(_CAP.raw)                     # only lines from HERE count, not a previous boot's
+    seen = len(_CAP.raw) if since is None else since
     deadline = time.time() + budget
     while time.time() < deadline:
-        if any(marker in ln for ln in _CAP.raw[seen:]):
+        lines = _CAP.raw[seen:]
+        if after is not None:
+            start = next((i for i, ln in enumerate(lines) if after in ln), None)
+            lines = [] if start is None else lines[start + 1:]
+        if any(marker in ln for ln in lines):
             return True
         time.sleep(2)
     return False
