@@ -6,6 +6,17 @@ follow [Semantic Versioning](https://semver.org/spec/v2.0.0.html).
 
 ## [Unreleased]
 
+### Fixed
+
+- **`build firmware` refuses `device/` modules older than its `boot.py`.** The firmware freezes
+  this version's `boot.py` and installer next to the project's own `device/openmv_wdt.py` and
+  `openmv_log.py`, which nothing brings forward with the tool. A project made before 1.0.14 and
+  built under it froze an `openmv_wdt` with no `stub_running()` beside a `boot.py` that calls it,
+  so every boot of that firmware stopped on an `AttributeError` before the factory keys window
+  opened (`flash factory`: "the camera did not answer for its keys"). The build now names each
+  thing the tool's modules use that a `device/` module lacks, and points at `project lib
+  update`. Your own edits still build.
+
 ## [1.0.14] - 2026-12-07
 
 ### Added

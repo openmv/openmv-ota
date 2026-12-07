@@ -222,6 +222,10 @@ can be put back. A file the project has and this version does not ship is left a
 `app/lib` files reach your cameras with your next release. `device/` is frozen into the
 firmware, so `build firmware` and release it to send those.
 
+`build firmware` freezes this version's `boot.py` and installer next to your `device/`
+modules, and refuses a `device/` module that lacks something they call, naming each one:
+that firmware would stop on an `AttributeError` at boot. `project lib update` is the fix.
+
 ## What a release reaches on each board
 
 A release updates the app on every board. On a board with a **boot stub** it carries the
