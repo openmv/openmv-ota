@@ -51,6 +51,12 @@ follow [Semantic Versioning](https://semver.org/spec/v2.0.0.html).
   was newest. Dependabot moves the pins monthly, a release a week old at the earliest. On
   2026-12-04 fastapi 0.165.1 with opentelemetry-api 1.46.0 failed every request until 1.46.1,
   four hours later; an image built then would have.
+- **Single-image boards' updates are compressed for a 1 KiB inflate window (was 2 KiB).** On
+  the OpenMV Cam M7 the camera's largest free run at the decompressor's allocation was 2176
+  bytes, and 1984 once the device library grew by a few dozen bytes: every encrypted install
+  from the SD card failed with `MemoryError` before the erase (the image was left in place). A
+  1 KiB window fits any of four runs there. The M7's image is 6% larger (56.8 KB to 60.3 KB).
+  The manifest carries the window, so a camera reads either.
 
 ### Fixed
 

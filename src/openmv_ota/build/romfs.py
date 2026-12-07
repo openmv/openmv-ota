@@ -1069,10 +1069,12 @@ def _gzip_small(data: bytes, wbits: int) -> bytes:
 
 # --- OTA download image (the gzipped slot-sized image a server hosts) --------
 
-SINGLE_WBITS = 11     # 2 KiB inflate window: a classic's heap after the app + runtime lib cannot
-#                        give DeflateIO 8 KiB contiguous, and on the OpenMV Cam M7 4 KiB fitted by
-#                        ~100 bytes: a few bytes more of the device library and its encrypted
-#                        install was a MemoryError before the erase. 2 KiB costs a little ratio.
+SINGLE_WBITS = 10     # 1 KiB inflate window. A classic's heap after the app + runtime lib has
+#                        ~13 KB free in holes, none large: on the OpenMV Cam M7 4 KiB fitted by
+#                        ~100 bytes, then 2 KiB by 8 blocks -- its largest hole at the window's
+#                        allocation was 2176 bytes, and 1984 once the device library grew by a
+#                        few dozen bytes (MemoryError before the erase, every run). 1 KiB fits
+#                        any of four holes there. It costs the M7's image 6% (56.8 -> 60.3 KB).
 
 
 def _image_wbits(board: str, single: bool) -> int | None:
