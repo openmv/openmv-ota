@@ -6,7 +6,45 @@ follow [Semantic Versioning](https://semver.org/spec/v2.0.0.html).
 
 ## [Unreleased]
 
+### Added
+
+- **The N6 bootloader can be signed for the boot ROM: `project keys rom`.** `project keys rom
+  create -b OPENMV_N6` makes the project's boot ROM key table (eight P-256 keys; the public
+  half in `keys/secure_boot/OPENMV_N6.json`, the private keys in `keys/private`, encrypted and
+  backed up with the rest); `rom import` adopts a table made elsewhere (ST's key layout), and
+  `rom show` prints the key hashes, the table hash and the fuse words a lockdown burns. With a table, `build firmware` signs the N6 bootloader with ROM key 0
+  and checks the signed header carries the table. The bootloader keeps the ROM's verdict on it
+  in a BSEC scratch register for the firmware to read; on the N6 secure node the ROM accepted
+  the signed bootloader's signature.
+
+- **`flash lockdown` (OPENMV_N6).** `--step status` reads where a camera is on the way to
+  locked: fuse words 18, 124 and 160-167, the ROM's verdict, the bootloader's key table, the
+  debug port. `--step hash` and `--step close` burn the table hash and the life cycle, each
+  only with `--confirm` and the camera's id. The hash goes in as ST's own provisioning burns
+  it (big-endian words, as STM32CubeProgrammer's `-otp fwrite` writes the hash file): nothing
+  on an open chip shows a wrong hash, and a chip closed on one never boots again.
+
+- **`[ota].debug = "open"`.** A locked N6 boots with its debug port shut; with `"open"` the
+  bootloader opens it again on every boot, for bringing a locked chip up with a probe. The
+  chip's debug-lock fuse overrides it.
+
+- **On an N6 with a secure boot key, the bootloader runs only a stub sealed under the
+  project's roots.** The bootloader `build firmware` makes for the N6 checks the boot stub's
+  footer before it jumps to it: a factory certificate from one of the project's roots, the
+  certified key's signature, this product, a stub no older than the one built with it, and
+  code that hashes to what the footer names. A stub that fails stays unrun: the bootloader
+  waits in DFU until one that verifies is flashed. The firmware tree is not edited (the board
+  overlay adds the check to the bootloader's link). A chip without a secure boot key boots
+  as before; `[ota].secure_boot = "always"` turns the check on for a bench.
+
 ### Fixed
+
+- **The N6 stub's secure boot gate read its fuses without reloading them.** Fuse words 18
+  and 160-167 are not shadowed: their register holds the word only after a reload from the
+  fuse array, and the read clears it. The stub read them directly, always saw 0, and would
+  have treated a fused chip as open. Each word is now reloaded just before it is read, and
+  one that cannot be reloaded counts as set. No chip has been fused, so no camera was
+  exposed.
 
 - **`build firmware` refuses `device/` modules older than its `boot.py`.** The firmware freezes
   this version's `boot.py` and installer next to the project's own `device/openmv_wdt.py` and

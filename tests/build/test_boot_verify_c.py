@@ -1,0 +1,195 @@
+"""The bootloader's check of the boot stub (stub/common/boot_verify.c), compiled for the host and
+run on stub sectors the host seals (openmv_ota.ota.stub_footer): on a chip with a secure boot
+key, what the bootloader runs and what sends it to DFU instead.
+
+Skipped without gcc.
+"""
+from __future__ import annotations
+
+import binascii
+import shutil
+import struct
+import subprocess
+
+import pytest
+
+from openmv_ota.build import stub as stub_mod
+from openmv_ota.ota import certificate as C
+from openmv_ota.ota import keys, sign
+from openmv_ota.ota import stub_footer as F
+from tests import trust
+
+pytestmark = pytest.mark.skipif(not shutil.which("gcc"), reason="needs gcc to compile boot_verify.c")
+
+COMMON = stub_mod.STUB_DIR / "common"
+LIB = stub_mod.STUB_DIR / "lib"
+PRODUCT_ID = 0x1234
+SECTOR = 0x4000
+
+# A board as far as boot_verify.c reads one on the host: nothing (the target section needs
+# STUB_BOOT_MAGIC_ADDR, which only a real board's config has).
+_CONFIG_H = "#define STUB_FLASH_ORIGIN 0x08000000\n#define STUB_FLASH_LENGTH 0x4000\n"
+
+_HARNESS_C = r"""
+#include <stdio.h>
+#include <stdlib.h>
+#include "stub.h"
+
+bool omv_ota_stub_ok(const uint8_t *sector, uint32_t sector_size, uint32_t min_stub, const char **why);
+
+// <sector file> <min stub>: prints "ok" or the check the sector fails
+int main(int argc, char **argv) {
+    static uint8_t sector[0x10000];
+    if (argc != 3) return 2;
+    FILE *f = fopen(argv[1], "rb");
+    if (!f) return 1;
+    size_t n = fread(sector, 1, sizeof sector, f);
+    fclose(f);
+    const char *why = "unset";
+    bool ok = omv_ota_stub_ok(sector, (uint32_t) n, (uint32_t) strtoul(argv[2], NULL, 0), &why);
+    printf("%s\n", ok ? (why == NULL ? "ok" : "ok-with-reason") : (why ? why : "no-reason"));
+    return 0;
+}
+"""
+
+
+class _Signer:
+    def __init__(self, *, kind=C.KIND_FACTORY, root_priv=trust.ROOT_PRIV):
+        self.priv = keys.generate_private_key(trust.SPEC)
+        self.key_id = C.key_id_of(trust.pub_bytes(self.priv))
+        self.certificate = trust.certificate(self.priv, kind=kind, root_priv=root_priv)
+
+    def sign(self, region):
+        return sign.sign_region(self.priv, region, trust.SPEC)
+
+
+def _check_with(d, product_id):
+    """Build the check for ``product_id`` into ``d``: the callable runs it on a sector."""
+    (d / "stub_config.h").write_text(_CONFIG_H)
+    (d / "stub_keys.h").write_text(stub_mod.stub_keys_header(trust.root_keys(), product_id, 3))
+    (d / "harness.c").write_text(_HARNESS_C)
+    exe = d / "check"
+    # As test_stub_verify_c: section names compiled out, p256-m's portable C on any host.
+    subprocess.run(["gcc", "-O1", "-Wall", "-Werror", "-Dsection(x)=aligned(32)",
+                    "-U__ARM_ARCH_PROFILE",
+                    "-I", str(d), "-I", str(COMMON), "-I", str(LIB / "sha256"),
+                    "-I", str(LIB / "p256-m"),
+                    str(d / "harness.c"), str(COMMON / "boot_verify.c"),
+                    str(LIB / "sha256" / "sha256.c"), str(LIB / "p256-m" / "p256-m.c"),
+                    "-o", str(exe)], check=True)
+
+    def check(sector, min_stub=1):
+        (d / "sector.bin").write_bytes(sector)
+        return subprocess.run([str(exe), str(d / "sector.bin"), str(min_stub)],
+                              check=True, capture_output=True, text=True).stdout.strip()
+    return check
+
+
+@pytest.fixture(scope="module")
+def check(tmp_path_factory):
+    return _check_with(tmp_path_factory.mktemp("bootcheck"), PRODUCT_ID)
+
+
+def _sealed(code=b"\x00\xbf" * 600, *, signer=None, stub_version=1, product_id=PRODUCT_ID):
+    signer = signer or _Signer()
+    return F.seal(code, SECTOR, stub_version=stub_version, product_id=product_id,
+                  certificate=signer.certificate, signer=signer)
+
+
+def _refooter(sector, edit):
+    """``sector`` with its footer edited by ``edit(bytearray)`` and its crc made good again, so
+    the check under test is the one after the crc."""
+    foot = bytearray(sector[-F.SIZE:])
+    edit(foot)
+    struct.pack_into("<I", foot, F._CRC_OFFSET,
+                     binascii.crc32(bytes(foot[:F._CRC_OFFSET])) & 0xFFFFFFFF)
+    return sector[:-F.SIZE] + bytes(foot)
+
+
+def test_a_stub_sealed_under_the_roots_runs(check):
+    sector = _sealed()
+    assert F.verify(sector, trust.ROOTS)[0]                      # the host agrees
+    assert check(sector) == "ok"
+    assert check(_sealed(stub_version=5), min_stub=5) == "ok"
+
+
+def test_changed_code_is_refused(check):
+    sector = bytearray(_sealed())
+    sector[100] ^= 1
+    assert check(bytes(sector)) == "hash"
+    # ...and a byte in the pad after the code is not code: the hash covers what the footer names
+    sector = bytearray(_sealed())
+    sector[-F.SIZE - 1] ^= 1
+    assert check(bytes(sector)) == "ok"
+
+
+def test_a_damaged_or_foreign_footer_is_refused(check):
+    sector = _sealed()
+    foot = bytearray(sector[-F.SIZE:])
+    foot[40] ^= 1
+    assert check(sector[:-F.SIZE] + bytes(foot)) == "crc"
+    assert check(_refooter(sector, lambda f: f.__setitem__(slice(0, 4), b"OMVX"))) == "footer"
+    assert check(_refooter(sector, lambda f: struct.pack_into("<I", f, 4, 2))) == "footer"
+    assert check(_refooter(sector, lambda f: struct.pack_into("<Q", f, 24, 1))) == "footer"
+    assert check(b"\xff" * SECTOR) == "footer"                   # an erased sector
+    assert check(b"\x00" * 100) == "sector"                      # shorter than a footer
+
+
+def test_the_signed_fields_cannot_be_edited(check):
+    sector = _sealed()
+    # image size, stub version, product id: each is under the signature
+    for off, fmt, value in ((8, "<I", 100), (12, "<I", 9), (16, "<Q", 0)):
+        assert check(_refooter(sector, lambda f, fmt=fmt, off=off, value=value:
+                               struct.pack_into(fmt, f, off, value))) == "sig"
+
+
+def test_only_a_factory_key_from_the_roots_seals_a_stub(check):
+    assert check(_sealed(signer=_Signer(kind=C.KIND_OTA))) == "cert"
+    assert check(_sealed(signer=_Signer(kind=C.KIND_DESK))) == "cert"
+    other_root = keys.generate_private_key(trust.SPEC)
+    assert check(_sealed(signer=_Signer(root_priv=other_root))) == "cert-sig"
+    # a root id past the baked roots
+    sector = _sealed()
+    assert check(_refooter(sector, lambda f: struct.pack_into("<I", f, 64 + 12, 1))) == "root"
+    # a key the certificate does not name signed the footer
+    signer, impostor = _Signer(), _Signer()
+    impostor.certificate = signer.certificate
+    assert check(_sealed(signer=impostor)) == "sig"
+
+
+def test_another_product_or_an_older_stub_is_refused(check):
+    assert check(_sealed(product_id=PRODUCT_ID + 1)) == "product"
+    assert check(_sealed(stub_version=1), min_stub=2) == "stub-version"
+
+
+def test_a_platform_bootloader_runs_any_product_of_its_roots(tmp_path):
+    """Product id 0 bakes no cross-flash guard, as in the stub."""
+    check = _check_with(tmp_path, 0)
+    assert check(_sealed(product_id=PRODUCT_ID)) == "ok"
+    assert check(_sealed(product_id=0)) == "ok"
+
+
+def test_a_footer_naming_more_code_than_the_sector_holds_is_refused(check):
+    """Sealed honestly by a key it trusts, for a bigger sector: the check is bounded by the sector
+    it reads, not by what the footer claims."""
+    signer = _Signer()
+    big = F.seal(b"\x00" * (SECTOR - F.SIZE), SECTOR * 2, stub_version=1, product_id=PRODUCT_ID,
+                 certificate=signer.certificate, signer=signer)
+    assert check(big[:SECTOR - F.SIZE] + big[-F.SIZE:]) == "ok"     # fits: same bytes, same hash
+    bigger = F.seal(b"\x00" * SECTOR, SECTOR * 2, stub_version=1, product_id=PRODUCT_ID,
+                    certificate=signer.certificate, signer=signer)
+    assert check(bigger[:SECTOR - F.SIZE] + bigger[-F.SIZE:]) == "size"
+
+
+def test_the_layout_matches_the_python_footer():
+    text = (COMMON / "boot_verify.c").read_text()
+    assert "#define FOOTER_SIZE         (%d)" % F.SIZE in text
+    assert "(0x%08XU)" % struct.unpack("<I", F.MAGIC)[0] in text
+    assert "#define FOOTER_VERSION      (%d)" % F.VERSION in text
+    assert F.SIGNED_SIZE == 224 and F._CRC_OFFSET == 288
+
+
+def test_the_n6_stub_config_names_the_bootloaders_dfu_request():
+    assert stub_mod.boot_magic("OPENMV_N6") == (0x3401FFFC, 0xB00710AD)
+    assert stub_mod.boot_magic("OPENMV4P") is None              # no check on this bootloader
+    assert stub_mod.boot_magic("NO_SUCH_BOARD") is None

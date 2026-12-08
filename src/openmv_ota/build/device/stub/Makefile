@@ -89,9 +89,34 @@ $(BUILD)/stub.elf: $(OBJS) $(BUILD)/stub.lds
 $(BUILD)/stub.bin: $(BUILD)/stub.elf
 	$(OBJCOPY) -Obinary $< $@
 
+# The bootloader's check of this stub (common/boot_verify.c), for `build firmware` to link into
+# the OpenMV bootloader: one relocatable object with the roots the stub bakes in, built with the
+# stub's flags, every symbol local but its entry point so nothing in the bootloader can collide.
+# A port that can read its secure boot fuses names its gate in BOOT_VERIFY_PORT_SRC.
+BOOT_VERIFY_SRC := common/boot_verify.c lib/p256-m/p256-m.c lib/sha256/sha256.c $(BOOT_VERIFY_PORT_SRC)
+BOOT_VERIFY_OBJS := $(addprefix $(BUILD)/boot/, $(notdir $(BOOT_VERIFY_SRC:.c=.o)))
+
+$(BUILD)/boot:
+	mkdir -p $@
+
+# BOOT_DEBUG_OPEN=1: on a closed chip the bootloader opens debug again ([ota].debug = "open").
+ifeq ($(BOOT_DEBUG_OPEN), 1)
+$(BOOT_VERIFY_OBJS): CFLAGS += -DSTUB_BOOT_DEBUG_OPEN
+endif
+
+$(BUILD)/boot/%.o: %.c | $(BUILD)/boot
+	@echo "CC $(notdir $<) (bootloader check)"
+	@$(CC) $(CFLAGS) -c -o $@ $<
+
+$(BUILD)/boot_verify.o: $(BOOT_VERIFY_OBJS)
+	$(CC) -mthumb -mcpu=$(CPU) -r -nostdlib -o $(BUILD)/boot/combined.o $^
+	$(OBJCOPY) --keep-global-symbol=omv_ota_boot_check $(BUILD)/boot/combined.o $@
+
+boot_verify: $(BUILD)/boot_verify.o
+
 clean:
 	rm -rf $(BUILD)
 
-.PHONY: all clean
+.PHONY: all clean boot_verify
 
--include $(OBJS:%.o=%.d)
+-include $(OBJS:%.o=%.d) $(BOOT_VERIFY_OBJS:%.o=%.d)

@@ -1,0 +1,88 @@
+/*
+ * OpenMV boot stub -- the STM32N6's secure boot gate.
+ *
+ * Shared by the stub (port.h) and the bootloader's check of the stub (common/boot_verify.c),
+ * so the two never disagree on whether a chip is closed: a secure boot key is in the fuses
+ * when the hash of the key table the boot ROM checks the bootloader against is (fuse words
+ * 160-167), or the bits that make the ROM refuse a bootloader that fails the check (fuse word
+ * 18, bits 3:0). Either one says the owner has started closing the chip.
+ *
+ * None of those words is shadowed (BSEC_SFSR0 bit 18 and BSEC_SFSR5 are clear from reset):
+ * BSEC_FVRw holds an unshadowed word only after software reloads it from the fuse array, and
+ * the read that returns it clears it again (RM0486 4.3.5). So each word is reloaded just
+ * before it is read. A word whose reload is sticky-locked, or that reloads with an error,
+ * cannot be read, and counts as set: a chip this cannot read is treated as closed. (On an
+ * open N6, read on the bench 2026-12-07, none of the nine is reload-locked.)
+ *
+ * Through BSEC's secure alias: this file is built -mcmse, as the bootloader and the firmware.
+ */
+#include STM32_HAL_H
+#include "stub.h"
+#include "port.h"
+
+#if defined(STM32N6)
+#include "stm32n6xx_ll_bus.h"
+
+// The boot ROM's verdict on the bootloader (UM3234, boot context "authStatus": 0 nothing
+// checked, 1 failed, 2 succeeded), from the context the ROM leaves at 0x34100000 -- memory
+// the stub later copies itself over -- into a BSEC scratch register, which keeps it until the
+// next cold boot, for the firmware to read: 'OM' in the top half, the status in the bottom.
+// With the key-table hash in fuse words 160-167, 2 is the proof that the bootloader is signed
+// by a key of that table: what `flash lockdown` reads before it makes the ROM enforce it.
+#define ROM_AUTH_STATUS     (0x34100000U + 0x34U)
+#define BOOT_NOTE_TAG       (0x4F4D0000U)
+
+void port_boot_note(void) {
+    LL_APB4_GRP2_EnableClock(LL_APB4_GRP2_PERIPH_BSEC);
+    BSEC->SCRATCHRx[0] = BOOT_NOTE_TAG | (*(volatile uint32_t *) ROM_AUTH_STATUS & 0xFFFFU);
+}
+
+// Debug stays open on a closed chip ([ota].debug = "open"): the boot ROM closes it there and
+// leaves the decision to signed code, which may reopen it once per power cycle (RM0486 4.3.11;
+// these are the values the ROM itself writes on a chip it leaves open). Burning the debug_lock
+// fuse makes both writes do nothing.
+void port_debug_open(void) {
+    LL_APB4_GRP2_EnableClock(LL_APB4_GRP2_PERIPH_BSEC);
+    BSEC->DBGCR = 0xB4B4B400U;
+    BSEC->AP_UNLOCK = 0xB4U;
+}
+#endif
+
+#if defined(STM32N6) && !defined(STUB_SECURE_BOOT_FORCE)
+
+#define RELOAD_ERRORS       (BSEC_OTPSR_DISTURBF | BSEC_OTPSR_DEDF | BSEC_OTPSR_AMEF)
+#define RELOAD_SPINS        (1000000U)
+
+// Reload fuse word w and read it into *value; false when it cannot be read.
+static bool fuse_word(uint32_t w, uint32_t *value) {
+    if (BSEC->SRLOCKx[w / 32U] & (1U << (w % 32U))) {
+        return false;
+    }
+    // A reload: the word's address with PROG and PPLOCK clear (a set PROG would program it).
+    BSEC->OTPCR = (BSEC->OTPCR & ~(BSEC_OTPCR_PPLOCK | BSEC_OTPCR_PROG | BSEC_OTPCR_ADDR)) | w;
+    for (uint32_t n = 0; BSEC->OTPSR & BSEC_OTPSR_BUSY; n++) {
+        if (n == RELOAD_SPINS) {
+            return false;
+        }
+    }
+    if (BSEC->OTPSR & RELOAD_ERRORS) {
+        return false;
+    }
+    *value = BSEC->FVRw[w];
+    return true;
+}
+
+bool port_secure_boot(void) {
+    LL_APB4_GRP2_EnableClock(LL_APB4_GRP2_PERIPH_BSEC);
+    uint32_t v;
+    if (!fuse_word(18, &v) || (v & 0xFU)) {
+        return true;
+    }
+    for (uint32_t w = 160; w < 168; w++) {
+        if (!fuse_word(w, &v) || v) {
+            return true;
+        }
+    }
+    return false;
+}
+#endif

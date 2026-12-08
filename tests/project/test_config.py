@@ -256,3 +256,14 @@ def test_secure_boot_is_left_to_the_fuses_unless_forced():
     for bad in ('"never"', "true", "1"):
         with pytest.raises(ProjectError, match="secure_boot"):
             cfg.parse_config('[product]\n' + base + "secure_boot = %s\n" % bad, "p")
+
+
+def test_debug_stays_as_the_chip_leaves_it_unless_opened():
+    """A closed N6 boots with debug shut; "open" has the bootloader open it again, for bring-up
+    with a probe. Anything else is refused."""
+    base = 'name = "p"\n[targets]\nboards = ["OPENMV_N6"]\n[ota]\nenabled = true\n'
+    assert cfg.parse_config('[product]\n' + base, "p").debug == "closed"
+    assert cfg.parse_config('[product]\n' + base + 'debug = "open"\n', "p").debug == "open"
+    for bad in ('"on"', "true", "1"):
+        with pytest.raises(ProjectError, match=r"\[ota\]\.debug"):
+            cfg.parse_config('[product]\n' + base + "debug = %s\n" % bad, "p")

@@ -98,6 +98,17 @@ def test_build_stub_forces_the_secure_path_only_when_the_project_says_always(mak
     assert "SECURE_BOOT_FORCE=1" in calls[-1]["args"]
 
 
+def test_the_bootloader_check_opens_debug_only_when_the_project_says_open(make_project, monkeypatch):
+    calls = _fake_make(monkeypatch)
+    root, repo, _app = make_project(ota=True)
+    stub_mod.build_stub(root, firmware=repo)
+    assert not any(a.startswith("BOOT_DEBUG_OPEN") for a in calls[-1]["args"])
+    cfg = root / "openmv-ota.toml"
+    cfg.write_text(cfg.read_text().replace("[ota]\n", '[ota]\ndebug = "open"\n'))
+    stub_mod.build_stub(root, firmware=repo)
+    assert "BOOT_DEBUG_OPEN=1" in calls[-1]["args"]
+
+
 def test_build_stub_honours_output_and_board_filters(make_project, monkeypatch):
     _fake_make(monkeypatch)
     root, repo, _app = make_project(ota=True)
@@ -296,3 +307,61 @@ def test_the_stub_parks_the_cortex_m4_on_every_h747_board_and_only_there():
     assert "NVIC_SystemReset();" in body                                   # this boot's M4 runs
     init = port.split("int port_init(void) {", 1)[1]
     assert init.index("park_cm4();") < init.index("for (size_t i = 0; i < STUB_PINS_COUNT")
+
+
+def _boot_make(monkeypatch, *, produce=True):
+    """make for the bootloader's check: record the args and keys header, drop boot_verify.o."""
+    calls: list[dict] = []
+
+    def fake(args):
+        kv = dict(a.split("=", 1) for a in args if "=" in a)
+        kv["args"] = list(args)
+        kv["header"] = (Path(kv["KEYS_DIR"]) / stub_mod.KEYS_HEADER).read_text()
+        calls.append(kv)
+        if produce:
+            Path(kv["BUILD"]).mkdir(parents=True)
+            (Path(kv["BUILD"]) / "boot_verify.o").write_bytes(b"\x7fELF check")
+
+    monkeypatch.setattr(stub_mod, "_run_make", fake)
+    return calls
+
+
+def test_build_boot_verify_builds_the_check_with_the_stubs_trust(make_project, monkeypatch, tmp_path):
+    """The bootloader's check is built from the stub's sources with the stub's keys header and
+    the stub's make arguments, so the two can never trust different roots."""
+    from openmv_ota.project.project import load_project
+    calls = _boot_make(monkeypatch)
+    root, repo, _app = make_project(ota=True)
+    p = load_project(root, firmware=repo)
+    out = stub_mod.build_boot_verify(p, "OPENMV_N6", tmp_path / "check.o", 3)
+    assert out == tmp_path / "check.o" and out.read_bytes() == b"\x7fELF check"
+    [c] = calls
+    assert c["args"][-1] == "boot_verify" and c["BOARD"] == "OPENMV_N6" and "-j3" in c["args"]
+    assert "#define STUB_ROOT_KEY_COUNT" in c["header"]
+    assert not Path(c["KEYS_DIR"]).exists()                   # its scratch is gone
+    stub_calls = _fake_make(monkeypatch)
+    stub_mod.build_stub(root, firmware=repo)
+    assert stub_calls[0]["header"] == c["header"]             # the stub bakes the same trust
+
+
+def test_build_boot_verify_needs_root_keys_and_an_object(make_project, monkeypatch, tmp_path):
+    from openmv_ota.project.project import ProjectPaths, load_project
+    _boot_make(monkeypatch, produce=False)
+    root, repo, _app = make_project(ota=True)
+    p = load_project(root, firmware=repo)
+    with pytest.raises(BuildError, match="produced no boot_verify.o for OPENMV_N6"):
+        stub_mod.build_boot_verify(p, "OPENMV_N6", tmp_path / "check.o", 1)
+    ProjectPaths(root).root_keys.unlink()
+    with pytest.raises(BuildError, match="root_keys"):
+        stub_mod.build_boot_verify(p, "OPENMV_N6", tmp_path / "check.o", 1)
+
+
+def test_boot_magic_needs_both_halves(monkeypatch, tmp_path):
+    d = tmp_path / "boards" / "X"
+    d.mkdir(parents=True)
+    (d / "stub_config.h").write_text("#define STUB_BOOT_MAGIC_ADDR        0x10\n")
+    monkeypatch.setattr(stub_mod, "STUB_DIR", tmp_path)
+    with pytest.raises(BuildError, match="STUB_BOOT_MAGIC_ADDR but no STUB_BOOT_MAGIC_VALUE"):
+        stub_mod.boot_magic("X")
+    (d / "stub_config.h").write_text("#define STUB_BOOT_MAGIC_ADDR (0x10U)\n#define STUB_BOOT_MAGIC_VALUE 7\n")
+    assert stub_mod.boot_magic("X") == (0x10, 7)

@@ -168,6 +168,9 @@ def make_firmware(tmp_path):
                      "OPENMV_RT1060": "OMV_FIRM_BASE=0x60000000\nOMV_FIRM_ADDR=0x60000000\n"}
         for b in ("ARDUINO_PORTENTA_H7", "ARDUINO_GIGA", "ARDUINO_NICLA_VISION"):
             firm_addr[b] = "OMV_FIRM_ADDR=0x08040000\n"
+        (repo / "boot" / "include").mkdir(parents=True)
+        (repo / "boot" / "include" / "header.h").write_text(
+            "#ifndef OMV_BOOT_MAGIC_VALUE\n#define OMV_BOOT_MAGIC_VALUE            (0xB00710AD)\n#endif\n")
         for board, content in (("OPENMV_N6", N6_BOARD), ("OPENMV_AE3", AE3_BOARD),
                                ("OPENMV_RT1060", RT_BOARD),
                                ("OPENMV2", H7_BOARD),
@@ -178,6 +181,8 @@ def make_firmware(tmp_path):
             d = repo / "boards" / board
             d.mkdir(parents=True)
             (d / "board_config.h").write_text(content)
+            if board == "OPENMV_N6":     # where its bootloader is asked for DFU (stub/boot_verify.c)
+                (d / "boot_config.h").write_text("#define OMV_BOOT_MAGIC_ADDR         (0x3401FFFCU)\n")
             (d / "board_config.mk").write_text(
                 "PORT=%s\n" % {"OPENMV_AE3": "alif", "OPENMV_RT1060": "mimxrt"}.get(board, "stm32")
                 + firm_addr.get(board, ""))

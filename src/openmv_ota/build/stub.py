@@ -190,31 +190,81 @@ def _product_id(p, name: str) -> int:
     return int(bid) if bid is not None else derive_product_id(p.config.name, name)
 
 
+def _make_args(p, name: str, roots, tmp: Path, jobs) -> list[str]:
+    """Write the stub's keys header into ``tmp`` and return the make arguments that build the
+    stub's sources for ``name`` there (into ``tmp/build``), as the project sets them."""
+    (tmp / KEYS_HEADER).write_text(
+        stub_keys_header(roots, _product_id(p, name), p.config.max_attempts), encoding="utf-8")
+    args = [
+        "-C", str(STUB_DIR),
+        "OMV_DIR=%s" % p.firmware_path,
+        "BOARD=%s" % name,
+        "KEYS_DIR=%s" % tmp,
+        "BUILD=%s" % (tmp / "build"),
+        "-j%d" % (jobs or os.cpu_count() or 1),
+    ]
+    # The firmware's own Makefile puts the SDK toolchain on its PATH; the stub's does
+    # not, so name it -- the project's SDK is the toolchain the firmware was built with.
+    if p.config.secure_boot == "always":
+        args.append("SECURE_BOOT_FORCE=1")
+    if p.config.debug == "open":                 # the bootloader's check opens debug again
+        args.append("BOOT_DEBUG_OPEN=1")
+    cross = _cross_compile(p.sdk_home)
+    if cross is not None:
+        args.append("CROSS_COMPILE=%s" % cross)
+    return args
+
+
+_BOOT_MAGIC_RE = re.compile(
+    r"(?m)^[ \t]*#define[ \t]+STUB_BOOT_(MAGIC_ADDR|MAGIC_VALUE)[ \t]+\(?(0[xX][0-9A-Fa-f]+|\d+)[uU]?\)?")
+
+
+def boot_magic(name: str) -> tuple[int, int] | None:
+    """``(address, value)`` of the bootloader's "stay in DFU" request as the board's stub config
+    mirrors it (``STUB_BOOT_MAGIC_ADDR``, ``STUB_BOOT_MAGIC_VALUE``): the board's bootloader
+    checks its stub (``common/boot_verify.c``). None on a board whose bootloader does not."""
+    try:
+        text = (STUB_DIR / "boards" / name / "stub_config.h").read_text(encoding="utf-8")
+    except OSError:
+        return None
+    found = {k: int(v, 0) for k, v in _BOOT_MAGIC_RE.findall(text)}
+    if "MAGIC_ADDR" not in found:
+        return None
+    if "MAGIC_VALUE" not in found:
+        raise BuildError("stub/boards/%s/stub_config.h has STUB_BOOT_MAGIC_ADDR but no "
+                         "STUB_BOOT_MAGIC_VALUE" % name)
+    return found["MAGIC_ADDR"], found["MAGIC_VALUE"]
+
+
+def build_boot_verify(p, name: str, dest: Path, jobs) -> Path:
+    """The bootloader's check of the stub (``common/boot_verify.c``) for ``name``: one object,
+    written to ``dest``, built with the roots, product id and secure-boot setting the stub is
+    built with, for ``build firmware`` to link into the bootloader."""
+    from openmv_ota.ota.errors import OtaError
+    from openmv_ota.ota.keys import read_root_keys
+    try:
+        roots = read_root_keys(ProjectPaths(p.root).root_keys)
+    except OtaError as e:
+        raise BuildError(str(e)) from None
+    tmp = Path(tempfile.mkdtemp(prefix="openmv-ota-bootcheck-"))
+    try:
+        _run_make(_make_args(p, name, roots, tmp, jobs) + ["boot_verify"])
+        built = tmp / "build" / "boot_verify.o"
+        if not built.is_file():
+            raise BuildError("the stub build produced no boot_verify.o for %s" % name)
+        shutil.copyfile(built, dest)
+        return dest
+    finally:
+        shutil.rmtree(tmp, ignore_errors=True)
+
+
 def _build_one(p, name: str, roots, out_dir: Path, jobs, signer) -> StubResult:
     from openmv_ota.ota import stub_footer
     from openmv_ota.ota.errors import OtaError
     tmp = Path(tempfile.mkdtemp(prefix="openmv-ota-stub-"))
     try:
-        (tmp / KEYS_HEADER).write_text(
-            stub_keys_header(roots, _product_id(p, name), p.config.max_attempts),
-            encoding="utf-8")
         build = tmp / "build"
-        args = [
-            "-C", str(STUB_DIR),
-            "OMV_DIR=%s" % p.firmware_path,
-            "BOARD=%s" % name,
-            "KEYS_DIR=%s" % tmp,
-            "BUILD=%s" % build,
-            "-j%d" % (jobs or os.cpu_count() or 1),
-        ]
-        # The firmware's own Makefile puts the SDK toolchain on its PATH; the stub's does
-        # not, so name it -- the project's SDK is the toolchain the firmware was built with.
-        if p.config.secure_boot == "always":
-            args.append("SECURE_BOOT_FORCE=1")
-        cross = _cross_compile(p.sdk_home)
-        if cross is not None:
-            args.append("CROSS_COMPILE=%s" % cross)
-        _run_make(args)
+        _run_make(_make_args(p, name, roots, tmp, jobs))
         built = build / "stub.bin"
         if not built.is_file():
             raise BuildError("stub build produced no stub.bin for %s" % name)

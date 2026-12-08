@@ -58,6 +58,21 @@ def find_cubeprog(sdk_home: Path | None = None) -> str:
                      % name)
 
 
+def find_signing_tool(sdk_home: Path | None = None) -> str:
+    """Resolve STM32 Signing Tool's CLI (``<sdk_home>/stcubeprog/bin/STM32_SigningTool_CLI``,
+    else PATH) -- what signs the N6 bootloader for the boot ROM."""
+    name = "STM32_SigningTool_CLI"
+    if sdk_home is not None:
+        cand = Path(sdk_home) / "stcubeprog" / "bin" / name
+        if cand.exists():
+            return str(cand)
+    found = shutil.which(name)
+    if found:
+        return found
+    raise FlashError("%s not found -- it ships in the SDK's stcubeprog/bin; pass --sdk-home"
+                     % name)
+
+
 def find_alif_toolkit(project: Path | str, rel: str) -> str:
     """Locate the openmv-vendored Alif Security Toolkit (a submodule of the firmware tree):
     the board's ``rel`` path (``tools/alif/toolkit``), else micropython's copy."""
