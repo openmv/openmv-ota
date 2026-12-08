@@ -19,7 +19,7 @@ from openmv_ota.flash import lockdown as L
 from openmv_ota.flash import lockdown_rt as R
 from openmv_ota.flash.errors import FlashError
 
-O = R.OCOTP
+OC = R.OCOTP
 TABLE = bytes([0xD7, 0x00, 0x14, 0x40]) + bytes([0xE1, 0x00, 0x10, 0x21]) + bytes(range(12))
 WORDS = [0x0A76F56C, 0x847707DB, 0xC1246CCC, 0xF5D1A7A7, 0xA8D0FEEF, 0x5A782AE2, 0xC5B8BC82, 0x979DB3F5]
 
@@ -64,12 +64,12 @@ class RtChip:
     def __getitem__(self, addr):
         if 0x60000000 <= addr < 0x60000000 + len(self.flash):
             v = struct.unpack_from("<I", self.flash, addr - 0x60000000)[0]
-        elif addr == O:
+        elif addr == OC:
             v = self.ctrl
-        elif addr == O + 0x10:
+        elif addr == OC + 0x10:
             v = self.timing
-        elif O + 0x400 <= addr < O + 0x800:
-            v = self.shadows.get((addr - O - 0x400) // 0x10, 0)
+        elif OC + 0x400 <= addr < OC + 0x800:
+            v = self.shadows.get((addr - OC - 0x400) // 0x10, 0)
         elif addr == R.CCM_CBCDR:
             v = 3 << 8                                       # IPG = AHB / 4
         elif addr == R.CCM_CCGR2:
@@ -84,16 +84,16 @@ class RtChip:
 
     def __setitem__(self, addr, value):
         value &= 0xFFFFFFFF
-        if addr == O + 0x4:                                  # CTRL_SET
+        if addr == OC + 0x4:                                  # CTRL_SET
             if value & 0x400:
                 self.shadows = dict(self.fuses)
             else:
                 self.ctrl |= value
-        elif addr == O + 0x8:                                # CTRL_CLR
+        elif addr == OC + 0x8:                                # CTRL_CLR
             self.ctrl &= ~value
-        elif addr == O + 0x10:
+        elif addr == OC + 0x10:
             self.timing = value
-        elif addr == O + 0x20:                               # DATA: the burn
+        elif addr == OC + 0x20:                               # DATA: the burn
             w = self.ctrl & 0x3F
             assert self.ctrl >> 16 == 0x3E77, "no write unlock key"
             assert self.timing & 0xFFF == 1531, "not the programming strobe for 150 MHz"
