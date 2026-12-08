@@ -442,7 +442,7 @@ closes: HAB checks the bootloader on an open chip too, and the bootloader keeps 
 |---|---|
 | `--step status` | Reads only: the SRK words (0x18-0x1F), word 6 (HAB closed, boot from fuses, the debug fuses), HAB's verdict this boot, and the SRK table in the bootloader's signature. |
 | `--step hash` | Burns the SRK words still blank and reads them back, then resets the camera and wants HAB to have verified its bootloader against them, with no event. |
-| `--step close` | Burns SEC_CONFIG[1] (word 6 bit 1), only after a boot HAB verified: from the next reset the ROM runs only a bootloader the SRK table signs. |
+| `--step close` | Burns SEC_CONFIG[1] (word 6 bit 1), only after a boot HAB verified: from the next boot the ROM runs only a bootloader the SRK table signs. |
 
 ```
 $ openmv-ota flash lockdown -b OPENMV_RT1060 --step status
@@ -455,6 +455,11 @@ camera 9d7b4061d7210e0c
   SRK revoked            0x0
   debug                  open
 ```
+
+After `close`, unplug the camera and plug it back in. A closed RT1062 puts its SNVS in the
+secure state at every boot, and treats an active debug port as a security violation: once a
+probe has touched the chip, even to read it, the next boot fails until a power cycle, and the
+camera comes up in the ROM's serial downloader instead. Power it off and on and it boots.
 
 | Option | |
 |---|---|

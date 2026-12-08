@@ -446,6 +446,13 @@ and the romfs answered, reads of RAM, the filesystem and the fuse controller, bo
 `call`, `execute` and `fill-memory` were refused (kStatus_SecurityViolation); `flash firmware
 --in-bootloader` then wrote the good stub through it, and the camera booted.
 
+The same chip was then closed (2026-12-08: the SRK hash burned, then SEC_CONFIG[1], debug
+fuses untouched). Its first boot after `close` ended in the ROM's serial downloader: HAB logged
+an SNVS engine failure at its entry, because a probe had been used on the chip since power-on.
+After a power cycle with no probe the ROM ran the HAB-signed bootloader, the bootloader the
+stub and the stub the firmware; HAB reported success, closed configuration, trusted state, no
+event; and `flash firmware` through the bootloader wrote new firmware that booted.
+
 ## Stub algorithm
 
 1. Read both slots' trailers; parse; verify certificate + signature; check product

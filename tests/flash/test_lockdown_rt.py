@@ -299,7 +299,8 @@ def test_run_hash_proves_the_burned_hash_then_close(rt_camera, capsys):
     assert "HAB verified the bootloader against the burned SRK hash" in out
     assert any(a[-1] == "import machine; machine.reset()" for a in calls)
     assert L.run(root, "OPENMV_RT1060", "close", confirm="9d7b") == 0
-    assert "HAB is closed from the next reset" in capsys.readouterr().out and chip.fuses[6] & 0x2
+    out = capsys.readouterr().out
+    assert "HAB is closed from the next boot" in out and "plug it back in" in out and chip.fuses[6] & 0x2
 
 
 def test_run_hash_stops_when_hab_refuses_the_burned_hash(rt_camera):

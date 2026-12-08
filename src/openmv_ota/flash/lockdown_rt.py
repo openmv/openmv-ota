@@ -12,8 +12,13 @@ anything closes.
             HAB's verdict on its bootloader to be a success with no event. The words are not
             locked: NXP documents no SRK lock bit on the RT1062.
 ``close``   Burns SEC_CONFIG[1]. Only with this boot's verdict a success, the SRK words this
-            project's and the boot-from-fuses bit set. From the next reset the ROM runs only a
+            project's and the boot-from-fuses bit set. From the next boot the ROM runs only a
             bootloader the SRK table signs.
+
+A closed chip puts the SNVS in its secure state at every boot, and an active debug port is a
+security violation there: after a probe has been used on the chip, even only to read it, the
+next boot fails (HAB logs an SNVS engine failure at its entry, and the ROM falls back to the
+serial downloader) until the chip is power cycled. Measured on the RT1062 secure node.
 
 The fuse controller is driven as the boot stub drives it for its own key (ports/mimxrt/
 fuse_key.c): its timing from the IPG clock, the write unlock key, a shadow reload after each

@@ -19,9 +19,9 @@ file's own history has the longer design notes behind each line.
   Pure Thermal and AE3; the N6 seals its keys to the chip). In place: the bootloaders check
   the stub (N6, RT1062), the ROM keys and signed bootloaders (`project keys rom`), and
   `flash lockdown` (N6, RT1062). Left:
-  - Close a chip end to end: an N6 (only a closed chip proves the hash; the secure node's N6
-    has a hash in the wrong word order and is swapped for a fresh one), an RT1062 (the secure
-    node's SRK hash is burned and HAB-verified; SEC_CONFIG[1] is the step left).
+  - Close an N6 end to end (only a closed chip proves the hash; the secure node's N6 has a
+    hash in the wrong word order and is swapped for a fresh one). The RT1062 secure node is
+    closed and boots the signed chain.
   - A closed RT1062's recovery over the ROM's serial download takes only a HAB-signed RAM
     flashloader: sign our filtered flashloader for it (the stock one has no command filter,
     so signing it would open the chip), with the filter letting through the two commands the

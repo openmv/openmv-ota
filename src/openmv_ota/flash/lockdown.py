@@ -277,8 +277,10 @@ def run(root, board: str, step: str, *, serial: str | None = None, mpremote: str
               "--step close is next.")
         return 0
     if rt:
-        print("SEC_CONFIG[1] burned: HAB is closed from the next reset, and the boot ROM runs only "
-              "a bootloader this project's SRK table signs.")
+        print("SEC_CONFIG[1] burned: HAB is closed from the next boot, and the boot ROM runs only "
+              "a bootloader this project's SRK table signs. Unplug the camera and plug it back "
+              "in: a closed chip whose debug port has been used since power-on (a probe) fails "
+              "that boot until a power cycle.")
         return 0
     print("life cycle burned: unplug the camera and plug it back in. From then on its boot ROM "
           "runs only a bootloader this project's ROM table signs.")
