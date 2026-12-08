@@ -993,6 +993,79 @@ def test_n6_ota_build_relinks_the_firmware_for_the_boot_stub(make_project, monke
     assert src_h.read_text() == before
 
 
+def _overlay_spy(monkeypatch):
+    """Stand in for the firmware's make, keeping what the overlay and the wrapper dir held."""
+    fake = _fake_make(["bin/firmware.bin"])
+    monkeypatch.setattr(fw, "_ensure_mpy_cross", lambda repo: None)
+    seen = {}
+
+    def spy(repo_, args):
+        if "clean" not in args:
+            overlay = Path(next(a.split("=", 1)[1] for a in args
+                                if a.startswith("OMV_BOARD_CONFIG_DIR=")))
+            seen["h"] = (overlay / "board_config.h").read_text()
+            seen["mk"] = (overlay / "board_config.mk").read_text()
+            seen["tmp"] = {f.name: f.read_bytes() for f in overlay.parent.iterdir() if f.is_file()}
+        return fake(repo_, args)
+    monkeypatch.setattr(fw, "_run_make", spy)
+    return seen
+
+
+def test_the_n6_bootloader_checks_the_stub_before_it_jumps(make_project, monkeypatch):
+    """The bootloader an N6 OTA build makes calls the stub check (stub/common/boot_verify.c)
+    instead of jumping: built with the project's roots, linked from the overlay's board_config.h
+    (only the bootloader's link script defines both guards, once), and the jump target turned
+    into the call -- after the relink's own redefinition, so this one wins."""
+    from openmv_ota.build import stub as stub_mod
+    made = []
+    real = stub_mod._run_make
+    monkeypatch.setattr(stub_mod, "_run_make", lambda args: (made.append(list(args)), real(args)))
+    seen = _overlay_spy(monkeypatch)
+    root, repo, _app = make_project(ota=True)
+    fw.build_firmware(root, firmware=repo, keep_build_dir=False)
+    [check] = [a for a in made if "boot_verify" in a]
+    assert "BOARD=OPENMV_N6" in check and check[:2] == ["-C", str(stub_mod.STUB_DIR)]
+    assert seen["tmp"]["boot_verify.o"] == b"\x7fELF boot check"
+    assert seen["tmp"]["omv_ota_boot.h"].endswith(b"uint32_t omv_ota_boot_check(void);\n")
+    obj = next(line for line in seen["h"].splitlines() if line.startswith("INPUT("))
+    assert obj.endswith("/boot_verify.o)")
+    assert ("#if defined(LINKER_SCRIPT) && defined(BOOTLOADER) && !defined(OMV_OTA_BOOT_CHECK)\n"
+            "#define OMV_OTA_BOOT_CHECK\n" + obj + "\n#endif\n") in seen["h"]
+    relink = seen["mk"].index("-DOMV_BOOT_JUMP=0x70080000")
+    call = seen["mk"].index("'-DOMV_BOOT_JUMP=(omv_ota_boot_check())'")
+    assert relink < call
+    assert "OMV_BOOT_CFLAGS += -include " in seen["mk"][relink:]
+
+
+def test_a_bootloader_without_the_checks_dfu_request_is_refused(tmp_path):
+    """The check asks the bootloader for DFU the way the tree's bootloader listens; a tree that
+    moved the request would loop on a stub it refuses, so the build stops first."""
+    overlay, repo = tmp_path / "board", tmp_path / "fw"
+    overlay.mkdir()
+    (repo / "boot" / "include").mkdir(parents=True)
+    (overlay / "boot_config.h").write_text("#define OMV_BOOT_MAGIC_ADDR (0x3401FFF8U)\n")
+    (repo / "boot" / "include" / "header.h").write_text("#define OMV_BOOT_MAGIC_VALUE (0xB00710AD)\n")
+    with pytest.raises(BuildError, match=r"asks for DFU with 0xb00710ad at 0x3401fff8.*written for "
+                                         r"0xb00710ad at 0x3401fffc"):
+        fw._bootloader_checks_stub(None, repo, "OPENMV_N6", overlay, tmp_path, 1)
+    (overlay / "boot_config.h").unlink()
+    (repo / "boot" / "include" / "header.h").write_text("// moved\n")
+    with pytest.raises(BuildError, match="asks for DFU with nothing at nothing"):
+        fw._bootloader_checks_stub(None, repo, "OPENMV_N6", overlay, tmp_path, 1)
+
+
+def test_a_stub_board_without_the_check_keeps_its_plain_jump(tmp_path):
+    """No STUB_BOOT_MAGIC_ADDR in a board's stub config: its bootloader jumps as it always has."""
+    overlay = tmp_path / "board"
+    overlay.mkdir()
+    (overlay / "board_config.mk").write_text("PORT=stm32\n")
+    (overlay / "board_config.h").write_text("#define X 1\n")
+    fw._bootloader_checks_stub(None, tmp_path, "OPENMV4P", overlay, tmp_path, 1)
+    assert (overlay / "board_config.mk").read_text() == "PORT=stm32\n"
+    assert (overlay / "board_config.h").read_text() == "#define X 1\n"
+    assert sorted(f.name for f in tmp_path.iterdir()) == ["board"]
+
+
 def test_ae3_ota_build_relinks_the_hp_core_behind_the_stub(make_project, monkeypatch):
     """The AE3 spells its text windows OMV_FLASH_ORIGIN / OMV_FLASH_LENGTH, once per core: the
     relink moves the one that starts where the stub goes (the HP core's) and leaves the HE

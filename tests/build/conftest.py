@@ -107,5 +107,8 @@ def _fake_stub_make(request, monkeypatch):
     def fake(args):
         kv = dict(a.split("=", 1) for a in args if "=" in a)
         Path(kv["BUILD"]).mkdir(parents=True, exist_ok=True)
+        if "boot_verify" in args:       # the bootloader's check of the stub (an N6 firmware)
+            (Path(kv["BUILD"]) / "boot_verify.o").write_bytes(b"\x7fELF boot check")
+            return
         (Path(kv["BUILD"]) / "stub.bin").write_bytes(b"STUB" * 64)
     monkeypatch.setattr(stub_mod, "_run_make", fake)

@@ -6,6 +6,26 @@ follow [Semantic Versioning](https://semver.org/spec/v2.0.0.html).
 
 ## [Unreleased]
 
+### Added
+
+- **On an N6 with a secure boot key, the bootloader runs only a stub sealed under the
+  project's roots.** The bootloader `build firmware` makes for the N6 checks the boot stub's
+  footer before it jumps to it: a factory certificate from one of the project's roots, the
+  certified key's signature, this product, a stub no older than the one built with it, and
+  code that hashes to what the footer names. A stub that fails stays unrun: the bootloader
+  waits in DFU until one that verifies is flashed. The firmware tree is not edited (the board
+  overlay adds the check to the bootloader's link). A chip without a secure boot key boots
+  as before; `[ota].secure_boot = "always"` turns the check on for a bench.
+
+### Fixed
+
+- **The N6 stub's secure boot gate read its fuses without reloading them.** Fuse words 18
+  and 160-167 are not shadowed: their register holds the word only after a reload from the
+  fuse array, and the read clears it. The stub read them directly, always saw 0, and would
+  have treated a fused chip as open. Each word is now reloaded just before it is read, and
+  one that cannot be reloaded counts as set. No chip has been fused, so no camera was
+  exposed.
+
 ## [1.0.14] - 2026-12-07
 
 ### Added
