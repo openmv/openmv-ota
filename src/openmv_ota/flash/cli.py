@@ -107,6 +107,21 @@ def register(flash_parser: argparse.ArgumentParser):
     p_rd.add_argument("--to", required=True, metavar="FILE", help="the file to write the bytes to")
     p_rd.set_defaults(func=cmd_read, _command="flash read")
 
+    p_ld = sub.add_parser("lockdown", help="close a camera's boot chain with fuses, one step at "
+                                           "a time (OPENMV_N6): status, hash, close")
+    p_ld.add_argument("project", nargs="?", default=".", help="project directory (default: .)")
+    p_ld.add_argument("-b", "--board", required=True, metavar="NAME", help="the board (OPENMV_N6)")
+    p_ld.add_argument("--step", required=True, choices=("status", "hash", "close"),
+                      help="status: read only. hash: burn the ROM key table's hash (fuse words "
+                           "160-167). close: make the boot ROM enforce it")
+    p_ld.add_argument("--confirm", metavar="UID",
+                      help="the camera's unique id, as --step status prints it: what a burning "
+                           "step needs, because nothing burned comes back")
+    p_ld.add_argument("--serial", metavar="SN",
+                      help="USB serial number of the camera (when several are attached)")
+    p_ld.add_argument("--mpremote", help="path to mpremote (default: python -m mpremote)")
+    p_ld.set_defaults(func=cmd_lockdown, _command="flash lockdown")
+
     p_ls = sub.add_parser("list", help="list connected boards and the state each is in")
     p_ls.add_argument("project", nargs="?", default=".",
                       help="project directory whose SDK tools to use (default: .; outside a "
@@ -312,6 +327,16 @@ def cmd_read(args: argparse.Namespace) -> int:
         print("error: %s" % e, file=sys.stderr)
         return e.exit_code
     return _report(args, steps)
+
+
+def cmd_lockdown(args: argparse.Namespace) -> int:
+    from . import lockdown
+    try:
+        return lockdown.run(Path(args.project), args.board, args.step, serial=args.serial,
+                            mpremote=args.mpremote, confirm=args.confirm)
+    except FlashError as e:
+        print("error: %s" % e, file=sys.stderr)
+        return e.exit_code
 
 
 def cmd_bootloader(args: argparse.Namespace) -> int:

@@ -20,8 +20,35 @@
 #include "stub.h"
 #include "port.h"
 
-#if defined(STM32N6) && !defined(STUB_SECURE_BOOT_FORCE)
+#if defined(STM32N6)
 #include "stm32n6xx_ll_bus.h"
+
+// The boot ROM's verdict on the bootloader (UM3234, boot context "authStatus": 0 nothing
+// checked, 1 failed, 2 succeeded), from the context the ROM leaves at 0x34100000 -- memory
+// the stub later copies itself over -- into a BSEC scratch register, which keeps it until the
+// next cold boot, for the firmware to read: 'OM' in the top half, the status in the bottom.
+// With the key-table hash in fuse words 160-167, 2 is the proof that the bootloader is signed
+// by a key of that table: what `flash lockdown` reads before it makes the ROM enforce it.
+#define ROM_AUTH_STATUS     (0x34100000U + 0x34U)
+#define BOOT_NOTE_TAG       (0x4F4D0000U)
+
+void port_boot_note(void) {
+    LL_APB4_GRP2_EnableClock(LL_APB4_GRP2_PERIPH_BSEC);
+    BSEC->SCRATCHRx[0] = BOOT_NOTE_TAG | (*(volatile uint32_t *) ROM_AUTH_STATUS & 0xFFFFU);
+}
+
+// Debug stays open on a closed chip ([ota].debug = "open"): the boot ROM closes it there and
+// leaves the decision to signed code, which may reopen it once per power cycle (RM0486 4.3.11;
+// these are the values the ROM itself writes on a chip it leaves open). Burning the debug_lock
+// fuse makes both writes do nothing.
+void port_debug_open(void) {
+    LL_APB4_GRP2_EnableClock(LL_APB4_GRP2_PERIPH_BSEC);
+    BSEC->DBGCR = 0xB4B4B400U;
+    BSEC->AP_UNLOCK = 0xB4U;
+}
+#endif
+
+#if defined(STM32N6) && !defined(STUB_SECURE_BOOT_FORCE)
 
 #define RELOAD_ERRORS       (BSEC_OTPSR_DISTURBF | BSEC_OTPSR_DEDF | BSEC_OTPSR_AMEF)
 #define RELOAD_SPINS        (1000000U)

@@ -55,6 +55,11 @@ class OtaConfig:
     # board whose stub can read them. "always": every board does, fuses or not -- for a bench
     # that cannot burn them.
     secure_boot: str = "fuses"
+    # Debug on a closed chip. "closed": as the chip's maker leaves it -- a closed N6 boots with
+    # its debug port shut. "open": the bootloader opens it again on every boot, for bringing a
+    # closed chip up with a probe still attached; the chip's debug-lock fuse, the last step of
+    # a lockdown, overrides it.
+    debug: str = "closed"
     # PLATFORM MODE. A fleet whose cameras are built with product_id 0 can move them
     # between product lines, so their images cannot be ordered by a per-product version
     # -- they are ordered by the account's publish counter, which every build has to take
@@ -112,6 +117,14 @@ def _max_attempts(ota: dict) -> int:
     return value
 
 
+def _debug(ota: dict) -> str:
+    """``[ota].debug``, validated: ``closed`` (the default) or ``open``."""
+    value = ota.get("debug", "closed")
+    if value not in ("closed", "open"):
+        raise ProjectError('[ota].debug must be "closed" or "open", got %r' % (value,))
+    return value
+
+
 def _secure_boot(ota: dict) -> str:
     """``[ota].secure_boot``, validated: ``fuses`` (the default) or ``always``."""
     value = ota.get("secure_boot", "fuses")
@@ -147,6 +160,7 @@ def parse_config(text: str, default_name: str) -> OtaConfig:
         single_image=bool(ota.get("single_image", False)),
         max_attempts=_max_attempts(ota),
         secure_boot=_secure_boot(ota),
+        debug=_debug(ota),
         platform=bool(ota.get("platform", False)),
         per_camera_encryption=bool(ota.get("per_camera_encryption", False)),
         keykeeper_pin=str(ota.get("keykeeper_pin") or ""),
@@ -267,6 +281,10 @@ def render_config(
             "#                           for, and the N6 bootloader only a stub sealed under the\n"
             "#                           roots, as they do by themselves on a chip with a secure\n"
             "#                           boot key. For testing that path on a chip without one.\n"
+            "\n"
+            "# debug = \"open\"          # a closed N6 boots with its debug port shut; \"open\" has\n"
+            "#                           the bootloader open it again, for bring-up with a probe.\n"
+            "#                           The chip's debug-lock fuse overrides it.\n"
             "\n"
             "# platform = true         # you build for cameras whose product_id is 0, so they can\n"
             "#                           be moved between product lines. Their images are ordered\n"

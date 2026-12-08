@@ -207,6 +207,8 @@ def _make_args(p, name: str, roots, tmp: Path, jobs) -> list[str]:
     # not, so name it -- the project's SDK is the toolchain the firmware was built with.
     if p.config.secure_boot == "always":
         args.append("SECURE_BOOT_FORCE=1")
+    if p.config.debug == "open":                 # the bootloader's check opens debug again
+        args.append("BOOT_DEBUG_OPEN=1")
     cross = _cross_compile(p.sdk_home)
     if cross is not None:
         args.append("CROSS_COMPILE=%s" % cross)

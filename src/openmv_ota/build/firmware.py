@@ -311,6 +311,8 @@ def _build_one(p, repo: Path, name: str, out_dir: Path, *, jobs, incremental,
         if ota and layout is not None:
             _check_stub_link(repo, name, layout)
         outputs = _collect_outputs(repo, name, out_dir)
+        if ota:
+            _sign_bootloader_for_rom(p, repo, name, out_dir, key_passphrase_file)
         outputs += _copy_wifi_blobs(repo, name, out_dir)
         from . import stub as stub_mod                  # a stub board's firmware ships with its stub
         outputs += stub_mod.build_for_firmware(p, name, out_dir, jobs,
@@ -563,6 +565,30 @@ def _board_overlay(repo: Path, name: str, tmp: Path) -> Path | None:
                              "firmware disagree" % (name, define), exit_code=2)
     cfg.write_text(text, encoding="utf-8")
     return overlay
+
+
+def _sign_bootloader_for_rom(p, repo: Path, name: str, out_dir: Path, key_passphrase_file) -> None:
+    """On a board whose project has a boot ROM key table (``project keys rom create``), put a
+    bootloader signed with ROM key 0 in place of the one the firmware tree's build headed for
+    the ROM unsigned: the one a fused chip runs. A project without a table keeps the tree's."""
+    from openmv_ota.flash.errors import FlashError
+    from openmv_ota.flash.tools import find_signing_tool
+    from openmv_ota.project import secure_boot
+
+    from . import stub as stub_mod
+    try:
+        if secure_boot.read(p.root, name) is None:
+            return
+        tool = find_signing_tool(p.sdk_home)
+        cross = stub_mod._cross_compile(p.sdk_home)
+        secure_boot.sign_bootloader(p.root, name, repo / "build" / name / "bin" / "bootloader.elf",
+                                    out_dir / ("%s-bootloader.bin" % name), tool=tool,
+                                    objcopy=(cross or "arm-none-eabi-") + "objcopy",
+                                    key_passphrase_file=key_passphrase_file)
+    except (ProjectError, FlashError) as e:
+        raise BuildError("%s: %s" % (name, e)) from None
+    except (OSError, subprocess.CalledProcessError) as e:
+        raise BuildError("%s: signing the bootloader for the boot ROM failed: %s" % (name, e)) from None
 
 
 def _define_int(path: Path, name: str) -> int | None:

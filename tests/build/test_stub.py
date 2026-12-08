@@ -98,6 +98,17 @@ def test_build_stub_forces_the_secure_path_only_when_the_project_says_always(mak
     assert "SECURE_BOOT_FORCE=1" in calls[-1]["args"]
 
 
+def test_the_bootloader_check_opens_debug_only_when_the_project_says_open(make_project, monkeypatch):
+    calls = _fake_make(monkeypatch)
+    root, repo, _app = make_project(ota=True)
+    stub_mod.build_stub(root, firmware=repo)
+    assert not any(a.startswith("BOOT_DEBUG_OPEN") for a in calls[-1]["args"])
+    cfg = root / "openmv-ota.toml"
+    cfg.write_text(cfg.read_text().replace("[ota]\n", '[ota]\ndebug = "open"\n'))
+    stub_mod.build_stub(root, firmware=repo)
+    assert "BOOT_DEBUG_OPEN=1" in calls[-1]["args"]
+
+
 def test_build_stub_honours_output_and_board_filters(make_project, monkeypatch):
     _fake_make(monkeypatch)
     root, repo, _app = make_project(ota=True)

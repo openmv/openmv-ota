@@ -220,6 +220,31 @@ def register(project_parser: argparse.ArgumentParser):
     p_kis.add_argument("dir", nargs="?", default=".", help="project directory (default: .)")
     p_kis.set_defaults(func=cmd_issuer_show, _command="project keys issuer show")
 
+    p_krom = keys_sub.add_parser("rom", help="the boot ROM key table: what a fused chip checks "
+                                             "the bootloader against (OPENMV_N6)")
+    krom_sub = p_krom.add_subparsers(dest="_rom_action", required=True)
+    p_kromc = krom_sub.add_parser("create", help="make the board's eight ROM keys -- once: a chip "
+                                                 "fused with them trusts them for good")
+    p_kromc.add_argument("-b", "--board", required=True, help="the board (OPENMV_N6)")
+    p_kromc.add_argument("--key-passphrase-file", help="file holding the project passphrase")
+    p_kromc.add_argument("dir", nargs="?", default=".", help="project directory (default: .)")
+    p_kromc.set_defaults(func=cmd_rom_create, _command="project keys rom create")
+    p_kromi = krom_sub.add_parser("import", help="adopt an existing table: eight private keys "
+                                                 "as ST's tools lay them out (privateKey00.pem..07)")
+    p_kromi.add_argument("-b", "--board", required=True, help="the board (OPENMV_N6)")
+    p_kromi.add_argument("--from", dest="source", required=True,
+                         help="directory holding privateKey00.pem .. privateKey07.pem")
+    p_kromi.add_argument("--password-file", required=True,
+                         help="file holding the password those keys are encrypted under")
+    p_kromi.add_argument("--key-passphrase-file", help="file holding the project passphrase")
+    p_kromi.add_argument("dir", nargs="?", default=".", help="project directory (default: .)")
+    p_kromi.set_defaults(func=cmd_rom_import, _command="project keys rom import")
+    p_kroms = krom_sub.add_parser("show", help="the table's key hashes, its hash, and the fuse "
+                                               "words a lockdown burns")
+    p_kroms.add_argument("-b", "--board", required=True, help="the board (OPENMV_N6)")
+    p_kroms.add_argument("dir", nargs="?", default=".", help="project directory (default: .)")
+    p_kroms.set_defaults(func=cmd_rom_show, _command="project keys rom show")
+
     p_kro = keys_sub.add_parser("roots", help="the account's pinned roots on the server: what "
                                               "every desk key must chain to")
     kro_sub = p_kro.add_subparsers(dest="_roots_action", required=True)
@@ -864,6 +889,62 @@ def cmd_issuer_show(args: argparse.Namespace) -> int:
                                              if e.backend else ""))
         print("  key   %s" % e.pubkey)
         print("  cert  %s" % e.cert)
+        return 0
+    return _desk_error(run)
+
+
+def cmd_rom_create(args: argparse.Namespace) -> int:
+    from . import secure_boot
+
+    def run():
+        t = secure_boot.create(Path(args.dir), args.board,
+                               key_passphrase_file=args.key_passphrase_file)
+        history.record(args.dir, "rom-keys-create", board=args.board,
+                       table_hash=t.table_hash.hex())
+        print("Boot ROM key table for %s: %d keys, table hash %s."
+              % (args.board, secure_boot.KEY_COUNT, t.table_hash.hex()))
+        print("  Commit keys/secure_boot/%s.json. keys/private/rom-%s-*.pem go in the key backup:"
+              % (args.board, args.board))
+        print("  a chip fused with this table runs only a bootloader they sign.")
+        print("  `build firmware` signs the %s bootloader with ROM key 0 from now on." % args.board)
+        return 0
+    return _desk_error(run)
+
+
+def cmd_rom_import(args: argparse.Namespace) -> int:
+    from . import secure_boot
+
+    def run():
+        try:
+            password = Path(args.password_file).read_text(encoding="utf-8").strip()
+        except OSError as e:
+            raise ProjectError("--password-file: %s" % e) from None
+        t = secure_boot.import_keys(Path(args.dir), args.board, Path(args.source), password,
+                                    key_passphrase_file=args.key_passphrase_file)
+        history.record(args.dir, "rom-keys-import", board=args.board,
+                       table_hash=t.table_hash.hex())
+        print("Boot ROM key table for %s imported: %d keys, table hash %s."
+              % (args.board, secure_boot.KEY_COUNT, t.table_hash.hex()))
+        print("  Commit keys/secure_boot/%s.json; the keys are now under the project passphrase."
+              % args.board)
+        return 0
+    return _desk_error(run)
+
+
+def cmd_rom_show(args: argparse.Namespace) -> int:
+    from . import secure_boot
+
+    def run():
+        t = secure_boot.read(Path(args.dir), args.board)
+        if t is None:
+            print("No boot ROM key table for %s -- `openmv-ota project keys rom create -b %s` "
+                  "makes one." % (args.board, args.board))
+            return 0
+        print("Boot ROM key table for %s (%s), signing key %d" % (t.board, t.scheme, secure_boot.ACTIVE))
+        for i, h in enumerate(t.hashes):
+            print("  key %d  %s" % (i, h.hex()))
+        print("  table hash  %s" % t.table_hash.hex())
+        print("  fuse words  " + "  ".join("%d=0x%08x" % (w, v) for w, v in t.otp.items()))
         return 0
     return _desk_error(run)
 
