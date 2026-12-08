@@ -8,6 +8,13 @@ follow [Semantic Versioning](https://semver.org/spec/v2.0.0.html).
 
 ### Added
 
+- **`flash lockdown` on the RT1062.** `--step status` reads the SRK words, word 6 (HAB closed,
+  boot from fuses, the debug fuses), HAB's verdict this boot and the SRK table in the
+  bootloader's signature. `--step hash` burns the SRK words still blank, reads them back,
+  resets the camera and wants HAB to have verified its bootloader against them with no event;
+  `--step close` burns SEC_CONFIG[1] only after such a boot. The fuses are driven as the boot
+  stub drives them for its own key. Debug fuses and BOOT_CFG_LOCK are not steps.
+
 - **The RT1062 bootloader can be signed for HAB: `project keys rom` on `OPENMV_RT1060`.**
   `rom create -b OPENMV_RT1060` makes the project's HAB PKI with NXP's `nxpcrypto` (a CA,
   four SRKs, a CSF and an image key under each): the SRK table and certificates in

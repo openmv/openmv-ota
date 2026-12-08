@@ -111,9 +111,9 @@ def register(flash_parser: argparse.ArgumentParser):
     p_rd.set_defaults(func=cmd_read, _command="flash read")
 
     p_ld = sub.add_parser("lockdown", help="close a camera's boot chain with fuses, one step at "
-                                           "a time (OPENMV_N6): status, hash, close")
+                                           "a time (OPENMV_N6, OPENMV_RT1060): status, hash, close")
     p_ld.add_argument("project", nargs="?", default=".", help="project directory (default: .)")
-    p_ld.add_argument("-b", "--board", required=True, metavar="NAME", help="the board (OPENMV_N6)")
+    p_ld.add_argument("-b", "--board", required=True, metavar="NAME", help="the board (OPENMV_N6, OPENMV_RT1060)")
     p_ld.add_argument("--step", required=True, choices=("status", "hash", "close"),
                       help="status: read only. hash: burn the ROM key table's hash (fuse words "
                            "160-167). close: make the boot ROM enforce it")
