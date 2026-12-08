@@ -348,7 +348,7 @@ since the pool is what `rotate` draws from (4 is a floor, not a target), and
 default of 32 is essentially free. Signing volume is trivial everywhere — an OTA build signs
 a handful of times a release, far under any free tier.
 
-## The boot ROM's keys (`OPENMV_N6`): `rom`
+## The boot ROM's keys (`OPENMV_N6`, `OPENMV_RT1060`): `rom`
 
 The keys above sign what the boot stub and the firmware check. Below them, the N6's boot ROM
 checks the bootloader, against a table of eight P-256 keys of its own. Once a chip is locked
@@ -385,6 +385,36 @@ the SDK) and checks the signed header carries the table. Only key 0 signs: once 
 the table's hash, booting an image signed with key *k* revokes keys 0..*k*-1, so the other
 seven are kept for a rotation. Until a chip is locked down the signature changes nothing: the
 ROM checks it, and boots either way.
+
+### The RT1062's: a HAB PKI
+
+The RT1062's ROM checks the bootloader with HAB: RSA signatures by keys certified under one
+of four super root keys (SRKs), whose table's hash goes into fuse words 0x18-0x1F. `rom
+create -b OPENMV_RT1060` makes that PKI with NXP's `nxpcrypto` (from the SDK): a CA, four
+SRKs, and under each a CSF key and an image key.
+
+```
+$ openmv-ota project keys rom create -b OPENMV_RT1060
+$ openmv-ota project keys rom show -b OPENMV_RT1060
+HAB keys for OPENMV_RT1060 (imxrt-hab4-rsa2048), signing SRK 0
+  SRK 0  1763e24b7b360dc872c290e8b3f78a29b51988420383359d932148666734defe
+  SRK 1  e24285bdb94455d04a418535898d2520029a100ecd2154f326a9d60039fa56c3
+  SRK 2  4eadd85f69b62d48d44761d71f1abe8f80070241d264108e650aac7d47737356
+  SRK 3  77d2dcb63f63f8e656904fbaf309231a3cab6e74586bc9db9cffabdcb7f5de4b
+  SRK hash    ba2f499d54fb39edbbe8416eaab93e949d8388ca8d6949fcf6b1fec3628e4b5a
+  fuse words  0x18=0x9d492fba  0x19=0xed39fb54  0x1a=0x6e41e8bb  0x1b=0x943eb9aa  0x1c=0xca88839d  0x1d=0xfc49698d  0x1e=0xc3feb1f6  0x1f=0x5a4b8e62
+```
+
+`keys/secure_boot/OPENMV_RT1060.json` holds the SRK table and every certificate (commit it);
+the private keys go to `keys/private/hab-OPENMV_RT1060-*.pem` under the project passphrase,
+and into the key backup. A PKI made elsewhere in `nxpcrypto`'s layout (`crts/`, `keys/`) is
+adopted with `rom import -b OPENMV_RT1060 --from DIR`, adding `--password-file FILE` when its
+keys are encrypted. From then on `build firmware` signs the RT bootloader with SRK 0
+(`nxpimage`): the IVT names a CSF appended to the image. A PKI `nxpcrypto` makes has SRKs the
+SRK table does not mark as CAs, so SRK 0's own key signs (HAB's fast authentication); a table
+that marks them CAs has SRK 0's CSF and image keys sign instead. Until the chip's HAB is closed
+the ROM checks the signature and boots either way; the bootloader keeps HAB's verdict where the
+firmware can read it.
 
 ### Locking a chip: `flash lockdown`
 

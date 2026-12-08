@@ -77,9 +77,10 @@ def boot_image(code: bytes) -> bytes:
     return (ivt + boot).ljust(head, b"\0") + code
 
 
-def build_for_firmware(p, name: str, out_dir: Path, jobs) -> list[Path]:
+def build_for_firmware(p, name: str, out_dir: Path, jobs, *, key_passphrase_file=None) -> list[Path]:
     """``out_dir/<name>-bootloader.bin`` for a board that boots OpenMV's flashloader, else
-    nothing."""
+    nothing. With the project's HAB keys (``project keys rom create``) it is signed for the
+    ROM (``openmv_ota.project.hab_keys``): what a chip with HAB closed runs."""
     if not for_board(name):
         return []
     from . import stub as stub_mod
@@ -87,11 +88,29 @@ def build_for_firmware(p, name: str, out_dir: Path, jobs) -> list[Path]:
     tmp = Path(tempfile.mkdtemp(prefix="openmv-ota-sbl-"))
     try:
         check = stub_mod.build_boot_verify(p, name, tmp / "boot_verify.o", jobs)
+        code = _link(cross, _data(name), check, tmp)
         out = out_dir / ("%s-bootloader.bin" % name)
-        out.write_bytes(boot_image(_link(cross, _data(name), check, tmp)))
+        out.write_bytes(_signed(p, name, code, key_passphrase_file) or boot_image(code))
         return [out]
     finally:
         shutil.rmtree(tmp, ignore_errors=True)
+
+
+def _signed(p, name: str, code: bytes, key_passphrase_file) -> bytes | None:
+    """``code`` signed with the project's HAB keys, or None when it has none."""
+    from openmv_ota.flash.errors import FlashError
+    from openmv_ota.flash.tools import find_spsdk
+    from openmv_ota.project import hab_keys
+    from openmv_ota.project.errors import ProjectError
+    try:
+        if hab_keys.read(p.root, name) is None:
+            return None
+        boot_image(code)                                # a vector table, its reset vector in it
+        nxpimage = find_spsdk("nxpimage", p.sdk_home)
+        return hab_keys.sign_bootloader(p.root, name, code, struct.unpack_from("<I", code, 4)[0],
+                                        nxpimage=nxpimage, key_passphrase_file=key_passphrase_file)
+    except (ProjectError, FlashError) as e:
+        raise BuildError(str(e), exit_code=2) from None
 
 
 def _link(cross: str, data: Path, check: Path, tmp: Path) -> bytes:

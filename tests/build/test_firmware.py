@@ -1138,6 +1138,24 @@ def test_rt1060_ota_build_relinks_the_image_and_its_text_behind_the_stub(make_pr
     assert fw._stub_record_addr("OPENMV_RT1060") == 0x603FF000
 
 
+def test_an_rt1060_project_with_hab_keys_gets_its_bootloader_signed_by_hab(make_project, monkeypatch):
+    """The RT's ROM keys are a HAB PKI (project.hab_keys) in the same keys/secure_boot/ file the
+    N6's table uses: the N6's signing step leaves it alone, and the flashloader is signed with
+    HAB."""
+    from openmv_ota.flash import tools as ftools
+    from openmv_ota.project import hab_keys
+    monkeypatch.setattr(fw, "_run_make", _fake_make(["bin/firmware.bin"]))
+    monkeypatch.setattr(fw, "_ensure_mpy_cross", lambda repo: None)
+    root, repo, _app = make_project(ota=True, boards=("OPENMV_RT1060",))
+    hab_keys.table_path(root, "OPENMV_RT1060").parent.mkdir(parents=True, exist_ok=True)
+    hab_keys.table_path(root, "OPENMV_RT1060").write_text('{"scheme": "imxrt-hab4-rsa2048"}')
+    monkeypatch.setattr(hab_keys, "read", lambda r, name: object())
+    monkeypatch.setattr(hab_keys, "sign_bootloader", lambda *a, **k: b"HAB-SIGNED")
+    monkeypatch.setattr(ftools, "find_spsdk", lambda name, sdk_home=None: "/sdk/" + name)
+    [r] = fw.build_firmware(root, firmware=repo, keep_build_dir=False)
+    assert (root / "build" / "OPENMV_RT1060-bootloader.bin").read_bytes() == b"HAB-SIGNED"
+
+
 def test_h7_plus_ota_build_relinks_behind_the_stub_and_gets_its_second_region(make_project, monkeypatch):
     """One 128 KiB sector for the stub, 1660K for the firmware (the record takes the last 4 KiB
     of the last sector) and the spare 0x08020000 sector as a second text region, relinked after

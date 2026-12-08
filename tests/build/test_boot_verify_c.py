@@ -221,8 +221,9 @@ _SBL_HARNESS_C = r"""
 #include "stub.h"
 
 uint8_t host_flash[0x4000];
-static int g_closed;
+static int g_closed, g_notes;
 bool port_secure_boot(void) { return g_closed; }
+void port_boot_note(void) { g_notes++; }
 bool omv_sbl_app_ok(uint32_t applicationAddress);
 bool omv_sbl_command_allowed(const uint8_t *packet, uint32_t packetLength);
 
@@ -238,7 +239,8 @@ int main(int argc, char **argv) {
         size_t got = fread(host_flash, 1, sizeof host_flash, f);
         fclose(f);
         if (got == 0) return 1;
-        printf("%s\n", omv_sbl_app_ok(0x60042000) ? "run" : "stay");
+        bool ok = omv_sbl_app_ok(0x60042000);
+        printf("%s notes=%d\n", ok ? "run" : "stay", g_notes);
         return 0;
     }
     uint8_t packet[64];
@@ -273,7 +275,9 @@ def sbl(tmp_path_factory):
 
     def app(sector, closed=True):
         (d / "sector.bin").write_bytes(sector)
-        return run("app", int(closed), d / "sector.bin")
+        verdict, notes = run("app", int(closed), d / "sector.bin").split()
+        assert notes == "notes=1"                      # HAB's verdict kept, open chip or closed
+        return verdict
 
     def cmd(tag, *params, closed=True, count=None):
         n = len(params) if count is None else count

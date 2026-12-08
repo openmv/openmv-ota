@@ -70,7 +70,7 @@ def test_build_for_firmware_links_the_projects_check(tmp_path, monkeypatch):
     monkeypatch.setattr(stub_mod, "build_boot_verify", check)
     monkeypatch.setattr(stub_mod, "_cross_compile", lambda home: "/sdk/gcc/bin/arm-none-eabi-")
     monkeypatch.setattr(sbl, "_link", link)
-    p = type("P", (), {"sdk_home": tmp_path})()
+    p = type("P", (), {"sdk_home": tmp_path, "root": tmp_path})()   # no HAB keys: unsigned
     out = sbl.build_for_firmware(p, RT, tmp_path, 2)
     assert out == [tmp_path / ("%s-bootloader.bin" % RT)]
     assert seen == {"check": RT, "link": ("/sdk/gcc/bin/arm-none-eabi-", RT, b"check")}
@@ -113,3 +113,34 @@ def test_the_packaged_flashloader_links_with_a_check(tmp_path):
     img = sbl.boot_image(code)
     assert 0x4000 < len(code) < 0x1DC00                # fits the flashloader's DTCM region
     assert struct.unpack_from("<I", img, 4)[0] == struct.unpack_from("<I", code, 4)[0]
+
+
+def test_a_project_with_hab_keys_gets_its_bootloader_signed(tmp_path, monkeypatch):
+    from openmv_ota.build import stub as stub_mod
+    from openmv_ota.flash import tools as ftools
+    from openmv_ota.project import hab_keys
+    from openmv_ota.project.errors import ProjectError
+    code = struct.pack("<2I", 0x2020D200, sbl.CODE_ADDR + 0x401) + b"\x00" * 0x800
+    monkeypatch.setattr(stub_mod, "build_boot_verify", lambda p, n, dest, j: dest)
+    monkeypatch.setattr(stub_mod, "_cross_compile", lambda home: None)
+    monkeypatch.setattr(sbl, "_link", lambda cross, data, obj, tmp: code)
+    monkeypatch.setattr(ftools, "find_spsdk", lambda name, sdk_home=None: "/sdk/python/bin/" + name)
+    monkeypatch.setattr(hab_keys, "read", lambda root, name: object())
+    seen = {}
+
+    def sign(root, name, c, entry, *, nxpimage, key_passphrase_file=None):
+        seen.update(root=root, name=name, entry=entry, nxpimage=nxpimage, pf=key_passphrase_file)
+        assert c == code
+        return b"SIGNED"
+    monkeypatch.setattr(hab_keys, "sign_bootloader", sign)
+    p = type("P", (), {"sdk_home": tmp_path, "root": tmp_path / "proj"})()
+    out = sbl.build_for_firmware(p, RT, tmp_path, 1, key_passphrase_file="pf")
+    assert out[0].read_bytes() == b"SIGNED"
+    assert seen == {"root": tmp_path / "proj", "name": RT, "entry": sbl.CODE_ADDR + 0x401,
+                    "nxpimage": "/sdk/python/bin/nxpimage", "pf": "pf"}
+
+    def refuse(*a, **k):
+        raise ProjectError("no hab-OPENMV_RT1060-csf0.pem")
+    monkeypatch.setattr(hab_keys, "sign_bootloader", refuse)
+    with pytest.raises(BuildError, match="hab-OPENMV_RT1060-csf0.pem"):
+        sbl.build_for_firmware(p, RT, tmp_path, 1)

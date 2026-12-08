@@ -163,8 +163,10 @@ uint32_t omv_ota_boot_check(void) {
 
 // Whether it may jump. On false it keeps serving the host, without its timeout, as when there
 // is no application at all. The vector table it reads must be inside what the footer hashes.
+// First, on any chip, HAB's verdict on the bootloader is kept for the firmware (port_boot_note).
 bool omv_sbl_app_ok(uint32_t applicationAddress) {
     (void) applicationAddress;      // read from the vector table, which the hash covers
+    port_boot_note();
     if (!port_secure_boot()) {
         return true;
     }
