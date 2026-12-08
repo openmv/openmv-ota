@@ -144,3 +144,23 @@ def test_a_project_with_hab_keys_gets_its_bootloader_signed(tmp_path, monkeypatc
     monkeypatch.setattr(hab_keys, "sign_bootloader", refuse)
     with pytest.raises(BuildError, match="hab-OPENMV_RT1060-csf0.pem"):
         sbl.build_for_firmware(p, RT, tmp_path, 1)
+
+
+def test_link_runs_gcc_checks_the_hooks_then_takes_the_binary(tmp_path, monkeypatch):
+    """The link without a toolchain: gcc, nm and objcopy as the steps CI cannot run for real."""
+    ran = []
+
+    def run(argv, **kw):
+        ran.append(Path(argv[0]).name)
+        if argv[0].endswith("gcc"):
+            Path(argv[argv.index("-o") + 1]).write_bytes(b"\x7fELF")
+            return subprocess.CompletedProcess(argv, 0, "", "")
+        if argv[0].endswith("nm"):
+            return subprocess.CompletedProcess(
+                argv, 0, "20002f14 T omv_sbl_app_ok\n20002f50 T omv_sbl_command_allowed\n", "")
+        Path(argv[-1]).write_bytes(b"CODE")                 # objcopy -O binary elf raw
+        return subprocess.CompletedProcess(argv, 0, "", "")
+    monkeypatch.setattr(sbl.subprocess, "run", run)
+    code = sbl._link("/sdk/arm-none-eabi-", sbl._data(RT), tmp_path / "check.o", tmp_path)
+    assert code == b"CODE"
+    assert ran == ["arm-none-eabi-gcc", "arm-none-eabi-nm", "arm-none-eabi-objcopy"]
