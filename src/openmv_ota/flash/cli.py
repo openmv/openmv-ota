@@ -90,6 +90,9 @@ def register(flash_parser: argparse.ArgumentParser):
 
     p_bl = sub.add_parser("bootloader", help="flash the bootloader (board in system ROM DFU)")
     _add_common(p_bl)
+    p_bl.add_argument("--resident", action="store_true",
+                      help="i.MX RT: write the project's bootloader (build firmware's) through the "
+                           "running one, with no jumper")
     p_bl.set_defaults(func=cmd_bootloader, _command="flash bootloader")
 
     p_er = sub.add_parser("erase", help="erase the onboard filesystem (the user disk)")
@@ -343,7 +346,9 @@ def cmd_bootloader(args: argparse.Namespace) -> int:
     try:
         steps = flash_mod.flash_bootloader(
             args.project, board=args.board, output=args.output, dfu_util=args.dfu_util,
-            sdk_home=_sdk_home(args), serial=args.serial, dry_run=args.dry_run)
+            sdk_home=_sdk_home(args), serial=args.serial, dry_run=args.dry_run,
+            resident=args.resident, mpremote=args.mpremote,
+            enter_bootloader=args.enter_bootloader)
     except FlashError as e:
         print("error: %s" % e, file=sys.stderr)
         return e.exit_code

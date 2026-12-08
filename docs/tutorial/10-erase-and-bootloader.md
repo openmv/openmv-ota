@@ -92,9 +92,21 @@ its own -- no jumper needed. Wait for the system DFU bootloader to enumerate.
 | --- | --- | --- |
 | OPENMV2 / 3 / 4 / 4P / PT | BOOT0 jumpered to 3.3V, replug (virgin boards come up in recovery on their own) | system DFU |
 | OPENMV_N6 | BOOT0 jumpered to 3.3V, replug (virgin boards come up in recovery on their own) | STM32CubeProgrammer (the layout + loader files it needs are bundled in the tool) |
-| OPENMV_RT1060 | SBL jumper — keep it on until flashing finishes | SDP/blhost (no build artifact: writes the flash-config block + the bundled secure bootloader) |
+| OPENMV_RT1060 | SBL jumper — keep it on until flashing finishes | SDP/blhost: the flash-config block + the secure bootloader (an OTA project's `<board>-bootloader.bin`, else the bundled one) |
 | OPENMV_AE3 | SE-UART maintenance mode, over the board's USB-serial bridge (not the OpenMV USB port) | Alif Security Toolkit |
 | Arduino boards | — | no OpenMV bootloader to flash |
+
+### The RT1062's bootloader, without the jumper
+
+On the RT1062 the bootloader the ROM boots runs from a copy in RAM, so it can rewrite its own
+sector in flash. In an OTA project, whose `build firmware` links that bootloader with the
+project's check of the boot stub, `--resident` writes it the way firmware is written: the
+camera is put in its bootloader over USB, the bootloader's sector is erased and written, and
+the camera resets into the new one. Nothing else changes, and no jumper is needed.
+
+| Flag | Effect |
+|---|---|
+| `--resident` | i.MX RT only: write the project's `<board>-bootloader.bin` through the running bootloader. |
 
 ### The AE3's Security Toolkit flow
 
