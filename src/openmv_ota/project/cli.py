@@ -220,28 +220,32 @@ def register(project_parser: argparse.ArgumentParser):
     p_kis.add_argument("dir", nargs="?", default=".", help="project directory (default: .)")
     p_kis.set_defaults(func=cmd_issuer_show, _command="project keys issuer show")
 
-    p_krom = keys_sub.add_parser("rom", help="the boot ROM key table: what a fused chip checks "
-                                             "the bootloader against (OPENMV_N6)")
+    p_krom = keys_sub.add_parser("rom", help="the boot ROM's keys: what a fused chip checks the "
+                                             "bootloader against (OPENMV_N6: eight P-256 keys; "
+                                             "OPENMV_RT1060: a HAB PKI of four SRKs)")
     krom_sub = p_krom.add_subparsers(dest="_rom_action", required=True)
-    p_kromc = krom_sub.add_parser("create", help="make the board's eight ROM keys -- once: a chip "
-                                                 "fused with them trusts them for good")
-    p_kromc.add_argument("-b", "--board", required=True, help="the board (OPENMV_N6)")
+    p_kromc = krom_sub.add_parser("create", help="make the board's ROM keys -- once: a chip fused "
+                                                 "with them trusts them for good")
+    p_kromc.add_argument("-b", "--board", required=True, help="the board (OPENMV_N6, OPENMV_RT1060)")
     p_kromc.add_argument("--key-passphrase-file", help="file holding the project passphrase")
     p_kromc.add_argument("dir", nargs="?", default=".", help="project directory (default: .)")
     p_kromc.set_defaults(func=cmd_rom_create, _command="project keys rom create")
-    p_kromi = krom_sub.add_parser("import", help="adopt an existing table: eight private keys "
-                                                 "as ST's tools lay them out (privateKey00.pem..07)")
-    p_kromi.add_argument("-b", "--board", required=True, help="the board (OPENMV_N6)")
+    p_kromi = krom_sub.add_parser("import", help="adopt keys made elsewhere: eight private keys as "
+                                                 "ST's tools lay them out (privateKey00.pem..07), "
+                                                 "or nxpcrypto's HAB PKI tree (crts/, keys/)")
+    p_kromi.add_argument("-b", "--board", required=True, help="the board (OPENMV_N6, OPENMV_RT1060)")
     p_kromi.add_argument("--from", dest="source", required=True,
-                         help="directory holding privateKey00.pem .. privateKey07.pem")
-    p_kromi.add_argument("--password-file", required=True,
-                         help="file holding the password those keys are encrypted under")
+                         help="directory holding privateKey00.pem .. privateKey07.pem (N6), or "
+                              "the PKI tree (RT1060)")
+    p_kromi.add_argument("--password-file",
+                         help="file holding the password those keys are encrypted under (the N6's "
+                              "always are; an RT1060 tree's may not be)")
     p_kromi.add_argument("--key-passphrase-file", help="file holding the project passphrase")
     p_kromi.add_argument("dir", nargs="?", default=".", help="project directory (default: .)")
     p_kromi.set_defaults(func=cmd_rom_import, _command="project keys rom import")
-    p_kroms = krom_sub.add_parser("show", help="the table's key hashes, its hash, and the fuse "
-                                               "words a lockdown burns")
-    p_kroms.add_argument("-b", "--board", required=True, help="the board (OPENMV_N6)")
+    p_kroms = krom_sub.add_parser("show", help="the keys' hashes, the hash the fuses hold, and the "
+                                               "fuse words a lockdown burns")
+    p_kroms.add_argument("-b", "--board", required=True, help="the board (OPENMV_N6, OPENMV_RT1060)")
     p_kroms.add_argument("dir", nargs="?", default=".", help="project directory (default: .)")
     p_kroms.set_defaults(func=cmd_rom_show, _command="project keys rom show")
 
@@ -893,10 +897,34 @@ def cmd_issuer_show(args: argparse.Namespace) -> int:
     return _desk_error(run)
 
 
+def _spsdk_tool(dir_, name: str) -> str:
+    """An SPSDK tool from the project's SDK, else PATH."""
+    from openmv_ota.flash.errors import FlashError
+    from openmv_ota.flash.tools import find_spsdk
+    from .project import project_sdk_home
+    try:
+        return find_spsdk(name, project_sdk_home(dir_))
+    except FlashError as e:
+        raise ProjectError(str(e)) from None
+
+
 def cmd_rom_create(args: argparse.Namespace) -> int:
-    from . import secure_boot
+    from . import hab_keys, secure_boot
 
     def run():
+        if hab_keys.is_hab_board(args.board):
+            k = hab_keys.create(Path(args.dir), args.board, nxpcrypto=_spsdk_tool(args.dir, "nxpcrypto"),
+                                key_passphrase_file=args.key_passphrase_file)
+            history.record(args.dir, "rom-keys-create", board=args.board,
+                           table_hash=k.srk_hash.hex())
+            print("HAB keys for %s: %d SRKs, SRK hash %s."
+                  % (args.board, hab_keys.SRK_COUNT, k.srk_hash.hex()))
+            print("  Commit keys/secure_boot/%s.json. keys/private/hab-%s-*.pem go in the key backup:"
+                  % (args.board, args.board))
+            print("  a chip fused with these keys runs only a bootloader they sign.")
+            print("  `build firmware` signs the %s bootloader with SRK %d's keys from now on."
+                  % (args.board, hab_keys.ACTIVE))
+            return 0
         t = secure_boot.create(Path(args.dir), args.board,
                                key_passphrase_file=args.key_passphrase_file)
         history.record(args.dir, "rom-keys-create", board=args.board,
@@ -912,13 +940,29 @@ def cmd_rom_create(args: argparse.Namespace) -> int:
 
 
 def cmd_rom_import(args: argparse.Namespace) -> int:
-    from . import secure_boot
+    from . import hab_keys, secure_boot
 
     def run():
-        try:
-            password = Path(args.password_file).read_text(encoding="utf-8").strip()
-        except OSError as e:
-            raise ProjectError("--password-file: %s" % e) from None
+        password = None
+        if args.password_file:
+            try:
+                password = Path(args.password_file).read_text(encoding="utf-8").strip()
+            except OSError as e:
+                raise ProjectError("--password-file: %s" % e) from None
+        if hab_keys.is_hab_board(args.board):
+            k = hab_keys.import_keys(Path(args.dir), args.board, Path(args.source), password,
+                                     nxpcrypto=_spsdk_tool(args.dir, "nxpcrypto"),
+                                     key_passphrase_file=args.key_passphrase_file)
+            history.record(args.dir, "rom-keys-import", board=args.board,
+                           table_hash=k.srk_hash.hex())
+            print("HAB keys for %s imported: %d SRKs, SRK hash %s."
+                  % (args.board, hab_keys.SRK_COUNT, k.srk_hash.hex()))
+            print("  Commit keys/secure_boot/%s.json; the keys are now under the project passphrase."
+                  % args.board)
+            return 0
+        if password is None:
+            raise ProjectError("--password-file: the N6 keys are encrypted; name the file that "
+                               "holds their password")
         t = secure_boot.import_keys(Path(args.dir), args.board, Path(args.source), password,
                                     key_passphrase_file=args.key_passphrase_file)
         history.record(args.dir, "rom-keys-import", board=args.board,
@@ -932,9 +976,21 @@ def cmd_rom_import(args: argparse.Namespace) -> int:
 
 
 def cmd_rom_show(args: argparse.Namespace) -> int:
-    from . import secure_boot
+    from . import hab_keys, secure_boot
 
     def run():
+        if hab_keys.is_hab_board(args.board):
+            k = hab_keys.read(Path(args.dir), args.board)
+            if k is None:
+                print("No HAB keys for %s -- `openmv-ota project keys rom create -b %s` makes them."
+                      % (args.board, args.board))
+                return 0
+            print("HAB keys for %s (%s), signing SRK %d" % (k.board, k.scheme, hab_keys.ACTIVE))
+            for i, h in enumerate(k.hashes):
+                print("  SRK %d  %s" % (i, h.hex()))
+            print("  SRK hash    %s" % k.srk_hash.hex())
+            print("  fuse words  " + "  ".join("0x%02x=0x%08x" % (w, v) for w, v in k.otp.items()))
+            return 0
         t = secure_boot.read(Path(args.dir), args.board)
         if t is None:
             print("No boot ROM key table for %s -- `openmv-ota project keys rom create -b %s` "

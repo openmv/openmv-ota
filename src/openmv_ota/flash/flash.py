@@ -308,8 +308,12 @@ def _imx_files(board: str, op: str, raw: dict, out_dir: Path, built: _Built) -> 
     files: dict[str, Path] = {}
     composed = None
     if op in imx.ROM_OPS:                            # recovery over SDP: the RAM flashloader + the
-        files["sdphost_loader"] = _loader(sd["loader"], board)   # bundled secure bootloader (SBL).
-        files["blhost_loader"] = _loader(bl["sbl_loader"], board)   # the resident-SBL ops need neither.
+        files["sdphost_loader"] = _loader(sd["loader"], board)   # secure bootloader (SBL): the
+        sbl = out_dir / ("%s-bootloader.bin" % board)            # project's, which checks its
+        files["blhost_loader"] = (built.take(sbl) if sbl.exists()  # stub, when built; else the
+                                  else _loader(bl["sbl_loader"], board))   # bundled one.
+    if op == imx.RESIDENT_SBL_OP:                    # only the project's: the bundled one is there
+        files["blhost_loader"] = out_dir / ("%s-bootloader.bin" % board)   # already
     if op in ("firmware", "factory", "provision"):
         # a stub board's composed image goes where the bare firmware went, see _firmware_image
         composed = _firmware_image(board, out_dir, built)
@@ -323,6 +327,8 @@ def _imx_files(board: str, op: str, raw: dict, out_dir: Path, built: _Built) -> 
             raise FlashError("missing %s -- build the firmware/romfs first" % f)
     if "firmware" in files and not composed:
         files["firmware"] = built.take(files["firmware"])
+    if op == imx.RESIDENT_SBL_OP:
+        files["blhost_loader"] = built.take(files["blhost_loader"])
     return files
 
 
@@ -1211,15 +1217,27 @@ def scan_devices(*, dfu_util: str | None = None,
 
 def flash_bootloader(project: str = ".", *, board: str, output: str | None = None,
                      dfu_util: str | None = None, sdk_home: Path | None = None,
-                     serial: str | None = None, dry_run: bool = False):
+                     serial: str | None = None, dry_run: bool = False, resident: bool = False,
+                     mpremote: str | None = None, enter_bootloader: bool = True):
     """Flash the board's bootloader. Unlike firmware/romfs, this can't go through the OpenMV
     bootloader (it protects itself) -- the board must be in its **system** ROM DFU, entered by
     hand (BOOT0/jumper) on a programmed camera (a virgin one is there already). So there's no
-    auto-reset; we print the board's instructions and wait for the system-DFU device."""
+    auto-reset; we print the board's instructions and wait for the system-DFU device.
+
+    ``resident`` (RT only): write the project's bootloader (`build firmware`'s
+    ``<board>-bootloader.bin``) through the running one instead, as firmware is written -- it
+    runs from RAM, so its sector can be rewritten -- with no jumper."""
     cfg = flash_config(board)
     bl = cfg.raw.get("bootloader")
     if not bl:
         raise FlashError("board %r has no bootloader to flash with this tool" % board)
+    if resident:
+        if bl["backend"] != "imx":
+            raise FlashError("--resident is for the i.MX RT boards: %s's bootloader is written "
+                             "from its ROM's DFU" % board)
+        return _imx_flash(project, imx.RESIDENT_SBL_OP, board, cfg, "flash-bootloader",
+                          output=output, sdk_home=sdk_home, dry_run=dry_run, mpremote=mpremote,
+                          serial=serial, enter_bootloader=enter_bootloader)
     known = _boards.load_boards().get(board)
     se = known.secure_element if known else None
     if se and se["chip"] == "soft":                  # the keys share the bootloader's sector

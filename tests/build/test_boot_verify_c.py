@@ -10,6 +10,7 @@ import binascii
 import shutil
 import struct
 import subprocess
+import types
 
 import pytest
 
@@ -193,3 +194,147 @@ def test_the_n6_stub_config_names_the_bootloaders_dfu_request():
     assert stub_mod.boot_magic("OPENMV_N6") == (0x3401FFFC, 0xB00710AD)
     assert stub_mod.boot_magic("OPENMV4P") is None              # no check on this bootloader
     assert stub_mod.boot_magic("NO_SUCH_BOARD") is None
+
+
+# The i.MX RT bootloader's hooks (STUB_BOOT_SBL), on the host: the stub's sector is a buffer
+# the harness fills, the gate a flag it sets, and the flash map the RT1060's.
+_SBL_CONFIG_H = r"""
+#include <stdint.h>
+extern uint8_t host_flash[];
+#define STUB_BOOT_SBL               1
+#define STUB_SECURE_BOOT_FUSES      1
+#define STUB_FLASH_ORIGIN           ((uintptr_t) host_flash)
+#define STUB_FLASH_LENGTH           0x4000
+#define STUB_FLASH_HEAD_OFFSET      0x2000
+#define STUB_XIP_BASE               0x60000000
+#define STUB_FLASH_SIZE             0x01000000
+#define STUB_FLASH_BLOCK            0x1000
+#define STUB_RECORD_ADDR            0x603FF000
+#define STUB_ROMFS_ORIGIN           0x60800000
+#define STUB_ROMFS_LENGTH           0x00800000
+"""
+
+_SBL_HARNESS_C = r"""
+#include <stdio.h>
+#include <stdlib.h>
+#include <string.h>
+#include "stub.h"
+
+uint8_t host_flash[0x4000];
+static int g_closed, g_notes;
+bool port_secure_boot(void) { return g_closed; }
+void port_boot_note(void) { g_notes++; }
+bool omv_sbl_app_ok(uint32_t applicationAddress);
+bool omv_sbl_command_allowed(const uint8_t *packet, uint32_t packetLength);
+
+// app <closed> <sector file>                 -> run | stay
+// cmd <closed> <hex packet>                  -> allowed | refused
+int main(int argc, char **argv) {
+    if (argc != 4) return 2;
+    g_closed = atoi(argv[2]);
+    if (!strcmp(argv[1], "app")) {
+        FILE *f = fopen(argv[3], "rb");
+        if (!f) return 1;
+        memset(host_flash, 0xFF, sizeof host_flash);
+        size_t got = fread(host_flash, 1, sizeof host_flash, f);
+        fclose(f);
+        if (got == 0) return 1;
+        bool ok = omv_sbl_app_ok(0x60042000);
+        printf("%s notes=%d\n", ok ? "run" : "stay", g_notes);
+        return 0;
+    }
+    uint8_t packet[64];
+    size_t n = strlen(argv[3]) / 2;
+    for (size_t i = 0; i < n && i < sizeof packet; i++) {
+        sscanf(argv[3] + 2 * i, "%2hhx", &packet[i]);
+    }
+    printf("%s\n", omv_sbl_command_allowed(packet, (uint32_t) n) ? "allowed" : "refused");
+    return 0;
+}
+"""
+
+
+@pytest.fixture(scope="module")
+def sbl(tmp_path_factory):
+    d = tmp_path_factory.mktemp("sblcheck")
+    (d / "stub_config.h").write_text(_SBL_CONFIG_H)
+    (d / "stub_keys.h").write_text(stub_mod.stub_keys_header(trust.root_keys(), PRODUCT_ID, 3))
+    (d / "harness.c").write_text(_SBL_HARNESS_C)
+    exe = d / "sbl"
+    subprocess.run(["gcc", "-O1", "-Wall", "-Werror", "-Dsection(x)=aligned(32)",
+                    "-U__ARM_ARCH_PROFILE",
+                    "-I", str(d), "-I", str(COMMON), "-I", str(LIB / "sha256"),
+                    "-I", str(LIB / "p256-m"),
+                    str(d / "harness.c"), str(COMMON / "boot_verify.c"),
+                    str(LIB / "sha256" / "sha256.c"), str(LIB / "p256-m" / "p256-m.c"),
+                    "-o", str(exe)], check=True)
+
+    def run(*args):
+        return subprocess.run([str(exe), *map(str, args)], check=True, capture_output=True,
+                              text=True).stdout.strip()
+
+    def app(sector, closed=True):
+        (d / "sector.bin").write_bytes(sector)
+        verdict, notes = run("app", int(closed), d / "sector.bin").split()
+        assert notes == "notes=1"                      # HAB's verdict kept, open chip or closed
+        return verdict
+
+    def cmd(tag, *params, closed=True, count=None):
+        n = len(params) if count is None else count
+        packet = struct.pack("<BBBB", tag, 0, 0, n) + b"".join(struct.pack("<I", p) for p in params)
+        return run("cmd", int(closed), packet.hex() or "00")
+    return types.SimpleNamespace(app=app, cmd=cmd, run=run, dir=d)
+
+
+def test_the_rt_bootloader_runs_a_sealed_stub_whose_vectors_the_hash_covers(sbl):
+    code = b"\x00\xbf" * 0x1100                                    # past +0x2000: vectors hashed
+    assert sbl.app(_sealed(code)) == "run"
+    assert sbl.app(_sealed(b"\x00\xbf" * 0x800)) == "stay"         # ends before the vectors
+    sector = bytearray(_sealed(code))
+    sector[0x2004] ^= 1                                            # a changed entry point
+    assert sbl.app(bytes(sector)) == "stay"
+    assert sbl.app(_sealed(code, signer=_Signer(root_priv=keys.generate_private_key(trust.SPEC)))) == "stay"
+
+
+def test_the_rt_bootloader_runs_anything_on_an_open_chip(sbl):
+    assert sbl.app(b"\xff" * SECTOR, closed=False) == "run"
+    assert sbl.cmd(0x09, 0x20000000, closed=False) == "allowed"     # execute
+    assert sbl.cmd(0x0E, 0x06, 4, 0x10, closed=False) == "allowed"  # efuse-program-once
+
+
+@pytest.mark.parametrize("tag, params, verdict", [
+    (0x07, (1,), "allowed"),                                      # get-property
+    (0x0B, (), "allowed"),                                        # reset
+    (0x02, (0x60040000, 0x10000), "allowed"),                     # erase the stub
+    (0x02, (0x60040000, 0x10000, 9), "allowed"),                  # ... named FlexSPI NOR
+    (0x04, (0x60001000, 0x8000), "allowed"),                      # write the bootloader
+    (0x04, (0x60FFF000, 0x1000), "allowed"),                      # the flash's last sector
+    (0x04, (0x60FFF000, 0x1001), "refused"),                      # one byte past it
+    (0x04, (0x20000000, 0x100), "refused"),                       # RAM
+    (0x04, (0x401F4000, 4), "refused"),                           # a peripheral (OCOTP)
+    (0x04, (0x60040000, 0x100, 1), "refused"),                    # another memory id
+    (0x04, (0x60040000,), "refused"),                             # no length
+    (0x02, (0xFFFFF000, 0x2000), "refused"),                      # wraps
+    (0x03, (0x60040000, 0x10000), "allowed"),                     # read back the stub
+    (0x03, (0x60050000, 0x3AF000), "allowed"),                    # ... and the install window
+    (0x03, (0x60800000, 0x800000), "allowed"),                    # ... and the romfs slots
+    (0x03, (0x60400000, 0x1000), "refused"),                      # not the filesystem
+    (0x03, (0x603FF000, 0x2000), "refused"),                      # ... nor reaching into it
+    (0x03, (0x20200000, 0x100), "refused"),                       # nor RAM
+    (0x05, (0x2000, 4, 0xC0000008), "refused"),                   # fill-memory
+    (0x09, (0x20000000, 0, 0x20010000), "refused"),               # execute
+    (0x0A, (0x20000000, 0), "refused"),                           # call
+    (0x0C, (10, 1), "refused"),                                   # set-property
+    (0x0E, (0x06, 4, 0x10), "refused"),                           # efuse-program-once
+    (0x0F, (0x06, 4), "refused"),                                 # efuse-read-once
+    (0x01, (0,), "refused"),                                      # flash-erase-all
+    (0x08, (0x100,), "refused"),                                  # receive-sb-file
+    (0x11, (9, 0x2000), "refused"),                               # configure-memory
+])
+def test_a_closed_rt_bootloader_answers_only_what_flashing_takes(sbl, tag, params, verdict):
+    assert sbl.cmd(tag, *params) == verdict
+
+
+def test_a_short_rt_command_packet_is_refused(sbl):
+    assert sbl.run("cmd", 1, "07") == "refused"                    # no header
+    assert sbl.cmd(0x04, 0x60040000, count=2) == "refused"         # claims a word it lacks

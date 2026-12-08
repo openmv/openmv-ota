@@ -415,6 +415,44 @@ made good) and one with a code byte flipped each held the board in DFU for 30 s;
 stub, written the same way, booted. Built as the fuses say, the bootloader booted the stub
 with the bad signature: the gate read the chip as open.
 
+On the RT1062 the bootloader is NXP's MCU flashloader as openmv_rt_bootloader keeps it,
+which the ROM boots from flash at 0x60001000, with two hooks this package adds. The package
+carries it as one relocatable object (`data/flashloaders/OPENMV_RT1060/flashloader.o`) and its
+linker script, both rebuilt byte for byte by `source/build.sh` beside them from upstream at a
+pinned commit, `source/bl_omv_hooks.patch` and an out-of-tree Makefile; `build firmware` links it with the same check, built for the RT, and wraps it
+as the ROM boots it (an IVT and boot data, the code at 0x20002000):
+`build/OPENMV_RT1060-bootloader.bin`, which the ROM-side `flash` ops write where the bundled
+flashloader went. The flashloader asks two hooks (its `bl_omv_hooks.h`), weak in the object
+and the check's in the link:
+
+- `omv_sbl_app_ok`, before it jumps to the stub: the same footer check, and the vector table
+  it jumps through (+0x2000) inside what the footer hashes. A stub that fails leaves it
+  serving the host, without its timeout.
+- `omv_sbl_command_allowed`, before each host command: on a closed chip, get-property,
+  reset, erase and write within the flash, and reads of the code, the install window and the
+  romfs slots (not the filesystem). Nothing that runs code (execute, call), reaches RAM or a
+  peripheral, or touches a fuse.
+
+The gate is the stub's: the SRK hash fuses burned, or HAB closed (SEC_CONFIG[1]). The check
+sits in the flashloader's `jump_to_application`, which every path to the stub goes through:
+its wait for a host jumps on its timeout even when it found the application not ready.
+
+Measured on the RT1062 secure node (2026-12-07, an unfused chip, everything written by the
+CLI): the project's bootloader went on with `flash bootloader --resident` through the
+bundled one, and a camera reset through it came back on USB in 5.8 s. Built `always`, a stub
+with one signature byte flipped (its CRC made good) held the board in the bootloader, on USB
+as the blhost device for as long as it was watched (60 s); get-property and reads of the stub
+and the romfs answered, reads of RAM, the filesystem and the fuse controller, both fuse reads,
+`call`, `execute` and `fill-memory` were refused (kStatus_SecurityViolation); `flash firmware
+--in-bootloader` then wrote the good stub through it, and the camera booted.
+
+The same chip was then closed (2026-12-08: the SRK hash burned, then SEC_CONFIG[1], debug
+fuses untouched). Its first boot after `close` ended in the ROM's serial downloader: HAB logged
+an SNVS engine failure at its entry, because a probe had been used on the chip since power-on.
+After a power cycle with no probe the ROM ran the HAB-signed bootloader, the bootloader the
+stub and the stub the firmware; HAB reported success, closed configuration, trusted state, no
+event; and `flash firmware` through the bootloader wrote new firmware that booted.
+
 ## Stub algorithm
 
 1. Read both slots' trailers; parse; verify certificate + signature; check product

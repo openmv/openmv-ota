@@ -1,0 +1,127 @@
+diff --git a/evkbmimxrt1060_flashloader/source/bootloader/bl_omv_hooks.h b/evkbmimxrt1060_flashloader/source/bootloader/bl_omv_hooks.h
+new file mode 100644
+index 0000000..f76e09c
+--- /dev/null
++++ b/evkbmimxrt1060_flashloader/source/bootloader/bl_omv_hooks.h
+@@ -0,0 +1,26 @@
++/*
++ * Copyright (c) 2026 OpenMV, LLC.
++ *
++ * SPDX-License-Identifier: BSD-3-Clause
++ *
++ * Hooks a build of the flashloader can supply. The defaults (bl_omv_hooks.c, weak) keep the
++ * stock behaviour: a build that links its own definitions decides instead.
++ */
++#ifndef BL_OMV_HOOKS_H
++#define BL_OMV_HOOKS_H
++
++#include <stdbool.h>
++#include <stdint.h>
++
++//! @brief Whether the application at @a applicationAddress may run.
++//!
++//! Asked once the stock checks have passed. False keeps the bootloader running, waiting for a
++//! host, as when there is no valid application at all.
++bool omv_sbl_app_ok(uint32_t applicationAddress);
++
++//! @brief Whether the command in @a packet (a command_packet_t and its parameters) may run.
++//!
++//! Asked for every command before its handler. False answers it with kStatus_SecurityViolation.
++bool omv_sbl_command_allowed(const uint8_t *packet, uint32_t packetLength);
++
++#endif // BL_OMV_HOOKS_H
+diff --git a/evkbmimxrt1060_flashloader/source/bootloader/src/bl_command.c b/evkbmimxrt1060_flashloader/source/bootloader/src/bl_command.c
+index a47fefb..02e91cd 100644
+--- a/evkbmimxrt1060_flashloader/source/bootloader/src/bl_command.c
++++ b/evkbmimxrt1060_flashloader/source/bootloader/src/bl_command.c
+@@ -6,6 +6,7 @@
+  * SPDX-License-Identifier: BSD-3-Clause
+  */
+ 
++#include "bl_omv_hooks.h"
+ #include <stdint.h>
+ #include <string.h>
+ 
+@@ -378,7 +379,14 @@ static status_t handle_command(uint8_t *packet, uint32_t packetLength)
+     g_bootloaderContext.commandInterface->stateData->handlerEntry = find_entry(commandTag);
+ 
+     if (g_bootloaderContext.commandInterface->stateData->handlerEntry &&
+-        g_bootloaderContext.commandInterface->stateData->handlerEntry->handleCommand)
++        g_bootloaderContext.commandInterface->stateData->handlerEntry->handleCommand &&
++        !omv_sbl_command_allowed(packet, packetLength))
++    {
++        // The build's own say (bl_omv_hooks.h): refused like a command flash security forbids.
++        status = kStatus_SecurityViolation;
++    }
++    else if (g_bootloaderContext.commandInterface->stateData->handlerEntry &&
++             g_bootloaderContext.commandInterface->stateData->handlerEntry->handleCommand)
+     {
+ #if !BL_FEATURE_HAS_NO_INTERNAL_FLASH
+ #if !BL_DEVICE_IS_LPC_SERIES
+diff --git a/evkbmimxrt1060_flashloader/source/bootloader/src/bl_main.c b/evkbmimxrt1060_flashloader/source/bootloader/src/bl_main.c
+index 2094034..4874af2 100644
+--- a/evkbmimxrt1060_flashloader/source/bootloader/src/bl_main.c
++++ b/evkbmimxrt1060_flashloader/source/bootloader/src/bl_main.c
+@@ -9,6 +9,7 @@
+ #define exit exit_default
+ #include <stdbool.h>
+ #include "bl_context.h"
++#include "bl_omv_hooks.h"
+ #include "bl_peripheral.h"
+ #include "bl_shutdown_cleanup.h"
+ #include "bootloader.h"
+@@ -170,6 +171,17 @@ bool is_direct_boot(void)
+ //! @brief Exits bootloader and jumps to the user application.
+ static void jump_to_application(uint32_t applicationAddress, uint32_t stackPointer)
+ {
++    // The build's own say (bl_omv_hooks.h), here because every path to the application comes
++    // through here: the wait below jumps on its timeout even when the application was found
++    // not ready. A refused application is not asked about again, and the caller then waits for
++    // a host without a timeout.
++    static bool s_refused = false;
++    if (s_refused || !omv_sbl_app_ok(applicationAddress))
++    {
++        s_refused = true;
++        return;
++    }
++
+ #if BL_FEATURE_OTFAD_MODULE
+     quadspi_cache_clear();
+     oftfad_resume_as_needed();
+@@ -396,6 +408,9 @@ static peripheral_descriptor_t const *get_active_peripheral(void)
+ #endif
+                     // In the case of the typical peripheral timeout, jump to the user application.
+                     jump_to_application(applicationAddress, stackPointer);
++                    // Still here: the application was refused (bl_omv_hooks.h). Wait for a
++                    // host, without a timeout.
++                    timeoutTicks = 0;
+ #if BL_FEATURE_POWERDOWN
+                 }
+                 else
+diff --git a/evkbmimxrt1060_flashloader/source/bootloader/src/bl_omv_hooks.c b/evkbmimxrt1060_flashloader/source/bootloader/src/bl_omv_hooks.c
+new file mode 100644
+index 0000000..224deab
+--- /dev/null
++++ b/evkbmimxrt1060_flashloader/source/bootloader/src/bl_omv_hooks.c
+@@ -0,0 +1,21 @@
++/*
++ * Copyright (c) 2026 OpenMV, LLC.
++ *
++ * SPDX-License-Identifier: BSD-3-Clause
++ *
++ * The stock answers to the hooks in bl_omv_hooks.h: every application runs, every command runs.
++ */
++#include "bl_omv_hooks.h"
++
++__attribute__((weak)) bool omv_sbl_app_ok(uint32_t applicationAddress)
++{
++    (void)applicationAddress;
++    return true;
++}
++
++__attribute__((weak)) bool omv_sbl_command_allowed(const uint8_t *packet, uint32_t packetLength)
++{
++    (void)packet;
++    (void)packetLength;
++    return true;
++}

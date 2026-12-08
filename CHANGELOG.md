@@ -8,6 +8,24 @@ follow [Semantic Versioning](https://semver.org/spec/v2.0.0.html).
 
 ### Added
 
+- **`flash lockdown` on the RT1062.** `--step status` reads the SRK words, word 6 (HAB closed,
+  boot from fuses, the debug fuses), HAB's verdict this boot and the SRK table in the
+  bootloader's signature. `--step hash` burns the SRK words still blank, reads them back,
+  resets the camera and wants HAB to have verified its bootloader against them with no event;
+  `--step close` burns SEC_CONFIG[1] only after such a boot. The fuses are driven as the boot
+  stub drives them for its own key. Debug fuses and BOOT_CFG_LOCK are not steps.
+
+- **The RT1062 bootloader can be signed for HAB: `project keys rom` on `OPENMV_RT1060`.**
+  `rom create -b OPENMV_RT1060` makes the project's HAB PKI with NXP's `nxpcrypto` (a CA,
+  four SRKs, a CSF and an image key under each): the SRK table and certificates in
+  `keys/secure_boot/OPENMV_RT1060.json`, the private keys encrypted in `keys/private`. `rom
+  import` adopts a PKI in `nxpcrypto`'s layout; `rom show` prints the SRK hashes, the SRK
+  hash and fuse words 0x18-0x1F. With the keys, `build firmware` signs the RT bootloader with
+  SRK 0 (`nxpimage`; with `nxpcrypto`'s SRKs, which the table does not mark as CAs, by SRK
+  0's own key: HAB's fast authentication). The bootloader keeps HAB's verdict on it in
+  SRC_GPR7 (and HAB's first event in SRC_GPR8) for the firmware to read; on the RT1062 secure
+  node, with the SRK hash burned, HAB passed it with no event.
+
 - **The N6 bootloader can be signed for the boot ROM: `project keys rom`.** `project keys rom
   create -b OPENMV_N6` makes the project's boot ROM key table (eight P-256 keys; the public
   half in `keys/secure_boot/OPENMV_N6.json`, the private keys in `keys/private`, encrypted and
@@ -27,6 +45,15 @@ follow [Semantic Versioning](https://semver.org/spec/v2.0.0.html).
 - **`[ota].debug = "open"`.** A locked N6 boots with its debug port shut; with `"open"` the
   bootloader opens it again on every boot, for bringing a locked chip up with a probe. The
   chip's debug-lock fuse overrides it.
+
+- **On an RT1062 with a secure boot key, the bootloader runs only a stub sealed under the
+  project's roots, and answers only what flashing takes.** `build firmware` links the RT's
+  bootloader (OpenMV's build of NXP's flashloader, carried in the package as an object) with
+  the stub's check, as `build/OPENMV_RT1060-bootloader.bin`, which the ROM-side `flash` ops
+  write. Before it jumps it checks the stub's footer as the N6 bootloader does; before each
+  host command a closed chip allows only flash erase, write and read-back, get-property and
+  reset (no execute, no RAM, no fuses). The RT stub now reads its secure boot fuses too
+  (the SRK hash, HAB closed), so a fused RT refuses the unsigned last resort.
 
 - **On an N6 with a secure boot key, the bootloader runs only a stub sealed under the
   project's roots.** The bootloader `build firmware` makes for the N6 checks the boot stub's

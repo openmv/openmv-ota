@@ -1,4 +1,5 @@
-"""``flash lockdown``: close a camera's boot chain, one irreversible step at a time (OPENMV_N6).
+"""``flash lockdown``: close a camera's boot chain, one irreversible step at a time (OPENMV_N6
+here; the RT1062's HAB steps are in ``lockdown_rt``).
 
 The N6's boot ROM checks the bootloader against the project's ROM key table (``project keys
 rom``) once the table's hash is in fuse words 160-167, and enforces the check once the life
@@ -47,7 +48,9 @@ MARK = "LOCKDOWN "
 STEPS = ("status", "hash", "close")
 REPL_TRIES = 3
 REPL_RETRY_S = 3.0
-BOARDS = ("OPENMV_N6",)
+N6_BOARDS = ("OPENMV_N6",)
+RT_BOARDS = ("OPENMV_RT1060",)
+BOARDS = N6_BOARDS + RT_BOARDS
 
 # The device side: MicroPython, run with `mpremote exec`, and plain Python too, so the tests run
 # the same text against a simulated BSEC. Everything it decides is decided on the camera, right
@@ -151,7 +154,7 @@ class Plan:
 def plan_for(root, board: str) -> Plan:
     from openmv_ota.project import secure_boot
     from openmv_ota.project.errors import ProjectError
-    if board not in BOARDS:
+    if board not in N6_BOARDS:
         raise FlashError("flash lockdown is for %s; %s has no boot chain this tool can close"
                          % (", ".join(BOARDS), board))
     try:
@@ -216,12 +219,14 @@ def describe(s: dict, plan: Plan) -> list[str]:
 
 
 def run(root, board: str, step: str, *, serial: str | None = None, mpremote: str | None = None,
-        confirm: str | None = None) -> int:
-    from . import device, runner
+        confirm: str | None = None, wait_s: float = 120.0) -> int:
+    from . import device, lockdown_rt, runner
     from .flash import _mpremote
     from .targets import flash_config
 
-    plan = plan_for(root, board)
+    rt = board in RT_BOARDS
+    chip = lockdown_rt if rt else sys.modules[__name__]
+    plan = chip.plan_for(root, board)
     raw = flash_config(board).raw
     mp = _mpremote(mpremote)
 
@@ -237,14 +242,14 @@ def run(root, board: str, step: str, *, serial: str | None = None, mpremote: str
         # failure means the script never ran, so it is the one worth another try.
         for attempt in range(REPL_TRIES):
             rc, out = runner.run_quiet([*mp, "connect", camera().port, "exec",
-                                        device_script(which, plan)])
+                                        chip.device_script(which, plan)])
             if "could not enter raw repl" not in out or attempt == REPL_TRIES - 1:
                 return parse(out)
             time.sleep(REPL_RETRY_S)
 
     first = on_camera("status")
     s = first["state"]
-    for line in describe(s, plan):
+    for line in chip.describe(s, plan):
         print(line)
     if step == "status":
         return 0
@@ -255,11 +260,42 @@ def run(root, board: str, step: str, *, serial: str | None = None, mpremote: str
     r = on_camera(step)
     if not r.get("ok"):
         raise FlashError("refused on the camera, nothing more burned: %s" % r.get("why"))
+    if step == "hash" and rt:
+        # HAB checks on an open chip too: the burned hash is proven before anything closes.
+        print("SRK words burned and read back; resetting the camera to read HAB's verdict...")
+        runner.run_quiet([*mp, "connect", camera().port, "exec", "import machine; machine.reset()"])
+        s = _await(lambda: on_camera("status")["state"], wait_s)
+        if not lockdown_rt.verified(s):
+            raise FlashError("HAB did NOT verify the bootloader against the burned SRK hash (%s). "
+                             "The chip stays open and boots as before: do not close it."
+                             % lockdown_rt.verdict(s))
+        print("HAB verified the bootloader against the burned SRK hash, with no event: "
+              "--step close is next.")
+        return 0
     if step == "hash":
         print("fuse words 160-167 burned, locked and read back as this project's table hash: "
               "--step close is next.")
         return 0
+    if rt:
+        print("SEC_CONFIG[1] burned: HAB is closed from the next boot, and the boot ROM runs only "
+              "a bootloader this project's SRK table signs. Unplug the camera and plug it back "
+              "in: a closed chip whose debug port has been used since power-on (a probe) fails "
+              "that boot until a power cycle.")
+        return 0
     print("life cycle burned: unplug the camera and plug it back in. From then on its boot ROM "
           "runs only a bootloader this project's ROM table signs.")
     return 0
+
+
+def _await(read, wait_s: float, poll_s: float = 2.0):
+    """``read()`` once the camera answers again (it is rebooting), within ``wait_s``."""
+    deadline = time.monotonic() + wait_s
+    last: Exception | None = None
+    while time.monotonic() < deadline:
+        time.sleep(poll_s)
+        try:
+            return read()
+        except FlashError as e:
+            last = e
+    raise FlashError("the camera did not come back within %d s (%s)" % (wait_s, last))
 

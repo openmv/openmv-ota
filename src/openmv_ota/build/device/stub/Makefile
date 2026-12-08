@@ -92,7 +92,10 @@ $(BUILD)/stub.bin: $(BUILD)/stub.elf
 # The bootloader's check of this stub (common/boot_verify.c), for `build firmware` to link into
 # the OpenMV bootloader: one relocatable object with the roots the stub bakes in, built with the
 # stub's flags, every symbol local but its entry point so nothing in the bootloader can collide.
-# A port that can read its secure boot fuses names its gate in BOOT_VERIFY_PORT_SRC.
+# A port that can read its secure boot fuses names its gate in BOOT_VERIFY_PORT_SRC, and a
+# bootloader that asks other entry points than omv_ota_boot_check() names them in
+# BOOT_VERIFY_ENTRY.
+BOOT_VERIFY_ENTRY ?= omv_ota_boot_check
 BOOT_VERIFY_SRC := common/boot_verify.c lib/p256-m/p256-m.c lib/sha256/sha256.c $(BOOT_VERIFY_PORT_SRC)
 BOOT_VERIFY_OBJS := $(addprefix $(BUILD)/boot/, $(notdir $(BOOT_VERIFY_SRC:.c=.o)))
 
@@ -110,7 +113,7 @@ $(BUILD)/boot/%.o: %.c | $(BUILD)/boot
 
 $(BUILD)/boot_verify.o: $(BOOT_VERIFY_OBJS)
 	$(CC) -mthumb -mcpu=$(CPU) -r -nostdlib -o $(BUILD)/boot/combined.o $^
-	$(OBJCOPY) --keep-global-symbol=omv_ota_boot_check $(BUILD)/boot/combined.o $@
+	$(OBJCOPY) $(addprefix --keep-global-symbol=,$(BOOT_VERIFY_ENTRY)) $(BUILD)/boot/combined.o $@
 
 boot_verify: $(BUILD)/boot_verify.o
 

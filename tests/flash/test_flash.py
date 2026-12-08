@@ -300,6 +300,63 @@ def test_imx_uses_bundled_flashloader(imx_project):
     assert not any("flash_loader.bin" in a[-1] for a in ran[n:])   # firmware path loads no flashloader
 
 
+def test_imx_recovery_writes_the_projects_flashloader_once_built(imx_project):
+    """A project whose build linked the flashloader with its check of the stub has the ROM path
+    write that one (checked as built, like the firmware); a project without one, the bundled."""
+    root, ran, _rec = imx_project
+    sbl = root / "build" / "OPENMV_RT1060-bootloader.bin"
+    sbl.write_bytes(b"\xd1\x00\x20\x40" + b"s" * 6000)
+    built.record(root, sbl)
+    fl.flash_factory(str(root), board="OPENMV_RT1060", provision=True)
+    writes = [a for a in ran if "write-memory" in a]
+    assert any(a[-1].endswith("OPENMV_RT1060-bootloader.bin") and "0x60001000" in a for a in writes)
+    assert not any("blhost_flash_loader.bin" in a[-1] for a in ran)
+    sbl.write_bytes(b"planted")                                 # not what the build wrote
+    with pytest.raises(FlashError):
+        fl.flash_factory(str(root), board="OPENMV_RT1060", provision=True)
+
+
+def test_imx_bootloader_resident_rewrites_the_sbl_through_itself(imx_project, capsys):
+    """No jumper: the project's flashloader goes into the SBL sector through the running one
+    (entered and claimed as for firmware), then a reset boots it. Not the FCB, nothing else."""
+    root, ran, recorded = imx_project
+    with pytest.raises(FlashError, match="OPENMV_RT1060-bootloader.bin"):
+        fl.flash_bootloader(str(root), board="OPENMV_RT1060", resident=True)
+    assert ran == []
+    sbl = root / "build" / "OPENMV_RT1060-bootloader.bin"
+    sbl.write_bytes(b"\xd1\x00\x20\x40" + b"s" * 6000)
+    built.record(root, sbl)
+    steps = fl.flash_bootloader(str(root), board="OPENMV_RT1060", resident=True)
+    assert not any(a[0] == "SDPHOST" for a in ran)
+    assert "SBL jumper" not in capsys.readouterr().err          # no recovery instructions
+    erase, write = [a for a in ran if "flash-erase-region" in a or "write-memory" in a]
+    assert erase[erase.index("flash-erase-region") + 1] == "0x60001000"
+    assert write[-2:] == ["0x60001000", write[-1]] and write[-1].endswith("bootloader.bin")
+    assert steps[-1].label == "reset" and recorded[-1]["action"] == "flash-bootloader"
+
+
+def test_imx_bootloader_resident_writes_through_a_loader_already_up(imx_project, monkeypatch):
+    """--in-bootloader: a flashloader already on USB (the J-Link-loaded RAM one, on a board
+    whose bootloader does not boot) takes the write; the camera is not asked to enter one."""
+    root, ran, _rec = imx_project
+    sbl = root / "build" / "OPENMV_RT1060-bootloader.bin"
+    sbl.write_bytes(b"\xd1\x00\x20\x40" + b"s" * 6000)
+    built.record(root, sbl)
+    seen = {}
+    monkeypatch.setattr(fl, "_imx_catch_and_reset",
+                        lambda raw, py, mp, serial, enter: seen.setdefault("enter", enter))
+    monkeypatch.setattr(fl, "_prepare", lambda raw, **k: seen.setdefault("prepare", k) and None)
+    fl.flash_bootloader(str(root), board="OPENMV_RT1060", resident=True, enter_bootloader=False)
+    assert seen["enter"] is False and seen["prepare"]["enter_bootloader"] is False
+    assert any("write-memory" in a and "0x60001000" in a for a in ran)
+
+
+def test_bootloader_resident_is_only_for_the_rt(project):
+    root = project
+    with pytest.raises(FlashError, match="--resident is for the i.MX RT boards"):
+        fl.flash_bootloader(str(root), board="OPENMV4", resident=True)
+
+
 def test_imx_missing_build_artifact_errors(tmp_path, monkeypatch):
     # loaders are bundled, but the firmware image still has to be built first
     (tmp_path / "build").mkdir()

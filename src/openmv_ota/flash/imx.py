@@ -127,6 +127,9 @@ def scan_argv(python3: str, specs: list[tuple[str, str, str]]) -> list[str]:
 # The ops that go through the i.MX ROM's serial download (SDP) -- they need the SBL boot jumper.
 # Every other op drives the camera's resident secure bootloader.
 ROM_OPS = ("provision", "bootloader")
+# The secure bootloader rewritten through itself: it runs from the copy the ROM made in RAM, so
+# writing its sector in flash is safe, and the next reset boots the new one.
+RESIDENT_SBL_OP = "sbl"
 
 
 @dataclass(frozen=True)
@@ -270,6 +273,8 @@ def plan(op: str, raw: dict, sdphost: str, blhost: str, python3: str,
         # armed before the reset, holds it against the ~1 s idle timeout), and it's FlexSPI-configured
         # from the FCB. So no SDP load, no wait step here, and no config-register writes -- straight
         # to the region op (then reset). blhost runs back-to-back so the SBL never idles out.
+        if op == RESIDENT_SBL_OP:
+            steps += _write_region(blhost, usb, bl["sbl_addr"], files["blhost_loader"])
         if op in ("firmware", "factory"):
             steps += _write_region(blhost, usb, bl["firmware_addr"], files["firmware"])
         if op in ("romfs", "factory"):                   # factory: the dual-slot image, same region

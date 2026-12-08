@@ -90,6 +90,9 @@ def register(flash_parser: argparse.ArgumentParser):
 
     p_bl = sub.add_parser("bootloader", help="flash the bootloader (board in system ROM DFU)")
     _add_common(p_bl)
+    p_bl.add_argument("--resident", action="store_true",
+                      help="i.MX RT: write the project's bootloader (build firmware's) through the "
+                           "running one, with no jumper")
     p_bl.set_defaults(func=cmd_bootloader, _command="flash bootloader")
 
     p_er = sub.add_parser("erase", help="erase the onboard filesystem (the user disk)")
@@ -108,9 +111,9 @@ def register(flash_parser: argparse.ArgumentParser):
     p_rd.set_defaults(func=cmd_read, _command="flash read")
 
     p_ld = sub.add_parser("lockdown", help="close a camera's boot chain with fuses, one step at "
-                                           "a time (OPENMV_N6): status, hash, close")
+                                           "a time (OPENMV_N6, OPENMV_RT1060): status, hash, close")
     p_ld.add_argument("project", nargs="?", default=".", help="project directory (default: .)")
-    p_ld.add_argument("-b", "--board", required=True, metavar="NAME", help="the board (OPENMV_N6)")
+    p_ld.add_argument("-b", "--board", required=True, metavar="NAME", help="the board (OPENMV_N6, OPENMV_RT1060)")
     p_ld.add_argument("--step", required=True, choices=("status", "hash", "close"),
                       help="status: read only. hash: burn the ROM key table's hash (fuse words "
                            "160-167). close: make the boot ROM enforce it")
@@ -343,7 +346,9 @@ def cmd_bootloader(args: argparse.Namespace) -> int:
     try:
         steps = flash_mod.flash_bootloader(
             args.project, board=args.board, output=args.output, dfu_util=args.dfu_util,
-            sdk_home=_sdk_home(args), serial=args.serial, dry_run=args.dry_run)
+            sdk_home=_sdk_home(args), serial=args.serial, dry_run=args.dry_run,
+            resident=args.resident, mpremote=args.mpremote,
+            enter_bootloader=args.enter_bootloader)
     except FlashError as e:
         print("error: %s" % e, file=sys.stderr)
         return e.exit_code

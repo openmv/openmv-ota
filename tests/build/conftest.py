@@ -112,3 +112,18 @@ def _fake_stub_make(request, monkeypatch):
             return
         (Path(kv["BUILD"]) / "stub.bin").write_bytes(b"STUB" * 64)
     monkeypatch.setattr(stub_mod, "_run_make", fake)
+
+
+@pytest.fixture(autouse=True)
+def _fake_sbl_link(request, monkeypatch):
+    """`build firmware` on an RT board also links its flashloader with the stub's check (an ARM
+    toolchain). Stand in for the link with code that has a vector table; test_sbl.py links for
+    real where it can."""
+    import struct
+
+    from openmv_ota.build import sbl
+    if request.node.path.name == "test_sbl.py":
+        return
+    monkeypatch.setattr(sbl, "_link", lambda cross, data, check, tmp:
+                        struct.pack("<2I", 0x2020D200, sbl.CODE_ADDR + 0x401) + b"\x00" * 0x800)
+
