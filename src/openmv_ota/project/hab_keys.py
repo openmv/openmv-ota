@@ -171,9 +171,11 @@ def _private_dir():
     return d
 
 
-def _run(argv: list[str], what: str, *, redact: str | None = None) -> None:
+def _run(argv: list[str], what: str, *, redact: str | None = None,
+         env: dict | None = None) -> None:
     try:
-        r = subprocess.run(argv, stdin=subprocess.DEVNULL, capture_output=True, text=True)
+        r = subprocess.run(argv, stdin=subprocess.DEVNULL, capture_output=True, text=True,
+                           env=env)
     except FileNotFoundError:
         raise ProjectError("%s needs %s (the SDK's SPSDK)" % (what, argv[0])) from None
     if r.returncode != 0:
@@ -263,9 +265,10 @@ def sign_bootloader(root: Path, board: str, code: bytes, entry: int, *, nxpimage
     by SRK 0 -- with its CSF and image keys when the table makes it a CA, with its own key
     otherwise: IVT, boot data, code and CSF, from flash 0x60001000.
 
-    nxpimage reads the keys as files and their password from its config, so the ones that sign
-    go to a private scratch directory, encrypted under a password made for this one call, and
-    the directory is removed when the tool returns."""
+    nxpimage reads the keys as files, so the ones that sign go to a private scratch directory,
+    encrypted under a password made for this one call, and the directory is removed when the
+    tool returns. The password reaches nxpimage only through its environment: the config names
+    the variable (SPSDK's load_secret reads ``$NAME``), and no file holds it."""
     from cryptography.hazmat.primitives import serialization
 
     from openmv_ota.ota.keys import load_private_key_pem
@@ -301,10 +304,11 @@ def sign_bootloader(root: Path, board: str, code: bytes, entry: int, *, nxpimage
             files[role] = (k, c)
         (work / "srk_table.bin").write_bytes(table.srk_table)
         (work / "code.bin").write_bytes(code)
-        (work / "hab.yaml").write_text(_hab_config(board, entry, files, password), encoding="utf-8")
+        (work / "hab.yaml").write_text(_hab_config(board, entry, files), encoding="utf-8")
         out = work / "signed.bin"
         _run([nxpimage, "hab", "export", "-c", str(work / "hab.yaml"), "-o", str(out)],
-             "signing the %s bootloader" % board, redact=password)
+             "signing the %s bootloader" % board, redact=password,
+             env=dict(os.environ, **{PASSWORD_ENV: password}))
         image = out.read_bytes()
         check_signed(image, code)
         return image
@@ -312,7 +316,11 @@ def sign_bootloader(root: Path, board: str, code: bytes, entry: int, *, nxpimage
         shutil.rmtree(work, ignore_errors=True)
 
 
-def _hab_config(board: str, entry: int, files: dict, password: str) -> str:
+PASSWORD_ENV = "OMV_OTA_HAB_KEY_PASSWORD"     # what the signing keys' password reaches nxpimage in
+
+
+def _hab_config(board: str, entry: int, files: dict) -> str:
+    password = "$" + PASSWORD_ENV
     head = """options:
   flags: 8
   startAddress: 0x20000000

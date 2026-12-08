@@ -68,11 +68,12 @@ seen = {"config": text, "dir_mode": oct(os.stat(work).st_mode & 0o777),
         "files": sorted(p.name for p in work.iterdir())}
 from cryptography.hazmat.primitives import serialization
 for path, pw in re.findall(r"file_path=([^;]+);password=(\S+)", text):
+    pw = os.path.expandvars(pw)                          # SPSDK's load_secret reads $NAME
     serialization.load_pem_private_key(Path(path).read_bytes(), password=pw.encode())
     seen.setdefault("signers", []).append(Path(path).name)
 json.dump(seen, open(os.environ["FAKE_NXPIMAGE_LOG"], "w"))
 if os.environ.get("FAKE_NXPIMAGE_FAIL"):
-    print("ERROR: signing with password " + re.search(r"password=(\S+)", text).group(1)); sys.exit(1)
+    print("ERROR: signing with password " + os.path.expandvars(re.search(r"password=(\S+)", text).group(1))); sys.exit(1)
 code = (work / "code.bin").read_bytes()
 entry = int(re.search(r"entryPointAddress: (0x[0-9a-f]+)", text).group(1), 16)
 csf = 0x1000 + ((len(code) + 0xFFF) & ~0xFFF)
@@ -234,6 +235,9 @@ def test_sign_bootloader_signs_with_srk_0_itself_and_leaves_no_key_behind(tmp_pa
     assert seen["signers"] == ["srk0.pem", "srk0.pem"]
     cfg = seen["config"]
     assert "InstallSRK_SourceIndex: 0" in cfg and "entryPointAddress: 0x20002401" in cfg
+    # the password is in nxpimage's environment only: the config names the variable
+    assert cfg.count("password=$OMV_OTA_HAB_KEY_PASSWORD") == 2
+    assert "OMV_OTA_HAB_KEY_PASSWORD" not in os.environ
     assert "startAddress: 0x20000000" in cfg and "family: mimxrt1060" in cfg
     workdir = Path(cfg.split("file_path=")[1].split(";")[0]).parent
     assert "InstallNOCAK_File: %s" % (workdir / "srk0-cert.pem") in cfg
