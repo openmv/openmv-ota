@@ -57,6 +57,13 @@ def rig(tmp_path, monkeypatch):
         if step in rig.refuse:
             rig.refuse.discard(step)
             raise subprocess.CalledProcessError(1, argv)
+        # As the real CLI does: every factory-romfs build (and every flash) appends to the
+        # project's history and records the golden in its ledger.
+        state = proj / ".openmv-ota"
+        state.mkdir(exist_ok=True)
+        with open(state / "history.jsonl", "a") as f:
+            f.write('{"action": "build-%s", "n": %d}\n' % (step, len(rig.steps)))
+        (state / "ledger.json").write_text('{"golden": %d}' % len(rig.steps))
         return subprocess.CompletedProcess(argv, 0)
 
     monkeypatch.setattr(ota_cycle.subprocess, "run", run)

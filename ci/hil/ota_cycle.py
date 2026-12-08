@@ -2216,8 +2216,10 @@ def prepare(board, checkout, network, app="confirm"):
 # The project outlives the leg, so the key covers everything a later run could change as well.
 _FIRMWARE_KEY = ".hil-firmware-key"
 # What `build firmware` never reads: the app and the coprocessor app (rewritten per scenario:
-# the bench main.py, the version, the coprocessor nonce) and the build's own outputs.
-_NOT_FIRMWARE_INPUTS = ("app", "app-coprocessor", "build")
+# the bench main.py, the version, the coprocessor nonce), the build's own outputs, and the
+# project's history and ledger (.openmv-ota/: every factory-romfs build and every flash writes
+# them, so with them in the key no golden was ever reused).
+_NOT_FIRMWARE_INPUTS = ("app", "app-coprocessor", "build", ".openmv-ota")
 
 
 def _firmware_key_path():
