@@ -308,7 +308,7 @@ def sign_bootloader(root: Path, board: str, code: bytes, entry: int, *, nxpimage
         out = work / "signed.bin"
         _run([nxpimage, "hab", "export", "-c", str(work / "hab.yaml"), "-o", str(out)],
              "signing the %s bootloader" % board, redact=password,
-             env=dict(os.environ, **{PASSWORD_ENV: password}))
+             env=dict(os.environ, **{SIGNER_ENV: password}))
         image = out.read_bytes()
         check_signed(image, code)
         return image
@@ -316,11 +316,13 @@ def sign_bootloader(root: Path, board: str, code: bytes, entry: int, *, nxpimage
         shutil.rmtree(work, ignore_errors=True)
 
 
-PASSWORD_ENV = "OMV_OTA_HAB_KEY_PASSWORD"     # what the signing keys' password reaches nxpimage in
+# The environment variable the signing keys' one-call password reaches nxpimage in: the config
+# holds only its name (SPSDK's load_secret reads "$NAME").
+SIGNER_ENV = "OMV_OTA_HAB_KEY_PASSWORD"
 
 
 def _hab_config(board: str, entry: int, files: dict) -> str:
-    password = "$" + PASSWORD_ENV
+    env_ref = "$" + SIGNER_ENV
     head = """options:
   flags: 8
   startAddress: 0x20000000
@@ -360,7 +362,7 @@ sections:
       AuthenticateData_Engine: ANY
       AuthenticateData_EngineConfiguration: 0
       Signer: type=file;file_path=%s;password=%s
-""" % (cert, key, password, key, password)
+""" % (cert, key, env_ref, key, env_ref)
     (csf_key, csf_cert), (img_key, img_cert) = files["csf"], files["img"]
     return head + """  - InstallCSFK:
       InstallCSFK_File: %s
@@ -379,7 +381,7 @@ sections:
       AuthenticateData_Engine: ANY
       AuthenticateData_EngineConfiguration: 0
       Signer: type=file;file_path=%s;password=%s
-""" % (csf_cert, csf_key, password, img_cert, img_key, password)
+""" % (csf_cert, csf_key, env_ref, img_cert, img_key, env_ref)
 
 
 IVT_HEADER = 0x402000D1
