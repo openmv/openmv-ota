@@ -26,6 +26,7 @@ clean checkout could never build firmware without this step.
 
 from __future__ import annotations
 
+import ast
 import contextlib
 import hashlib
 import os
@@ -432,14 +433,18 @@ def _write_wrapper_manifest(p, repo: Path, name: str,
     # Editable device modules (logger + watchdog) frozen so boot.py / the installer / the
     # app share them; prefer the project's copy, fall back to the bundled default.
     networked = not get_board(name).ota_runtime_drops_network
+    projects = {}                                  # module -> the project's own copy, read
+    tools = [("boot.py", _BOOT_PY)]                # what this tool freezes that calls into them
     for mod in _FROZEN_DEVICE_MODULES:
         if mod in _NETWORK_ONLY_MODULES and not networked:
             continue
         src = p.root / "device" / mod
         if src.exists() or src.is_symlink():
-            dev.joinpath(mod).write_bytes(_project_bytes(p, "device/" + mod, "device/" + mod))
+            projects[mod] = _project_bytes(p, "device/" + mod, "device/" + mod)
+            dev.joinpath(mod).write_bytes(projects[mod])
         else:
             shutil.copy2(_DEVICE_DIR / mod, dev / mod)
+            tools.append((mod, _DEVICE_DIR / mod))
         freezes.append('freeze("%s", "%s")\n' % (dev.as_posix(), mod))
     # The module boot.py makes the camera's flash key with, and keys the slot cipher's engine
     # (the AE3) or reads the booted slot into RAM (the H7 Plus, the Pure Thermal). Nowhere
@@ -454,10 +459,15 @@ def _write_wrapper_manifest(p, repo: Path, name: str,
     # OTA-updatable, while this one is the floor that a bad update cannot erase.
     shutil.copy2(_DEVICE_DIR / "openmv_ota" / "data" / "installer.py", mods / "openmv_installer.py")
     freezes.append(owned % (mods.as_posix(), "openmv_installer.py"))
+    tools.append(("openmv_installer.py", mods / "openmv_installer.py"))
+    if _firmware_makes_key(name):
+        tools.append((_SLOT_ENGINE_MODULE, mods / _SLOT_ENGINE_MODULE))
     # The camera's keys (openmv_se): frozen, not in the romfs, so recovery -- which runs
     # precisely when the romfs is gone -- signs its check-ins and opens its updates too.
     for rel in _stage_key_package(mods, name):
         freezes.append(owned % (mods.as_posix(), rel))
+        tools.append((rel, mods / rel))
+    _check_device_modules(projects, tools)
     if core_split:
         # Two freezes of per-core directories replace the per-file list: for the main core
         # `$(MCU_CORE)` names the directories holding every module above -- the tool's at
@@ -736,6 +746,106 @@ def _relink_for_stub(overlay: Path, name: str, stub) -> None:
     # Both files checked before either is written: a refusal leaves the overlay as it was.
     h.write_text(new_h, encoding="utf-8")
     mk.write_text(text, encoding="utf-8")
+
+
+def _module_names(text: bytes) -> set[str] | None:
+    """The names ``import mod`` gives ``mod.<name>`` access to: what the module's top level
+    defines, inside its ``if``/``try`` blocks too, and what a function makes ``global``. None
+    when that cannot be told -- a module that does not parse (mpy-cross reports it, with its
+    line) or that star-imports."""
+    try:
+        tree = ast.parse(text)
+    except (SyntaxError, ValueError):
+        return None
+    names: set[str] = set()
+
+    def top(body):
+        for st in body:
+            if isinstance(st, (ast.FunctionDef, ast.AsyncFunctionDef, ast.ClassDef)):
+                names.add(st.name)
+            elif isinstance(st, (ast.Assign, ast.AnnAssign, ast.AugAssign, ast.For, ast.AsyncFor,
+                                 ast.With, ast.AsyncWith)):
+                targets = (st.targets if isinstance(st, ast.Assign) else
+                           [i.optional_vars for i in st.items if i.optional_vars is not None]
+                           if isinstance(st, (ast.With, ast.AsyncWith)) else [st.target])
+                for t in targets:
+                    names.update(n.id for n in ast.walk(t) if isinstance(n, ast.Name))
+            elif isinstance(st, (ast.Import, ast.ImportFrom)):
+                for a in st.names:
+                    if a.name == "*":
+                        return False
+                    names.add(a.asname or a.name.split(".")[0])
+            for field_ in ("body", "orelse", "finalbody"):
+                if not isinstance(st, (ast.FunctionDef, ast.AsyncFunctionDef, ast.ClassDef)) \
+                        and isinstance(getattr(st, field_, None), list):
+                    if top(getattr(st, field_)) is False:
+                        return False
+            for h in getattr(st, "handlers", []):
+                if top(h.body) is False:
+                    return False
+        return True
+
+    if top(tree.body) is False:
+        return None
+    for n in ast.walk(tree):
+        if isinstance(n, ast.Global):
+            names.update(n.names)
+    return names
+
+
+def _module_calls(text: bytes, modules) -> dict[str, set[str]]:
+    """What a module of this tool reaches in each of ``modules``: ``mod.<name>`` through any
+    name it imported ``mod`` as, and ``from mod import <name>``. A name it first asks
+    ``hasattr(mod, ...)`` about is one it can do without, and is left out."""
+    tree = ast.parse(text)
+    alias: dict[str, str] = {}
+    out: dict[str, set[str]] = {}
+    optional: set[tuple[str, str]] = set()
+    for n in ast.walk(tree):
+        if isinstance(n, ast.Import):
+            for a in n.names:
+                if a.name in modules:
+                    alias[a.asname or a.name] = a.name
+        elif isinstance(n, ast.ImportFrom) and n.module in modules:
+            out.setdefault(n.module, set()).update(a.name for a in n.names if a.name != "*")
+    for n in ast.walk(tree):
+        if isinstance(n, ast.Attribute) and isinstance(n.value, ast.Name) and n.value.id in alias:
+            out.setdefault(alias[n.value.id], set()).add(n.attr)
+        elif (isinstance(n, ast.Call) and isinstance(n.func, ast.Name) and n.func.id == "hasattr"
+              and len(n.args) == 2 and isinstance(n.args[0], ast.Name) and n.args[0].id in alias
+              and isinstance(n.args[1], ast.Constant) and isinstance(n.args[1].value, str)):
+            optional.add((alias[n.args[0].id], n.args[1].value))
+    return {m: {x for x in v if (m, x) not in optional} for m, v in out.items()}
+
+
+def _check_device_modules(projects: dict, tools: list) -> None:
+    """Refuse a firmware whose own modules call into a device module the project keeps an older
+    copy of. ``device/openmv_wdt.py`` and ``device/openmv_log.py`` are the project's files, frozen
+    next to this tool's ``boot.py`` and installer, and nothing brought them forward with the
+    tool: a project made with openmv-ota 1.0.13 built under 1.0.14 froze a ``openmv_wdt`` with
+    no ``stub_running()`` beside a ``boot.py`` that calls it, and every boot of that firmware
+    stopped on an AttributeError before the factory keys window opened. The project's own edits
+    stay its own: only a name this tool's code calls and the copy lacks refuses the build."""
+    if not projects:
+        return
+    defined = {mod[:-3]: _module_names(text) for mod, text in projects.items()}
+    defined = {m: v for m, v in defined.items() if v is not None}
+    gaps = []
+    for caller, path in tools:
+        for mod, wanted in sorted(_module_calls(Path(path).read_bytes(), defined).items()):
+            for attr in sorted(wanted - defined[mod]):
+                gaps.append((mod, attr, caller))
+    if not gaps:
+        return
+    from openmv_ota import __version__
+    one = len({m for m, _, _ in gaps}) == 1
+    raise BuildError(
+        "%s. The project's cop%s older than openmv-ota %s's, and the firmware would stop on "
+        "an AttributeError at boot: `openmv-ota project lib update` brings %s up to date and "
+        "keeps your settings (ENABLED, UART, ...)."
+        % ("; ".join("device/%s.py has no %s, which %s uses" % g for g in gaps),
+           "y is" if one else "ies are", __version__, "it" if one else "them"),
+        exit_code=1)
 
 
 def _project_bytes(p, rel: str, what: str) -> bytes:
