@@ -1131,7 +1131,10 @@ def test_rt1060_ota_build_relinks_the_image_and_its_text_behind_the_stub(make_pr
     assert "#define OMV_FLASH_FFS_LENGTH            0x00400000\n" in seen["h"]
     assert "OMV_FIRM_BASE=0x60000000\nOMV_FIRM_ADDR=0x60050000\n" in seen["mk"]
     assert "\nOMV_BOOT_CFLAGS += -UOMV_BOOT_JUMP -DOMV_BOOT_JUMP=0x60040000\n" in seen["mk"]
-    assert sorted(o.name for o in r.outputs) == ["OPENMV_RT1060-firmware.bin", "OPENMV_RT1060-stub.bin"]
+    assert sorted(o.name for o in r.outputs) == ["OPENMV_RT1060-bootloader.bin",
+                                                 "OPENMV_RT1060-firmware.bin", "OPENMV_RT1060-stub.bin"]
+    # ...the flashloader, linked with the stub's check, as the ROM boots it (an IVT first)
+    assert (r.outputs[0].parent / "OPENMV_RT1060-bootloader.bin").read_bytes()[:4] == b"\xd1\x00\x20\x40"
     assert fw._stub_record_addr("OPENMV_RT1060") == 0x603FF000
 
 

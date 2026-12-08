@@ -308,8 +308,10 @@ def _imx_files(board: str, op: str, raw: dict, out_dir: Path, built: _Built) -> 
     files: dict[str, Path] = {}
     composed = None
     if op in imx.ROM_OPS:                            # recovery over SDP: the RAM flashloader + the
-        files["sdphost_loader"] = _loader(sd["loader"], board)   # bundled secure bootloader (SBL).
-        files["blhost_loader"] = _loader(bl["sbl_loader"], board)   # the resident-SBL ops need neither.
+        files["sdphost_loader"] = _loader(sd["loader"], board)   # secure bootloader (SBL): the
+        sbl = out_dir / ("%s-bootloader.bin" % board)            # project's, which checks its
+        files["blhost_loader"] = (built.take(sbl) if sbl.exists()  # stub, when built; else the
+                                  else _loader(bl["sbl_loader"], board))   # bundled one.
     if op in ("firmware", "factory", "provision"):
         # a stub board's composed image goes where the bare firmware went, see _firmware_image
         composed = _firmware_image(board, out_dir, built)

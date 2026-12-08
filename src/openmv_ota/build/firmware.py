@@ -318,6 +318,9 @@ def _build_one(p, repo: Path, name: str, out_dir: Path, *, jobs, incremental,
         outputs += stub_mod.build_for_firmware(p, name, out_dir, jobs,
                                                key_passphrase_file=key_passphrase_file,
                                                allow_dev_key=allow_dev_key)
+        if ota:                                         # an RT board's flashloader checks it
+            from . import sbl
+            outputs += sbl.build_for_firmware(p, name, out_dir, jobs)
         # What `build romfs` and `flash` will trust, once the whole board has built: a run that
         # fails part way (its stub, say) leaves what it wrote unrecorded, and so refused.
         from . import provenance

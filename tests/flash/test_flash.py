@@ -300,6 +300,22 @@ def test_imx_uses_bundled_flashloader(imx_project):
     assert not any("flash_loader.bin" in a[-1] for a in ran[n:])   # firmware path loads no flashloader
 
 
+def test_imx_recovery_writes_the_projects_flashloader_once_built(imx_project):
+    """A project whose build linked the flashloader with its check of the stub has the ROM path
+    write that one (checked as built, like the firmware); a project without one, the bundled."""
+    root, ran, _rec = imx_project
+    sbl = root / "build" / "OPENMV_RT1060-bootloader.bin"
+    sbl.write_bytes(b"\xd1\x00\x20\x40" + b"s" * 6000)
+    built.record(root, sbl)
+    fl.flash_factory(str(root), board="OPENMV_RT1060", provision=True)
+    writes = [a for a in ran if "write-memory" in a]
+    assert any(a[-1].endswith("OPENMV_RT1060-bootloader.bin") and "0x60001000" in a for a in writes)
+    assert not any("blhost_flash_loader.bin" in a[-1] for a in ran)
+    sbl.write_bytes(b"planted")                                 # not what the build wrote
+    with pytest.raises(FlashError):
+        fl.flash_factory(str(root), board="OPENMV_RT1060", provision=True)
+
+
 def test_imx_missing_build_artifact_errors(tmp_path, monkeypatch):
     # loaders are bundled, but the firmware image still has to be built first
     (tmp_path / "build").mkdir()

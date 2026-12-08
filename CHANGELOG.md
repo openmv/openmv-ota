@@ -28,6 +28,15 @@ follow [Semantic Versioning](https://semver.org/spec/v2.0.0.html).
   bootloader opens it again on every boot, for bringing a locked chip up with a probe. The
   chip's debug-lock fuse overrides it.
 
+- **On an RT1062 with a secure boot key, the bootloader runs only a stub sealed under the
+  project's roots, and answers only what flashing takes.** `build firmware` links the RT's
+  bootloader (OpenMV's build of NXP's flashloader, carried in the package as an object) with
+  the stub's check, as `build/OPENMV_RT1060-bootloader.bin`, which the ROM-side `flash` ops
+  write. Before it jumps it checks the stub's footer as the N6 bootloader does; before each
+  host command a closed chip allows only flash erase, write and read-back, get-property and
+  reset (no execute, no RAM, no fuses). The RT stub now reads its secure boot fuses too
+  (the SRK hash, HAB closed), so a fused RT refuses the unsigned last resort.
+
 - **On an N6 with a secure boot key, the bootloader runs only a stub sealed under the
   project's roots.** The bootloader `build firmware` makes for the N6 checks the boot stub's
   footer before it jumps to it: a factory certificate from one of the project's roots, the
