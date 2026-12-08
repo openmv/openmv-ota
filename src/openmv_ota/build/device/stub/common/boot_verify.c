@@ -2,11 +2,12 @@
  * OpenMV boot stub -- the bootloader's check of the stub.
  *
  * Not part of the stub. `build firmware` compiles this file, with the same roots the stub
- * bakes in, into one object the OpenMV bootloader links: the OTA build's board overlay adds
- * it to the bootloader's link and turns the bootloader's jump into a call to
- * omv_ota_boot_check(). The boot ROM checks the bootloader, the bootloader checks the stub,
- * the stub checks every slot: on a chip that holds a secure boot key, no stage runs code the
- * previous one did not verify.
+ * bakes in, into one object the bootloader links. On the STM32 boards the bootloader is
+ * OpenMV's: the OTA build's board overlay adds the object to its link and turns its jump into
+ * a call to omv_ota_boot_check(). On the i.MX RT it is OpenMV's build of NXP's flashloader,
+ * which asks two hooks instead (STUB_BOOT_SBL, at the end). The boot ROM checks the
+ * bootloader, the bootloader checks the stub, the stub checks every slot: on a chip that
+ * holds a secure boot key, no stage runs code the previous one did not verify.
  *
  * On such a chip the bootloader jumps to the stub only if the stub's footer
  * (openmv_ota.ota.stub_footer) verifies: a factory certificate from one of the project's
@@ -151,6 +152,82 @@ uint32_t omv_ota_boot_check(void) {
     *(volatile uint32_t *) 0xE000ED0CU = 0x05FA0004U;               // SCB->AIRCR: SYSRESETREQ
     __asm volatile ("dsb 0xF" ::: "memory");
     for (;;) {
+    }
+}
+#endif
+
+#ifdef STUB_BOOT_SBL
+// The i.MX RT bootloader (OpenMV's build of NXP's flashloader, openmv_rt_bootloader) asks two
+// hooks (its bl_omv_hooks.h). The ROM runs it from flash; it serves the host's blhost commands
+// and, once the host is quiet, jumps to the stub's vector table at STUB_FLASH_HEAD_OFFSET.
+
+// Whether it may jump. On false it keeps serving the host, without its timeout, as when there
+// is no application at all. The vector table it reads must be inside what the footer hashes.
+bool omv_sbl_app_ok(uint32_t applicationAddress) {
+    (void) applicationAddress;      // read from the vector table, which the hash covers
+    if (!port_secure_boot()) {
+        return true;
+    }
+    const uint8_t *sector = (const uint8_t *) STUB_FLASH_ORIGIN;
+    if (!omv_ota_stub_ok(sector, STUB_FLASH_LENGTH, STUB_VERSION, NULL)) {
+        return false;
+    }
+    footer_header_t h;
+    memcpy(&h, sector + STUB_FLASH_LENGTH - FOOTER_SIZE, sizeof(h));
+    return h.image_size >= STUB_FLASH_HEAD_OFFSET + 8U;
+}
+
+// The flashloader's command tags (its bl_command.h): the ones a closed chip still answers.
+#define SBL_CMD_FLASH_ERASE_REGION  (0x02U)
+#define SBL_CMD_READ_MEMORY         (0x03U)
+#define SBL_CMD_WRITE_MEMORY        (0x04U)
+#define SBL_CMD_GET_PROPERTY        (0x07U)
+#define SBL_CMD_RESET               (0x0BU)
+#define SBL_MEMORY_DEFAULT          (0U)    // the memory id the address selects
+#define SBL_MEMORY_FLEXSPI_NOR      (9U)
+// Reads stop where the filesystem starts: below it the code and the slots (ciphertext at
+// rest), from STUB_ROMFS_ORIGIN the romfs slots (ciphertext too).
+#define SBL_READ_END                (STUB_RECORD_ADDR + STUB_FLASH_BLOCK)
+
+static bool sbl_within(uint32_t addr, uint32_t len, uint32_t start, uint32_t end) {
+    return addr >= start && addr <= end && len <= end - addr;
+}
+
+// Whether a command may run, given the packet (tag, flags, reserved, parameter count, then
+// that many little-endian words). On a closed chip the host can only do what flashing a
+// camera takes -- erase and write the flash, read back the code and the slots, ask the
+// properties, reset -- and nothing that runs code, reaches RAM or a peripheral, or touches a
+// fuse: what it writes, the ROM (the bootloader), this check (the stub) and the stub (the
+// slots) still verify before anything runs.
+bool omv_sbl_command_allowed(const uint8_t *packet, uint32_t length) {
+    if (!port_secure_boot()) {
+        return true;
+    }
+    if (length < 4U) {
+        return false;
+    }
+    uint32_t n = packet[3];
+    if (length < 4U + 4U * n) {
+        return false;
+    }
+    uint32_t p[3] = { 0, 0, SBL_MEMORY_DEFAULT };
+    for (uint32_t i = 0; i < n && i < 3U; i++) {
+        memcpy(&p[i], packet + 4U + 4U * i, sizeof(p[i]));
+    }
+    switch (packet[0]) {
+        case SBL_CMD_GET_PROPERTY:
+        case SBL_CMD_RESET:
+            return true;
+        case SBL_CMD_FLASH_ERASE_REGION:
+        case SBL_CMD_WRITE_MEMORY:
+            return n >= 2U && (p[2] == SBL_MEMORY_DEFAULT || p[2] == SBL_MEMORY_FLEXSPI_NOR) &&
+                   sbl_within(p[0], p[1], STUB_XIP_BASE, STUB_XIP_BASE + STUB_FLASH_SIZE);
+        case SBL_CMD_READ_MEMORY:
+            return n >= 2U && (p[2] == SBL_MEMORY_DEFAULT || p[2] == SBL_MEMORY_FLEXSPI_NOR) &&
+                   (sbl_within(p[0], p[1], STUB_XIP_BASE, SBL_READ_END) ||
+                    sbl_within(p[0], p[1], STUB_ROMFS_ORIGIN, STUB_ROMFS_ORIGIN + STUB_ROMFS_LENGTH));
+        default:
+            return false;
     }
 }
 #endif
