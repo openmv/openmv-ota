@@ -1685,6 +1685,125 @@ def test_a_linked_device_module_fails_the_firmware_build(make_project, monkeypat
         fw.build_firmware(root, firmware=repo, keep_build_dir=True)
 
 
+
+# --- the project's device modules against this tool's frozen code -----------------------------
+
+def _drop_def(text, name):
+    """``text`` without its top-level ``def name``: the copy an older openmv-ota scaffolded."""
+    import re
+    out, n = re.subn(r"(?ms)^def %s\(.*?(?=^\S)" % re.escape(name), "", text, count=1)
+    assert n == 1, name
+    return out
+
+
+def test_a_device_module_older_than_boot_py_fails_the_firmware_build(make_project, monkeypatch):
+    # Measured on the bench: a project made with 1.0.12 built under 1.0.14 froze its own
+    # openmv_wdt (no stub_running) next to 1.0.14's boot.py, and every boot of that firmware
+    # stopped on an AttributeError before the factory keys window opened.
+    make = _fake_make(["bin/firmware.bin"])
+    monkeypatch.setattr(fw, "_run_make", make)
+    root, repo, _app = make_project(ota=True)
+    wdt = Path(root) / "device" / "openmv_wdt.py"
+    wdt.write_text(_drop_def(wdt.read_text(), "stub_running"))
+    with pytest.raises(BuildError, match=r"^device/openmv_wdt.py has no stub_running, which boot.py "
+                                         r"uses\. The project's copy is older than openmv-ota "
+                                         r"\S+'s.*`openmv-ota project lib update` brings it up"):
+        fw.build_firmware(root, firmware=repo)
+    assert not any("clean" not in c for c in make.calls)            # refused before make ran
+
+
+def test_every_stale_device_module_is_named(make_project, monkeypatch):
+    monkeypatch.setattr(fw, "_run_make", _fake_make(["bin/firmware.bin"]))
+    root, repo, _app = make_project(ota=True)
+    wdt = Path(root) / "device" / "openmv_wdt.py"
+    wdt.write_text(_drop_def(_drop_def(wdt.read_text(), "arm_for_install"), "stub_running"))
+    log = Path(root) / "device" / "openmv_log.py"
+    log.write_text(log.read_text().replace("\nlog = ", "\nlogger = "))
+    with pytest.raises(BuildError) as e:
+        fw.build_firmware(root, firmware=repo)
+    msg = str(e.value)
+    for gap in ("device/openmv_log.py has no log, which boot.py uses",
+                "device/openmv_wdt.py has no stub_running, which boot.py uses",
+                "device/openmv_wdt.py has no arm_for_install, which openmv_installer.py uses",
+                "The project's copies are older", "brings them up to date"):
+        assert gap in msg, (gap, msg)
+
+
+def test_a_device_module_edited_but_complete_still_builds(make_project, monkeypatch):
+    # The device modules are the project's own: an edit that keeps what this tool calls builds.
+    monkeypatch.setattr(fw, "_run_make", _fake_make(["bin/firmware.bin"]))
+    root, repo, _app = make_project(ota=True)
+    wdt = Path(root) / "device" / "openmv_wdt.py"
+    wdt.write_text(wdt.read_text().replace("ENABLED = False", "ENABLED = True")
+                   + "\n\ndef my_own_helper():\n    return 1\n")
+    r = fw.build_firmware(root, firmware=repo, keep_build_dir=True)[0]
+    assert "def my_own_helper" in next(r.build_dir.rglob("openmv_wdt.py")).read_text()
+
+
+def test_module_names_reads_what_import_reaches():
+    names = fw._module_names(b"""
+import os, a.b as ab
+from x import y as z, w
+A = 1
+B: int = 2
+C += 3
+(D, [E]) = 4, [5]
+def f():
+    global G
+class K:
+    def method(self):
+        pass
+if A:
+    H = 1
+else:
+    I = 2
+try:
+    J = 1
+except ImportError:
+    L = 2
+finally:
+    M = 3
+for N in ():
+    pass
+with open(\"f\") as fh:
+    O = 1
+""")
+    assert names == {"os", "ab", "z", "w", "A", "B", "C", "D", "E", "f", "G", "K", "H", "I", "J",
+                     "L", "M", "N", "fh", "O"}                 # not `method`, not `y`, not `a`
+
+
+@pytest.mark.parametrize("src", [
+    b"from m import *\n",
+    b"if X:\n    from m import *\n",
+    b"try:\n    pass\nexcept Exception:\n    from m import *\n",
+    b"def broken(:\n",
+])
+def test_module_names_does_not_guess(src):
+    # A star import or a module that does not parse: nothing can be said, so nothing is refused
+    # (mpy-cross reports the syntax error itself, with its line).
+    assert fw._module_names(src) is None
+
+
+def test_module_calls_follows_aliases_and_skips_what_is_asked_first():
+    calls = fw._module_calls(b"""
+import openmv_wdt as w, os
+from openmv_log import log
+w.feed()
+if hasattr(w, "newer"):
+    w.newer()
+os.sep
+""", {"openmv_wdt", "openmv_log"})
+    assert calls == {"openmv_wdt": {"feed"}, "openmv_log": {"log"}}
+
+
+def test_check_device_modules_with_nothing_or_unparsable_to_check(tmp_path):
+    caller = tmp_path / "boot.py"
+    caller.write_text("import openmv_wdt\nopenmv_wdt.feed()\n")
+    fw._check_device_modules({}, [("boot.py", caller)])                  # nothing of the project's
+    fw._check_device_modules({"openmv_wdt.py": b"def (:\n"}, [("boot.py", caller)])   # mpy-cross's
+    with pytest.raises(BuildError, match="has no feed, which boot.py uses"):
+        fw._check_device_modules({"openmv_wdt.py": b"X = 1\n"}, [("boot.py", caller)])
+
 # --- the stub link guard ---------------------------------------------------------------------
 
 def _elf(sections):
