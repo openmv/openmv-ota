@@ -18,7 +18,10 @@ follow [Semantic Versioning](https://semver.org/spec/v2.0.0.html).
   firmware's TOC rule runs on a private copy of its toolkit holding the content key, and the
   build checks the TOC carries the project's certificates and a content certificate naming the
   bootloader. On the AE3 secure node (not provisioned) a TOC so signed booted, and one signed
-  over a changed bootloader booted nothing.
+  over a changed bootloader booted nothing. `flash lockdown -b OPENMV_AE3 --step status` reads
+  the SE's life cycle and HBK1 (`alif.info()`) and checks the TOC in MRAM signs the bootloader in
+  MRAM with the project's keys; the burning steps are refused there, since provisioning the SE
+  also closes its debug port.
 
 - **`flash lockdown` on the RT1062.** `--step status` reads the SRK words, word 6 (HAB closed,
   boot from fuses, the debug fuses), HAB's verdict this boot and the SRK table in the

@@ -491,10 +491,24 @@ secure state at every boot, and treats an active debug port as a security violat
 probe has touched the chip, even to read it, the next boot fails until a power cycle, and the
 camera comes up in the ROM's serial downloader instead. Power it off and on and it boots.
 
+On the AE3 `flash lockdown` only reads: provisioning the SE (HBK1, then its SE life cycle)
+also closes the debug port, so it is the last step a chip takes, and `--step status` shows where
+the chip stands: the SE firmware, the life cycle, HBK1, and whether the TOC in MRAM signs the
+bootloader in MRAM with the project's keys.
+
+```
+$ openmv-ota flash lockdown -b OPENMV_AE3 --step status
+camera 0860aa4000000000
+  SE firmware       SES B4 v1.104.0 Feb 19 2025 18:30:17
+  life cycle        DM (1): not provisioned, debug open
+  HBK1              blank
+  bootloader entry  signed with this project's keys (21872 bytes)
+```
+
 | Option | |
 |---|---|
-| `-b`, `--board` | `OPENMV_N6` or `OPENMV_RT1060` |
-| `--step` | `status`, `hash` or `close` |
+| `-b`, `--board` | `OPENMV_N6`, `OPENMV_RT1060` or `OPENMV_AE3` |
+| `--step` | `status`, `hash` or `close` (`status` alone on the AE3) |
 | `--confirm UID` | the camera's unique id: what a burning step needs |
 | `--serial SN` | the camera's USB serial number, when several are attached |
 | `--mpremote PATH` | mpremote to use (default: `python -m mpremote`) |
