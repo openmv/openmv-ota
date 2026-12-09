@@ -146,6 +146,10 @@ uint32_t omv_ota_boot_check(void) {
     }
     volatile uint32_t *magic = (volatile uint32_t *) STUB_BOOT_MAGIC_ADDR;
     *magic = STUB_BOOT_MAGIC_VALUE;
+    *(volatile uint32_t *) 0xE000EDFCU &= ~(1U << 24);              // DEMCR.TRCENA off: with
+                                                                    // it on, an Alif core spins
+                                                                    // in the reset (as openmv's
+                                                                    // own entry to DFU says)
     __asm volatile ("dsb 0xF" ::: "memory");
     *(volatile uint32_t *) 0xE000EF68U = (uint32_t) magic;          // SCB->DCCMVAC: to memory
     __asm volatile ("dsb 0xF" ::: "memory");

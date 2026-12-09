@@ -346,3 +346,104 @@ def test_a_closed_rt_bootloader_answers_only_what_flashing_takes(sbl, tag, param
 def test_a_short_rt_command_packet_is_refused(sbl):
     assert sbl.run("cmd", 1, "07") == "refused"                    # no header
     assert sbl.cmd(0x04, 0x60040000, count=2) == "refused"         # claims a word it lacks
+
+
+# The AE3's gate (stub/ports/alif/secure_gate.c), on the host: in the bootloader it asks the SE
+# for its life cycle through the bootloader's services (faked here) and leaves it in a note; in
+# the stub it reads that note. The note's word is a host variable.
+_ALIF_CONFIG_H = r"""
+#include <stdint.h>
+extern uint32_t host_note;
+#define STUB_SECURE_BOOT_FUSES      1
+#define STUB_BOOT_NOTE_ADDR         ((uintptr_t) &host_note)
+#define STUB_FLASH_ORIGIN           0x80020000
+#define STUB_FLASH_LENGTH           0x8000
+"""
+
+_ALIF_HARNESS_C = r"""
+#include <stdio.h>
+#include <stdlib.h>
+#include <string.h>
+#include "stub.h"
+#include "port.h"
+
+uint32_t host_note;
+#ifdef STUB_GATE_IN_BOOTLOADER
+static int g_lcs, g_rc, g_err, g_up, g_down, g_asked;
+void alif_services_init(void) { g_up++; }
+void alif_services_deinit(void) { g_down++; }
+uint32_t SERVICES_register_channel(uint32_t mhu_id, uint32_t channel) { return mhu_id * 4 + channel; }
+uint32_t SERVICES_system_get_device_data(uint32_t handle, void *data, uint32_t *error) {
+    g_asked++;
+    if (handle != 0 || g_up != g_down + 1) return 99;          // the bootloader's channel, up
+    memset(data, 0xAA, 140);
+    ((uint8_t *) data)[136] = (uint8_t) g_lcs;
+    *error = (uint32_t) g_err;
+    return (uint32_t) g_rc;
+}
+// boot <lcs> <rc> <error> -> "<secure> <note hex> <times asked> <up> <down>"
+int main(int argc, char **argv) {
+    if (argc != 5) return 2;
+    g_lcs = atoi(argv[2]); g_rc = atoi(argv[3]); g_err = atoi(argv[4]);
+    port_boot_note();
+    port_debug_open();
+    bool secure = port_secure_boot();
+    printf("%d %08x %d %d %d\n", secure, host_note, g_asked, g_up, g_down);
+    return 0;
+}
+#else
+// stub <note> -> "<secure>"
+int main(int argc, char **argv) {
+    if (argc != 3) return 2;
+    host_note = (uint32_t) strtoul(argv[2], NULL, 0);
+    printf("%d\n", port_secure_boot());
+    return 0;
+}
+#endif
+"""
+
+
+@pytest.fixture(scope="module")
+def alif_gate(tmp_path_factory):
+    d = tmp_path_factory.mktemp("alifgate")
+    (d / "stub_config.h").write_text(_ALIF_CONFIG_H)
+    (d / "stub_keys.h").write_text(stub_mod.stub_keys_header(trust.root_keys(), PRODUCT_ID, 3))
+    (d / "harness.c").write_text(_ALIF_HARNESS_C)
+    gate = stub_mod.STUB_DIR / "ports" / "alif" / "secure_gate.c"
+    exes = {}
+    for where, extra in (("boot", ["-DSTUB_GATE_IN_BOOTLOADER"]), ("stub", [])):
+        exes[where] = d / where
+        subprocess.run(["gcc", "-O1", "-Wall", "-Werror", "-I", str(d), "-I", str(COMMON), *extra,
+                        str(d / "harness.c"), str(gate), "-o", str(exes[where])], check=True)
+
+    def run(where, *args):
+        return subprocess.run([str(exes[where]), where, *map(str, args)], check=True,
+                              capture_output=True, text=True).stdout.split()
+    return run
+
+
+@pytest.mark.parametrize("lcs, rc, err, secure", [
+    (1, 0, 0, "0"),         # DM: not provisioned
+    (0, 0, 0, "0"),         # CM
+    (5, 0, 0, "1"),         # SE: provisioned
+    (7, 0, 0, "1"),         # RMA
+    (1, 3, 0, "1"),         # the SE did not answer: closed
+    (1, 0, 9, "1"),         # ... or answered with an error
+])
+def test_the_ae3_bootloader_asks_the_se_once_and_leaves_the_stub_a_note(alif_gate, lcs, rc, err, secure):
+    s, note, asked, up, down = alif_gate("boot", lcs, rc, err)
+    assert s == secure
+    want = lcs if rc == 0 and err == 0 else 0xFF
+    assert note == "%08x" % (0x4F4D4C00 | want)
+    assert (asked, up, down) == ("1", "1", "1")        # one question; the services down again
+
+
+@pytest.mark.parametrize("note, secure", [
+    (0x4F4D4C01, "0"),      # DM
+    (0x4F4D4C05, "1"),      # SE
+    (0x4F4D4CFF, "1"),      # the bootloader could not read it
+    (0x00000005, "0"),      # no note (a bootloader without the check): open
+    (0x4F4D4D05, "0"),      # not the tag
+])
+def test_the_ae3_stub_reads_the_note(alif_gate, note, secure):
+    assert alif_gate("stub", note) == [secure]
