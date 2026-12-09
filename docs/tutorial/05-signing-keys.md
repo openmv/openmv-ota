@@ -424,7 +424,7 @@ camera's REPL:
 | Step | What it does |
 |---|---|
 | `--step status` | Reads only: fuse words 18, 124 and 160-167, the ROM's verdict on the bootloader this boot, the key table in the bootloader's header, and whether debug is open. |
-| `--step hash` | Burns the table hash into fuse words 160-167, locks them and reads them back. |
+| `--step hash` | Burns the table hash into fuse words 160-167, locks them and reads them back. From then on the bootloader and the stub treat the camera as secure: they run only what the project's roots signed. |
 | `--step close` | Burns the life cycle (word 18) and DFT_DISABLE (word 124): after the next power cycle the ROM runs only a bootloader the table signs. |
 
 The two burning steps need `--confirm` with the camera's unique id, as `status` prints it.
@@ -432,7 +432,7 @@ Nothing on an open chip shows whether the burned hash is right: until a chip is 
 ROM's verdict covers only the bootloader's signature, not the fuses, and a chip closed on a
 wrong hash runs no bootloader at all. So the fuse words are exactly what ST's own provisioning
 burns: the table hash in big-endian words, as STM32CubeProgrammer's `-otp fwrite` writes the
-hash file.
+hash file. An N6 closed with them boots its signed bootloader.
 Locking the debug port is not a step: it is the last fuse a chip ever gets.
 
 On the RT1062 the same three steps burn HAB's fuses, and the hash is proven before anything

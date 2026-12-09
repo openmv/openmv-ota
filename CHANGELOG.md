@@ -40,7 +40,9 @@ follow [Semantic Versioning](https://semver.org/spec/v2.0.0.html).
   debug port. `--step hash` and `--step close` burn the table hash and the life cycle, each
   only with `--confirm` and the camera's id. The hash goes in as ST's own provisioning burns
   it (big-endian words, as STM32CubeProgrammer's `-otp fwrite` writes the hash file): nothing
-  on an open chip shows a wrong hash, and a chip closed on one never boots again.
+  on an open chip shows a wrong hash, and a chip closed on one never boots again. On the N6
+  secure node a chip closed this way boots the signed chain, refuses a stub with a flipped
+  signature or code byte, and opens its debug port again under `[ota].debug = "open"`.
 
 - **`[ota].debug = "open"`.** A locked N6 boots with its debug port shut; with `"open"` the
   bootloader opens it again on every boot, for bringing a locked chip up with a probe. The
@@ -65,6 +67,10 @@ follow [Semantic Versioning](https://semver.org/spec/v2.0.0.html).
   as before; `[ota].secure_boot = "always"` turns the check on for a bench.
 
 ### Fixed
+
+- **`flash lockdown` printed a burning step's status after the burn when piped.** The
+  status it reads first goes to stdout and the progress line to stderr; stdout is now flushed
+  between them.
 
 - **The N6 stub's secure boot gate read its fuses without reloading them.** Fuse words 18
   and 160-167 are not shadowed: their register holds the word only after a reload from the

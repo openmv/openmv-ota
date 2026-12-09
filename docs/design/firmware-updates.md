@@ -415,6 +415,16 @@ made good) and one with a code byte flipped each held the board in DFU for 30 s;
 stub, written the same way, booted. Built as the fuses say, the bootloader booted the stub
 with the bad signature: the gate read the chip as open.
 
+A fresh N6 was then closed (2026-12-08: the table hash burned, locked and read back, then
+DFT_DISABLE and the life cycle, word 18 = 0x1FF; the debug-lock fuse untouched), its
+bootloader built as the fuses say. After a power cycle the ROM ran the signed bootloader
+(its verdict in the scratch register: signature verified, which on a closed chip includes the
+table against the fuse words, burned big-endian), the bootloader the stub and the stub the
+firmware; the J-Link attached, halted the core and read memory, the bootloader having opened
+the port again (`[ota].debug = "open"`). With the hash burned the gate reads the chip as
+secure: the two bad stubs, written over DFU, each held the board in DFU for 30 s, and the good
+stub booted.
+
 On the RT1062 the bootloader is NXP's MCU flashloader as openmv_rt_bootloader keeps it,
 which the ROM boots from flash at 0x60001000, with two hooks this package adds. The package
 carries it as one relocatable object (`data/flashloaders/OPENMV_RT1060/flashloader.o`) and its

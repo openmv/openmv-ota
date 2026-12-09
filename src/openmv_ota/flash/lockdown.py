@@ -20,7 +20,8 @@ Nothing on an open chip shows whether the burned hash is right: until the chip i
 ROM's verdict (authStatus) covers only the bootloader's signature against the key in its own
 header, not the fuse words (a bootloader signed with keys the fuses never saw reads 2 as well),
 and a chip closed on a wrong hash runs no bootloader at all. So the words are exactly what ST's
-own provisioning burns for the same hash file (``RomKeys.otp``: big-endian words).
+own provisioning burns for the same hash file (``RomKeys.otp``: big-endian words), and an N6
+closed with them on the bench boots its signed bootloader.
 Locking the debug port (word 18's debug_lock) is not a step here: it is the last thing ever
 burned on a chip, and a project with ``[ota].debug = "open"`` keeps the port usable until then.
 """
@@ -256,6 +257,7 @@ def run(root, board: str, step: str, *, serial: str | None = None, mpremote: str
     if confirm != s["uid"]:
         raise FlashError("--step %s burns fuses on camera %s, and nothing burned comes back: "
                          "pass --confirm %s to do it" % (step, s["uid"], s["uid"]))
+    sys.stdout.flush()      # the status above, before the burn, also when stdout is a pipe
     print("burning (%s)..." % step, file=sys.stderr)
     r = on_camera(step)
     if not r.get("ok"):
