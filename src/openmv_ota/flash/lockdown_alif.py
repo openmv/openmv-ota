@@ -68,7 +68,8 @@ def device_script(step: str, plan) -> str:
 
 
 def parse(output: str) -> dict:
-    """The camera's ``alif.info()`` dump and its one MARK line, as one state."""
+    """The camera's ``alif.info()`` dump and its one MARK line, as one state (``{"state": ...}``,
+    as the other chips' scripts answer)."""
     from .lockdown import MARK
     from .lockdown import parse as parse_mark
     state = dict(parse_mark(output))
@@ -88,7 +89,7 @@ def parse(output: str) -> dict:
                          "with the alif module")
     state.update(ses=ses, lcs=raw[LCS_AT], hbk0=raw[HBK0_AT:HBK0_AT + 16].hex(),
                  hbk1=raw[HBK1_AT:HBK1_AT + 16].hex(), dcu=raw[DCU_AT:DCU_AT + 16].hex())
-    return state
+    return {"ok": True, "state": state}
 
 
 def toc_verdict(s: dict, plan) -> str:

@@ -302,7 +302,7 @@ def test_check_signed_toc(keys, fast):
     content = _private(root, "content")
     image = bytes(range(256)) * 80
     toc = signed_toc(k, content, image)
-    ak.check_signed_toc(toc, image, k)
+    ak.check_signed_toc(toc, hashlib.sha256(image).digest(), k)
     chain = k.certs["key1"] + k.certs["key2"]
     at = toc.find(chain) + len(chain)
     sig_at = at + 476
@@ -313,11 +313,11 @@ def test_check_signed_toc(keys, fast):
             (toc[:sig_at] + bytes([toc[sig_at] ^ 1]) + toc[sig_at + 1:], "not by this project's content key"),
             (toc[:at + 500], "not by this project's content key")):
         with pytest.raises(ProjectError, match=why):
-            ak.check_signed_toc(bad, image, k)
+            ak.check_signed_toc(bad, hashlib.sha256(image).digest(), k)
     with pytest.raises(ProjectError, match="does not name the bootloader"):
-        ak.check_signed_toc(toc, image + b"!", k)
+        ak.check_signed_toc(toc, hashlib.sha256(image + b"!").digest(), k)
     with pytest.raises(ProjectError, match="not by this project's content key"):
-        ak.check_signed_toc(signed_toc(k, fast[0], image), image, k)       # the root key, not the content key
+        ak.check_signed_toc(signed_toc(k, fast[0], image), hashlib.sha256(image).digest(), k)       # the root key, not the content key
 
 
 def test_rom_cli_for_the_ae3(tmp_path, fast, capsys):
