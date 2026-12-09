@@ -1,0 +1,344 @@
+"""The Alif SE's secure boot keys (openmv_ota.project.alif_keys): an RSA-3072 chain made once,
+read back checked, laid into a copy of Alif's toolkit to sign the AE3's TOC, and the check of
+the TOC it signs.
+
+The known answers are the AE3 secure node's: Alif's toolkit made its keys, its HBK1 and its
+key certificates."""
+
+from __future__ import annotations
+
+import base64
+import hashlib
+import json
+import stat
+import struct
+from pathlib import Path
+
+import pytest
+from cryptography.hazmat.primitives import serialization
+from cryptography.hazmat.primitives.asymmetric import rsa
+
+from openmv_ota.cli import main
+from openmv_ota.project import alif_keys as ak
+from openmv_ota.project.errors import ProjectError
+from openmv_ota.project.project import ProjectPaths
+
+BOARD = "OPENMV_AE3"
+_GENERATE = rsa.generate_private_key       # `fast` replaces it; a test that needs a new key
+
+# The AE3 secure node's public chain (openmv-hil secure/openmv-ae3-pag7936-secure.toml, public on
+# purpose), as Alif's toolkit made it: its HBK1 (utils/key/hbk1.bin) and its Key1 certificate.
+NODE_ROT = """-----BEGIN PUBLIC KEY-----
+MIIBojANBgkqhkiG9w0BAQEFAAOCAY8AMIIBigKCAYEAulD5VzV4VgYXnrGFf90f
+sQgvXvy+PZM1IwRXp2Giad3ubA4FNGmWrwU1naK+G5AICnII2V58xiV22ZlP6dy1
+qBsT4Gukok85LwVLW4vVn4Eef7UqyvDPdDYJKEnWmBk7iIHnrdwpagO5ttNKum/L
+Cf27EqADpL/lQRYGXO7SKBIKDJix6z3SgiL7iHMxu2q13DUB8k423vZonBb1upIs
+uErromnU4UdTGRzTLSeDCsmmFrELNNl5LmXoL60Ji8Q5S12BvIM7x743r91Oydq9
+u2LqveuDxGjabs/bz03npXfy9K13C0LAzmRoIa0YVWGn2gmWg+415GLAUop21mAY
+6sj5DRBDeL+DejfEfKA0E9x/pXpQ5YwvX3EkwCq1VpiWbXXNT//SrZP8hKlqrgat
+LxfZxKhCXqj3AsbKrI4uAO4TRwri1WtUuvQYsCtNmk8Mq4urFu/uwVnvcHe4ZqRW
+85J7j+qduzTvbgPEnKOkmFYOYIBtx1WNd0P2Qi9xg2VFAgMBAAE=
+-----END PUBLIC KEY-----
+"""
+NODE_SBKEY = """-----BEGIN PUBLIC KEY-----
+MIIBojANBgkqhkiG9w0BAQEFAAOCAY8AMIIBigKCAYEAoL2I/T0Ly+8nG7qRa8rq
+v9T+Thbv5ghmDz6KpqsFcJJt1Mdj4f9sBD7bMsh+iIAHBt1sBYQJONriKFHAL+Qq
+Uu2saQtIKtU4iaX1+ExVk0T7ddbJx3YnCHWbdc7axFLSnI8A6lhOET6BTfgMb6oI
+sRy/vs45Uye3FPU8UObQ0+aFVrq3tikICDzFA820zrZBECjRYdRYcKjnsu9DuNcZ
+36qF6oumVnBOjq6XbRcEXfSxVHbSIC5OZuExhyVF5+b7bPT33bLrOOHKa0bvPkHg
+w3FIkp2mZE0hvYxiRNuDXioBY/8qMS624B3/xQDx3HhpxCQBnUXlFwyvnCGDQons
+RcJISKKTMXLoHldDZfqSWJhHlMY0zT1Yixek2iEp+HImqvXveyt4FBMYpdA109uB
+JPLjKuO2exyyuD/1qnhT3RwYK6d59q3RNCyDK224lD1cpe9LMpmaybRt7TJpJuQj
+xd2Lb2BHes6IEn57mORGi7LxP47Y1dLYfxKiLAjGRdNVAgMBAAE=
+-----END PUBLIC KEY-----
+"""
+NODE_KEY1 = ("Y2tCUwAAAQByAAAAAQAAALpQ+Vc1eFYGF56xhX/dH7EIL178vj2TNSMEV6dhomnd7mwOBTRplq8FNZ2ivhuQCApy"
+             "CNlefMYldtmZT+nctagbE+BrpKJPOS8FS1uL1Z+BHn+1Ksrwz3Q2CShJ1pgZO4iB563cKWoDubbTSrpvywn9uxKg"
+             "A6S/5UEWBlzu0igSCgyYses90oIi+4hzMbtqtdw1AfJONt72aJwW9bqSLLhK66Jp1OFHUxkc0y0ngwrJphaxCzTZ"
+             "eS5l6C+tCYvEOUtdgbyDO8e+N6/dTsnavbti6r3rg8Ro2m7P289N56V38vStdwtCwM5kaCGtGFVhp9oJloPuNeRi"
+             "wFKKdtZgGOrI+Q0QQ3i/g3o3xHygNBPcf6V6UOWML19xJMAqtVaYlm11zU//0q2T/ISpaq4GrS8X2cSoQl6o9wLG"
+             "yqyOLgDuE0cK4tVrVLr0GLArTZpPDKuLqxbv7sFZ73B3uGakVvOSe4/qnbs0724DxJyjpJhWDmCAbcdVjXdD9kIv"
+             "cYNlRQAAAAAAAAAAAAAAr996TyNEIX8KAAAAACTpiO1Px/JJFUL2ov0fxJk6IfLlkrrkAF+LRw6KImtxSl04L8yI"
+             "LiObmpa/h/QTS+VZ8qhak3Kw6YqfappZfAeddlwLTvCI+z9wavDqmSIB8d4R60a/zM2KnaSK4sySTmCYDG3sQUJL"
+             "ZKE0supaWamXsOZc0fRUzs5IrRCIK829yiZ3Wj3jD1WyNFB1Z5Ax+fhgN7oJjA+qSZUpiFwg8Dr+22ULAiGKgYer"
+             "/6TB5Hnc03WgfW4cWXw+nvOXwa81yArj6ks9AK2PNjMUyQKRW2tbENrmhpb5Y8dSjg7jwc7Nb7tAPJ+c47TGZnkE"
+             "7x1J8b3tMcsgF7IXpbEq2t87OZnRYIj6l3sRm8mggsxTXdeKfWHoTtcBXc5hIOK4xxxN1hhhnojbl0ulmyKSEmo9"
+             "+xLgNMo7ZNiSkWj9QsmOritjRXon3zirZek+6ndPDhFRwf6D9aRkkvNJWNpC2//XlaKnocMthivZKdz+SHDf7w3J"
+             "NiIGdU2oa89FI7oQC1AwER56K5Sp+l6mZWxuxn8jAc5MFDynbcYPO3uCpMgXdcZX")
+NODE_HBK1 = "b70914326a403c70dca82a26ef04d431"
+
+
+@pytest.fixture(scope="module")
+def rsa3072():
+    """RSA-3072 keys are slow to make: one set serves the module."""
+    return [rsa.generate_private_key(public_exponent=65537, key_size=3072) for _ in range(3)]
+
+
+@pytest.fixture
+def fast(monkeypatch, rsa3072):
+    """``create`` takes the module's keys in turn instead of making new ones."""
+    pool = iter(rsa3072 * 20)
+    monkeypatch.setattr(rsa, "generate_private_key", lambda **kw: next(pool))
+    return rsa3072
+
+
+@pytest.fixture
+def keys(tmp_path, fast):
+    root = tmp_path / "proj"
+    root.mkdir()
+    return root, ak.create(root, BOARD)
+
+
+def _private(root, name):
+    from openmv_ota.ota.keys import load_private_key_pem
+    from openmv_ota.project.passphrase import resolve_passphrase
+    pem = ProjectPaths(root).private_keys_dir / ak.private_name(BOARD, name)
+    return load_private_key_pem(pem.read_bytes(), resolve_passphrase(root)[0])
+
+
+def test_hbk1_and_the_key_certificate_are_alif_toolkits():
+    """HBK1 is SHA-256 over the modulus and its Barrett constant (2^3143 // N), cut to 128 bits:
+    the node's hbk1.bin. And the node's Key1, as the toolkit wrote it, reads as the root key
+    vouching for the secure boot key -- the layout and the byte-reversed PSS signature."""
+    rot, sbkey = ak._public(NODE_ROT), ak._public(NODE_SBKEY)
+    assert ak.hbk(rot).hex() == NODE_HBK1
+    n = rot.public_numbers().n
+    assert ak.n_and_np(rot) == n.to_bytes(384, "big") + (2 ** 3143 // n).to_bytes(20, "big")
+    ak.check_key_cert(base64.b64decode(NODE_KEY1), rot, sbkey, "the node's key1")
+    with pytest.raises(ProjectError, match="names another key"):
+        ak.check_key_cert(base64.b64decode(NODE_KEY1), rot, rot, "key1")
+
+
+def test_a_key_certificate_made_here_is_the_toolkits_but_for_its_salt(fast):
+    signer, named, other = fast
+    cert = ak.key_cert(signer, named.public_key())
+    assert len(cert) == ak.KEY_CERT_SIZE == 840
+    assert struct.unpack_from("<IIII", cert) == (0x53426B63, 0x10000, 114, 1)
+    assert cert[420:424] == bytes(4)                          # the NV counter: 0
+    ak.check_key_cert(cert, signer.public_key(), named.public_key(), "c")
+    for bad, why in ((cert[:-1], "not a CryptoCell-312 key certificate"),
+                     (b"x" + cert[1:], "not a CryptoCell-312 key certificate"),
+                     (cert[:-1] + bytes([cert[-1] ^ 1]), "the signature does not verify")):
+        with pytest.raises(ProjectError, match=why):
+            ak.check_key_cert(bad, signer.public_key(), named.public_key(), "c")
+    with pytest.raises(ProjectError, match="signed by another key"):
+        ak.check_key_cert(cert, other.public_key(), named.public_key(), "c")
+    with pytest.raises(ProjectError, match="not an RSA-3072 public key"):
+        ak._public(_GENERATE(public_exponent=65537, key_size=1024).public_key()
+                   .public_bytes(serialization.Encoding.PEM,
+                                 serialization.PublicFormat.SubjectPublicKeyInfo).decode())
+    with pytest.raises(ProjectError, match="not a PEM public key"):
+        ak._public("nope")
+
+
+def test_create_keeps_the_keys_once(tmp_path, fast, keys):
+    root, k = keys
+    priv = ProjectPaths(root).private_keys_dir
+    assert sorted(p.name for p in priv.iterdir()) == sorted(ak.private_name(BOARD, n) for n in ak.KEYS)
+    for p in priv.iterdir():
+        assert b"ENCRYPTED" in p.read_bytes() and stat.S_IMODE(p.stat().st_mode) == 0o600
+    d = json.loads(ak.table_path(root, BOARD).read_text())
+    assert d["scheme"] == "alif-cc312-rsa3072" and d["hbk1"] == k.hbk1.hex()
+    assert set(d["certs"]) == {"key1", "key2"} and "PRIVATE" not in json.dumps(d)
+    assert ak.read(root, BOARD) == k
+    # Key1: the root key vouches for the secure boot key; Key2: that key for the content key
+    ak.check_key_cert(k.certs["key1"], k.key("rot"), k.key("sbkey"), "key1")
+    ak.check_key_cert(k.certs["key2"], k.key("sbkey"), k.key("content"), "key2")
+    assert _private(root, "rot").public_key().public_numbers() == k.key("rot").public_numbers()
+    with pytest.raises(ProjectError, match="trusts them for good"):
+        ak.create(root, BOARD)
+    with pytest.raises(ProjectError, match="the Alif SE boots OPENMV_AE3"):
+        ak.create(tmp_path / "other", "OPENMV_N6")
+    assert ak.read(tmp_path / "none", BOARD) is None
+    with pytest.raises(ProjectError, match="project keys rom create -b OPENMV_AE3"):
+        ak.require(tmp_path / "none", BOARD)
+
+
+@pytest.mark.parametrize("edit, why", [
+    (lambda d: d.update(scheme="x"), "is not a alif-cc312-rsa3072 key set"),
+    (lambda d: d.update(board="OPENMV_N6"), "is not a alif-cc312-rsa3072 key set"),
+    (lambda d: d["public"].pop("rot"), "is not a alif-cc312-rsa3072 key set"),
+    (lambda d: d.update(certs=[]), "is not a alif-cc312-rsa3072 key set"),
+    (lambda d: d["certs"].update(key1="zz"), "non-hexadecimal"),
+    (lambda d: d["certs"].update(key1=d["certs"]["key2"]), "key1 is signed by another key"),
+    (lambda d: d["public"].update(rot=7), "key1|object has no attribute"),
+    (lambda d: d.update(hbk1="00" * 16), "hbk1 does not match its root key"),
+])
+def test_read_back_checks_the_key_set(keys, edit, why):
+    root, _k = keys
+    path = ak.table_path(root, BOARD)
+    d = json.loads(path.read_text())
+    edit(d)
+    path.write_text(json.dumps(d))
+    with pytest.raises(ProjectError, match=why):
+        ak.read(root, BOARD)
+
+
+def test_a_damaged_key_file_says_so(keys):
+    root, _k = keys
+    ak.table_path(root, BOARD).write_text("{")
+    with pytest.raises(ProjectError, match="OPENMV_AE3.json"):
+        ak.read(root, BOARD)
+
+
+def _toolkit_layout(where: Path, privs: dict, certs: dict, unlock: str | None = "pw",
+                    hbk1: bytes | None = None) -> Path:
+    """Keys as Alif's toolkit keeps them: encrypted PEMs, their password file, the certs."""
+    enc = (serialization.BestAvailableEncryption(unlock.encode()) if unlock
+           else serialization.NoEncryption())
+    for name, rel in ak.TOOLKIT_KEYS.items():
+        (where / rel).parent.mkdir(parents=True, exist_ok=True)
+        (where / rel).write_bytes(privs[name].private_bytes(
+            serialization.Encoding.PEM, serialization.PrivateFormat.TraditionalOpenSSL, enc))
+    if unlock:
+        (where / ak.TOOLKIT_UNLOCK).write_text(unlock + "\n")
+    for name, rel in ak.TOOLKIT_CERTS.items():
+        (where / rel).parent.mkdir(parents=True, exist_ok=True)
+        (where / rel).write_bytes(certs[name])
+    if hbk1 is not None:
+        (where / ak.TOOLKIT_HBK1).write_bytes(hbk1)
+    return where
+
+
+def _chain(privs):
+    return {c: ak.key_cert(privs[s], privs[n].public_key()) for c, (s, n) in ak.SIGNS.items()}
+
+
+def test_import_adopts_the_toolkits_layout(tmp_path, fast):
+    privs = dict(zip(ak.KEYS, fast, strict=True))
+    src = _toolkit_layout(tmp_path / "tk", privs, _chain(privs), hbk1=ak.hbk(privs["rot"].public_key()))
+    root = tmp_path / "proj"
+    root.mkdir()
+    k = ak.import_keys(root, BOARD, src, None)              # the toolkit's own password file
+    assert k.certs["key1"] == (src / "cert/OEMSBKey1.crt").read_bytes()
+    assert k.hbk1 == ak.hbk(privs["rot"].public_key())
+    assert _private(root, "content").private_numbers() == privs["content"].private_numbers()
+    other = tmp_path / "other"
+    other.mkdir()
+    plain = _toolkit_layout(tmp_path / "plain", privs, _chain(privs), unlock=None)
+    assert ak.import_keys(other, BOARD, plain, None).hbk1 == k.hbk1      # unencrypted, no hbk1.bin
+
+
+def test_import_refusals(tmp_path, fast):
+    privs = dict(zip(ak.KEYS, fast, strict=True))
+    src = _toolkit_layout(tmp_path / "tk", privs, _chain(privs))
+    root = tmp_path / "proj"
+    root.mkdir()
+    with pytest.raises(ProjectError, match="wrong password"):
+        ak.import_keys(root, BOARD, src, "nope")
+    (src / ak.TOOLKIT_HBK1).write_bytes(bytes(16))
+    with pytest.raises(ProjectError, match="hbk1.bin is not the hash of"):
+        ak.import_keys(root, BOARD, src, None)
+    (src / ak.TOOLKIT_HBK1).unlink()
+    swapped = dict(privs, content=privs["sbkey"])
+    _toolkit_layout(src, swapped, _chain(privs))
+    with pytest.raises(ProjectError, match="key2 names another key"):
+        ak.import_keys(root, BOARD, src, None)
+    (src / "cert/OEMSBKey2.crt").unlink()
+    with pytest.raises(ProjectError, match="no .*OEMSBKey2.crt"):
+        ak.import_keys(root, BOARD, src, None)
+    small = _GENERATE(public_exponent=65537, key_size=1024)
+    (src / ak.TOOLKIT_KEYS["sbkey"]).write_bytes(small.private_bytes(
+        serialization.Encoding.PEM, serialization.PrivateFormat.TraditionalOpenSSL,
+        serialization.BestAvailableEncryption(b"pw")))
+    with pytest.raises(ProjectError, match="is not an RSA-3072 key"):
+        ak.import_keys(root, BOARD, src, None)
+    with pytest.raises(ProjectError, match="toolkit's layout"):
+        ak.import_keys(root, BOARD, tmp_path / "empty", None)
+    assert not ak.table_path(root, BOARD).exists()
+
+
+def _fake_toolkit(where: Path) -> Path:
+    """What the copy keeps and drops of a real toolkit: its tools and configs, its sample keys."""
+    for rel, data in (("app-gen-toc.py", "#!/usr/bin/env python3\n"), ("utils/cfg/x.cfg", "cfg"),
+                      ("utils/key/kce.txt", "0x00,."), ("utils/key/OEMRoT.pem", "SAMPLE"),
+                      ("utils/key/OEMSBKey.pem", "SAMPLE"), ("utils/key/OEMSBContent.pem", "SAMPLE"),
+                      ("utils/key/oem_keys_pass.pwd", "sample"), ("cert/OEMSBKey1.crt", "SAMPLE"),
+                      ("bin/SES.bin", "x" * 100), (".git", "gitdir: x"), ("guide.pdf", "pdf"),
+                      ("utils/__pycache__/m.pyc", "c")):
+        (where / rel).parent.mkdir(parents=True, exist_ok=True)
+        (where / rel).write_text(data)
+    return where
+
+
+def test_toolkit_with_keys_signs_with_the_content_key_alone(tmp_path, keys):
+    root, k = keys
+    out = ak.toolkit_with_keys(root, BOARD, _fake_toolkit(tmp_path / "tk"), tmp_path / "w" / "toolkit")
+    files = sorted(str(p.relative_to(out)) for p in out.rglob("*") if p.is_file())
+    assert files == ["app-gen-toc.py", "cert/OEMSBKey1.crt", "cert/OEMSBKey2.crt", "utils/cfg/x.cfg",
+                     "utils/key/OEMSBContent.pem", "utils/key/kce.txt", "utils/key/oem_keys_pass.pwd"]
+    assert stat.S_IMODE(out.stat().st_mode) == 0o700
+    key = out / ak.TOOLKIT_KEYS["content"]
+    assert stat.S_IMODE(key.stat().st_mode) == 0o600
+    unlock = (out / ak.TOOLKIT_UNLOCK).read_bytes()
+    loaded = serialization.load_pem_private_key(key.read_bytes(), password=unlock)
+    assert loaded.public_key().public_numbers() == k.key("content").public_numbers()
+    assert (out / "cert/OEMSBKey2.crt").read_bytes() == k.certs["key2"]
+    again = ak.toolkit_with_keys(root, BOARD, tmp_path / "tk", tmp_path / "w2" / "toolkit")
+    assert (again / ak.TOOLKIT_UNLOCK).read_bytes() != unlock          # one password per copy
+    ProjectPaths(root).private_keys_dir.joinpath(ak.private_name(BOARD, "content")).unlink()
+    with pytest.raises(ProjectError, match="the key that signs the OPENMV_AE3 TOC"):
+        ak.toolkit_with_keys(root, BOARD, tmp_path / "tk", tmp_path / "w3" / "toolkit")
+
+
+def content_cert(content_priv, image: bytes) -> bytes:
+    """A content certificate as the toolkit writes one for a single image."""
+    body = (struct.pack("<IIII", ak.CONTENT_CERT_TOKEN, ak.CERT_VERSION, 119, 0x1010F)
+            + ak.n_and_np(content_priv.public_key()) + bytes(12) + hashlib.sha256(image).digest()
+            + b"\xff\xff\xff\xff" + struct.pack("<II", len(image), 0))
+    assert len(body) == 476
+    return body + ak._sign(content_priv, body)
+
+
+def signed_toc(keys_: ak.AlifKeys, content_priv, image: bytes) -> bytes:
+    """A padded TOC as the toolkit lays out a signed bootloader entry: Key1, Key2, its content
+    certificate, then the rest."""
+    toc = keys_.certs["key1"] + keys_.certs["key2"] + content_cert(content_priv, image) + b"TOC"
+    return bytes(8192 - len(toc)) + toc
+
+
+def test_check_signed_toc(keys, fast):
+    root, k = keys
+    content = _private(root, "content")
+    image = bytes(range(256)) * 80
+    toc = signed_toc(k, content, image)
+    ak.check_signed_toc(toc, image, k)
+    chain = k.certs["key1"] + k.certs["key2"]
+    at = toc.find(chain) + len(chain)
+    sig_at = at + 476
+    for bad, why in (
+            (toc.replace(chain, bytes(len(chain))), "does not carry this project's key certificates"),
+            (toc[:at], "no content certificate after its key certificates"),
+            (toc[:at] + b"x" + toc[at + 1:], "no content certificate after its key certificates"),
+            (toc[:sig_at] + bytes([toc[sig_at] ^ 1]) + toc[sig_at + 1:], "not by this project's content key"),
+            (toc[:at + 500], "not by this project's content key")):
+        with pytest.raises(ProjectError, match=why):
+            ak.check_signed_toc(bad, image, k)
+    with pytest.raises(ProjectError, match="does not name the bootloader"):
+        ak.check_signed_toc(toc, image + b"!", k)
+    with pytest.raises(ProjectError, match="not by this project's content key"):
+        ak.check_signed_toc(signed_toc(k, fast[0], image), image, k)       # the root key, not the content key
+
+
+def test_rom_cli_for_the_ae3(tmp_path, fast, capsys):
+    root = tmp_path / "proj"
+    root.mkdir()
+    assert main(["project", "keys", "rom", "show", "-b", BOARD, str(root)]) == 0
+    assert "No Alif secure boot keys for OPENMV_AE3" in capsys.readouterr().out
+    assert main(["project", "keys", "rom", "create", "-b", BOARD, str(root)]) == 0
+    out = capsys.readouterr().out
+    k = ak.read(root, BOARD)
+    assert "HBK1 %s" % k.hbk1.hex() in out and "alif-OPENMV_AE3-*.pem" in out
+    assert main(["project", "keys", "rom", "show", "-b", BOARD, str(root)]) == 0
+    out = capsys.readouterr().out
+    assert "HBK1     %s" % k.hbk1.hex() in out
+    assert "content  %s" % ak.key_hash(k.key("content")).hex() in out
+    privs = dict(zip(ak.KEYS, fast, strict=True))
+    src = _toolkit_layout(tmp_path / "tk", privs, _chain(privs))
+    pw = tmp_path / "pw.txt"
+    pw.write_text("pw\n")
+    other = tmp_path / "other"
+    other.mkdir()
+    assert main(["project", "keys", "rom", "import", "-b", BOARD, "--from", str(src),
+                 "--password-file", str(pw), str(other)]) == 0
+    assert "Alif secure boot keys for OPENMV_AE3 imported" in capsys.readouterr().out

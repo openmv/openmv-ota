@@ -2040,3 +2040,192 @@ def test_a_project_with_a_rom_key_table_gets_a_signed_bootloader(make_project, m
         monkeypatch.setattr(secure_boot, "sign_bootloader", boom)
         with pytest.raises(BuildError, match=match):
             fw.build_firmware(root, firmware=repo)
+
+
+# --- AE3: the TOC's bootloader entry signed with the project's Alif keys ----------------------
+
+@pytest.fixture(scope="module")
+def _alif_rsa():
+    from cryptography.hazmat.primitives.asymmetric import rsa
+    return [rsa.generate_private_key(public_exponent=65537, key_size=3072) for _ in range(3)]
+
+
+@pytest.fixture
+def alif_keys_for(monkeypatch, _alif_rsa):
+    """Make a project's Alif keys from the module's RSA-3072 keys (they are slow to make)."""
+    from cryptography.hazmat.primitives.asymmetric import rsa
+
+    from openmv_ota.project import alif_keys
+
+    def make(root):
+        pool = iter(_alif_rsa)
+        monkeypatch.setattr(rsa, "generate_private_key", lambda **kw: next(pool))
+        return alif_keys.create(root, "OPENMV_AE3")
+    return make
+
+
+_AE3_TOC_CFG = {"DEVICE": {"binary": "app-device-config-ae3.json", "signed": False},
+                "HP_BOOT": {"binary": "bootloader.bin", "mramAddress": "0x80000000", "signed": False},
+                "HP_APP": {"binary": "firmware_M55_HP.bin", "signed": False}}
+
+
+def _alif_tree(repo, where="boards/OPENMV_AE3", cfg=_AE3_TOC_CFG, toolkit=True):
+    """The firmware tree's TOC config (in the board directory, or ports/alif before that) and
+    Alif's toolkit, with its sample key where the copy replaces it."""
+    import json
+    if cfg is not None:
+        (repo / where).mkdir(parents=True, exist_ok=True)
+        (repo / where / "alif_cfg.json").write_text(json.dumps(cfg))
+    if toolkit:
+        tk = repo / "tools" / "alif" / "toolkit"
+        (tk / "utils" / "key").mkdir(parents=True, exist_ok=True)
+        (tk / "app-gen-toc.py").write_text("#!/usr/bin/env python3\n")
+        (tk / "utils" / "key" / "OEMSBContent.pem").write_text("SAMPLE")
+
+
+def _pin(root, repo, git_cmd):
+    """Commit what a test added to the firmware tree and re-peg the project on it."""
+    from openmv_ota.project import project as proj
+    with open(Path(repo) / ".gitignore", "a") as f:
+        f.write("build/\n")
+    git_cmd(repo, "add", "-A")
+    git_cmd(repo, "commit", "-q", "-m", "the Alif TOC config and toolkit")
+    proj.sync_project(root, firmware=repo, install_sdk=False, allow_dirty=False,
+                      sdk_home_override=proj._local_sdk_home(proj.ProjectPaths(root)),
+                      now="2026-01-01T00:00:00Z")
+
+
+def _toolkit_signs(fake, seen, *, sign=True):
+    """A make that, on the build call, signs the bootloader's TOC entry the way Alif's toolkit
+    does with the key and certificates at ALIF_TOOLS: Key1, Key2, a content certificate."""
+    import hashlib
+    import json
+    import struct
+
+    from cryptography.hazmat.primitives import serialization
+
+    from openmv_ota.project import alif_keys as ak
+
+    def make(repo_, args):
+        fake(repo_, args)
+        seen.setdefault("calls", []).append(list(args))
+        if "clean" in args:
+            return
+        kv = dict(a.split("=", 1) for a in args if "=" in a)
+        seen["cfg"] = json.loads(Path(kv["ALIF_TOC_CONFIG"]).read_text())
+        tk = seen["toolkit"] = Path(kv["ALIF_TOOLS"])
+        bdir = Path(repo_) / "build" / "OPENMV_AE3" / "bin"
+        boot = bytes(range(256)) * 64
+        (bdir / "bootloader.bin").write_bytes(boot)
+        toc = b"unsigned TOC"
+        if sign:
+            key = serialization.load_pem_private_key((tk / ak.TOOLKIT_KEYS["content"]).read_bytes(),
+                                                     (tk / ak.TOOLKIT_UNLOCK).read_bytes())
+            body = (struct.pack("<IIII", ak.CONTENT_CERT_TOKEN, ak.CERT_VERSION, 119, 0x1010F)
+                    + ak.n_and_np(key.public_key()) + bytes(12) + hashlib.sha256(boot).digest()
+                    + bytes(12))
+            toc = ((tk / "cert/OEMSBKey1.crt").read_bytes() + (tk / "cert/OEMSBKey2.crt").read_bytes()
+                   + body + ak._sign(key, body))
+        (bdir / "firmware_pad.toc").write_bytes(bytes(8192 - len(toc)) + toc)
+    return make
+
+
+def test_an_ae3_build_signs_the_bootloaders_toc_entry_with_the_projects_keys(
+        make_project, monkeypatch, alif_keys_for, git_cmd):
+    """With `project keys rom create -b OPENMV_AE3`, the build hands the firmware's TOC rule a
+    config whose HP_BOOT entry is signed and a private copy of the toolkit holding the content
+    key; the TOC it collects is checked against the project's keys, and the copy is gone when
+    the build ends. The copy's path is not an input: a second build is still incremental."""
+    root, repo, _app = make_project(ota=True, boards=("OPENMV_AE3",))
+    alif_keys_for(root)
+    _alif_tree(repo)
+    _pin(root, repo, git_cmd)
+    monkeypatch.setattr(fw, "_ensure_mpy_cross", lambda repo: None)
+    seen = {}
+    monkeypatch.setattr(fw, "_run_make", _toolkit_signs(
+        _fake_make(["bin/firmware_M55_HP.bin", "bin/firmware_M55_HE.bin"]), seen))
+    [r] = fw.build_firmware(root, firmware=repo, keep_build_dir=False)
+    assert seen["cfg"]["HP_BOOT"]["signed"] is True
+    assert seen["cfg"]["HP_APP"] == _AE3_TOC_CFG["HP_APP"]
+    assert not seen["toolkit"].parent.exists()                    # the signing copy is removed
+    assert "OPENMV_AE3-firmware_pad.toc" in {o.name for o in r.outputs}
+    stamp = repo / "build" / "OPENMV_AE3" / fw._INPUTS_STAMP
+    first = stamp.read_text()
+    fw.build_firmware(root, firmware=repo, keep_build_dir=False, incremental=True)
+    assert stamp.read_text() == first
+    assert not any("clean" in c for c in seen["calls"][2:])       # the second build: no clean
+
+
+def test_an_ae3_build_refuses_a_toc_its_keys_did_not_sign(make_project, monkeypatch, alif_keys_for,
+                                                          git_cmd):
+    root, repo, _app = make_project(ota=True, boards=("OPENMV_AE3",))
+    alif_keys_for(root)
+    _alif_tree(repo)
+    _pin(root, repo, git_cmd)
+    monkeypatch.setattr(fw, "_ensure_mpy_cross", lambda repo: None)
+    seen = {}
+    monkeypatch.setattr(fw, "_run_make", _toolkit_signs(
+        _fake_make(["bin/firmware_M55_HP.bin", "bin/firmware_M55_HE.bin"]), seen, sign=False))
+    with pytest.raises(BuildError, match="OPENMV_AE3: the TOC does not carry this project's key"):
+        fw.build_firmware(root, firmware=repo, keep_build_dir=False)
+    assert not seen["toolkit"].parent.exists()
+
+
+def test_the_ae3_toc_config_and_its_refusals(tmp_path, alif_keys_for):
+    import json
+    from types import SimpleNamespace
+
+    from openmv_ota.project import alif_keys
+    root = tmp_path / "proj"
+    root.mkdir()
+    p = SimpleNamespace(root=root)
+    repo, tmp = tmp_path / "fw", tmp_path / "w"
+    tmp.mkdir()
+    assert fw._alif_signed_toc_config(p, repo, "OPENMV_N6", None, tmp) is None
+    assert fw._alif_signed_toc_config(p, repo, "OPENMV_AE3", None, tmp) is None      # no keys
+    alif_keys_for(root)
+    with pytest.raises(BuildError, match="no alif_cfg.json in boards/OPENMV_AE3 or ports/alif"):
+        fw._alif_signed_toc_config(p, repo, "OPENMV_AE3", None, tmp)
+    _alif_tree(repo, where="ports/alif", toolkit=False)            # a tree from before boards/
+    out = fw._alif_signed_toc_config(p, repo, "OPENMV_AE3", None, tmp)
+    assert out == tmp / "alif_cfg.json" and json.loads(out.read_text())["HP_BOOT"]["signed"] is True
+    _alif_tree(repo, cfg={"HP_APP": {}}, toolkit=False)
+    with pytest.raises(BuildError, match="has no HP_BOOT entry to sign"):
+        fw._alif_signed_toc_config(p, repo, "OPENMV_AE3", None, tmp)
+    alif_keys.table_path(root, "OPENMV_AE3").write_text("{")
+    with pytest.raises(BuildError, match="OPENMV_AE3: .*OPENMV_AE3.json"):
+        fw._alif_signed_toc_config(p, repo, "OPENMV_AE3", None, tmp)
+
+
+def test_the_ae3_toc_signer_and_its_refusals(tmp_path, alif_keys_for):
+    from types import SimpleNamespace
+
+    from openmv_ota.project import alif_keys
+    from openmv_ota.project.project import ProjectPaths
+    root = tmp_path / "proj"
+    root.mkdir()
+    p = SimpleNamespace(root=root)
+    repo = tmp_path / "fw"
+    with pytest.raises(BuildError, match="no Alif toolkit at"):
+        fw._alif_toc_signer(p, repo, "OPENMV_AE3", None)
+    _alif_tree(repo, cfg=None)
+    alif_keys_for(root)
+    tk = fw._alif_toc_signer(p, repo, "OPENMV_AE3", None)
+    assert (tk / alif_keys.TOOLKIT_UNLOCK).exists() and (tk / "cert/OEMSBKey1.crt").exists()
+    import shutil
+    shutil.rmtree(tk.parent)
+    ProjectPaths(root).private_keys_dir.joinpath(alif_keys.private_name("OPENMV_AE3", "content")).unlink()
+    import tempfile
+    before = set(Path(tempfile.gettempdir()).glob("openmv-ota-alif-*"))
+    with pytest.raises(BuildError, match="the key that signs the OPENMV_AE3 TOC"):
+        fw._alif_toc_signer(p, repo, "OPENMV_AE3", None)
+    assert set(Path(tempfile.gettempdir()).glob("openmv-ota-alif-*")) == before   # nothing left
+
+
+def test_the_ae3_signed_toc_check_wants_both_files(tmp_path, alif_keys_for):
+    from types import SimpleNamespace
+    root = tmp_path / "proj"
+    root.mkdir()
+    alif_keys_for(root)
+    with pytest.raises(BuildError, match="the signed TOC or its bootloader is missing"):
+        fw._check_alif_signed_toc(SimpleNamespace(root=root), "OPENMV_AE3", tmp_path)

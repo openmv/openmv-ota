@@ -25,10 +25,10 @@ file's own history has the longer design notes behind each line.
     so signing it would open the chip), with the filter letting through the two commands the
     ROM path uses to configure the flash (fill-memory of the option word at 0x2000,
     configure-memory).
-  - The AE3 (Alif SE secure boot): `project keys rom` and a signed bootloader entry in the
-    TOC. Its SE checks a signed entry before anything is burned (bench: a TOC signing the
-    bootloader with the secure node's keys boots, one signed over a changed bootloader does
-    not), but enforces only in its SE life cycle, which closes debug: that burn comes last.
+  - The AE3 (Alif SE secure boot): its bootloader's TOC entry is signed (`project keys rom`),
+    and its SE checks it before anything is burned. Left: the bootloader's check of the stub
+    (the stub and the bootloader read the SE's life cycle), `flash lockdown` status for it, and
+    provisioning (HBK1 and the SE life cycle), which closes debug and so comes last.
   - The debug fuses on all three, last.
 
 ## Before the hosted cloud goes live (required)

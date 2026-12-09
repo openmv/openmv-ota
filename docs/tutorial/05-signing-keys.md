@@ -348,7 +348,7 @@ since the pool is what `rotate` draws from (4 is a floor, not a target), and
 default of 32 is essentially free. Signing volume is trivial everywhere — an OTA build signs
 a handful of times a release, far under any free tier.
 
-## The boot ROM's keys (`OPENMV_N6`, `OPENMV_RT1060`): `rom`
+## The boot ROM's keys (`OPENMV_N6`, `OPENMV_RT1060`, `OPENMV_AE3`): `rom`
 
 The keys above sign what the boot stub and the firmware check. Below them, the N6's boot ROM
 checks the bootloader, against a table of eight P-256 keys of its own. Once a chip is locked
@@ -415,6 +415,36 @@ SRK table does not mark as CAs, so SRK 0's own key signs (HAB's fast authenticat
 that marks them CAs has SRK 0's CSF and image keys sign instead. Until the chip's HAB is closed
 the ROM checks the signature and boots either way; the bootloader keeps HAB's verdict where the
 firmware can read it.
+
+### The AE3's: the Alif SE's key chain
+
+The AE3's Secure Enclave (SE) boots what the TOC at the end of its MRAM lists, and checks a
+signed entry through a chain of three RSA-3072 keys: a root key, whose 128-bit hash (HBK1) a
+chip's provisioning burns into it; a secure boot key, which the root key certifies (Key1); and a
+content key, which that key certifies (Key2) and which signs each image's hash. `rom create -b
+OPENMV_AE3` makes the three keys and the two certificates.
+
+```
+$ openmv-ota project keys rom create -b OPENMV_AE3
+$ openmv-ota project keys rom show -b OPENMV_AE3
+Alif secure boot keys for OPENMV_AE3 (alif-cc312-rsa3072), signing with the content key
+  rot      f8ddc28e46f9afba76a11b47dfe977ca29e30c151d770156b33d9ebadaeb023e
+  sbkey    e9050771fc4ab90216d9ef911fdac130493def888f904ed0b89bb63989b197fa
+  content  52f3a5ba464c9092c524d541119c9864ccbcc5747455374b96a1132e7189ecf5
+  HBK1     f8ddc28e46f9afba76a11b47dfe977ca  (what provisioning burns)
+```
+
+`keys/secure_boot/OPENMV_AE3.json` holds the three public keys and both certificates (commit
+it); the private keys go to `keys/private/alif-OPENMV_AE3-*.pem` under the project passphrase,
+and into the key backup. Keys made with Alif's Security Toolkit are adopted from its layout
+(`utils/key/`, `cert/`) with `rom import -b OPENMV_AE3 --from DIR`: the toolkit's own password
+file opens them unless `--password-file FILE` names another, and the import checks the
+certificates chain the keys and HBK1 is the root key's. From then on `build firmware` signs the
+bootloader's TOC entry: the firmware's TOC rule runs on a private copy of the toolkit holding
+the content key alone, removed when the build ends, and the build refuses a TOC that does not
+carry the project's Key1 and Key2 and a content certificate by the content key naming the
+bootloader. Until a chip is provisioned the SE checks a signed entry's chain and image hash,
+and boots nothing when they fail, but takes any root key.
 
 ### Locking a chip: `flash lockdown`
 

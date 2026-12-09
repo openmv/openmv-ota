@@ -8,6 +8,18 @@ follow [Semantic Versioning](https://semver.org/spec/v2.0.0.html).
 
 ### Added
 
+- **The AE3's bootloader can be signed for its Secure Enclave: `project keys rom` on
+  `OPENMV_AE3`.** `rom create -b OPENMV_AE3` makes the Alif SE's RSA-3072 chain: a root key
+  (whose hash, HBK1, provisioning burns), a secure boot key and a content key, and the two key
+  certificates between them, in Alif's own format (the public half in
+  `keys/secure_boot/OPENMV_AE3.json`, the private keys in `keys/private`). `rom import` adopts
+  keys from Alif's toolkit layout and checks the chain and HBK1; `rom show` prints the keys'
+  hashes and HBK1. With the keys, `build firmware` signs the bootloader's TOC entry: the
+  firmware's TOC rule runs on a private copy of its toolkit holding the content key, and the
+  build checks the TOC carries the project's certificates and a content certificate naming the
+  bootloader. On the AE3 secure node (not provisioned) a TOC so signed booted, and one signed
+  over a changed bootloader booted nothing.
+
 - **`flash lockdown` on the RT1062.** `--step status` reads the SRK words, word 6 (HAB closed,
   boot from fuses, the debug fuses), HAB's verdict this boot and the SRK table in the
   bootloader's signature. `--step hash` burns the SRK words still blank, reads them back,

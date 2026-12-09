@@ -463,6 +463,17 @@ After a power cycle with no probe the ROM ran the HAB-signed bootloader, the boo
 stub and the stub the firmware; HAB reported success, closed configuration, trusted state, no
 event; and `flash firmware` through the bootloader wrote new firmware that booted.
 
+On the AE3 the SE checks the bootloader: `build firmware` signs its TOC entry with the
+project's Alif keys (`project keys rom`). Measured on the AE3 secure node (2026-12-08, DM life
+cycle, HBK1 blank, SE firmware 1.104), with TOCs written over DFU (alt 4) and the board then
+power-cycled (a reset of the main core alone does not make the SE read the TOC again): the
+stock TOC rebuilt from the board's own images matched it but for its signatures; the same TOC
+with the bootloader's entry signed by the node's keys booted; one signed over a bootloader one
+byte different booted nothing, the SE listing the entry unverified and the main core not
+started, and the board came up on its SE-UART, through which the good TOC went back. The SE
+enforces signatures, and the root's hash, only once a chip is provisioned (its SE life cycle),
+which also closes its debug port.
+
 ## Stub algorithm
 
 1. Read both slots' trailers; parse; verify certificate + signature; check product
