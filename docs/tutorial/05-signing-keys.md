@@ -414,7 +414,9 @@ keys are encrypted. From then on `build firmware` signs the RT bootloader with S
 SRK table does not mark as CAs, so SRK 0's own key signs (HAB's fast authentication); a table
 that marks them CAs has SRK 0's CSF and image keys sign instead. Until the chip's HAB is closed
 the ROM checks the signature and boots either way; the bootloader keeps HAB's verdict where the
-firmware can read it.
+firmware can read it. The build also signs the same bootloader as the ROM's serial download
+loads it into RAM (`build/OPENMV_RT1060-sdp-loader.bin`): a camera with HAB closed, recovered
+over USB from its ROM, runs that one, which `flash` loads in place of NXP's unsigned flashloader.
 
 ### The AE3's: the Alif SE's key chain
 

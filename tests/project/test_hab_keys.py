@@ -75,15 +75,18 @@ json.dump(seen, open(os.environ["FAKE_NXPIMAGE_LOG"], "w"))
 if os.environ.get("FAKE_NXPIMAGE_FAIL"):
     print("ERROR: signing with password " + os.path.expandvars(re.search(r"password=(\S+)", text).group(1))); sys.exit(1)
 code = (work / "code.bin").read_bytes()
-entry = int(re.search(r"entryPointAddress: (0x[0-9a-f]+)", text).group(1), 16)
-csf = 0x1000 + ((len(code) + 0xFFF) & ~0xFFF)
+opt = lambda k: int(re.search(k + r": (0x[0-9a-f]+)", text).group(1), 16)
+entry, start, ivt_off, init = (opt("entryPointAddress"), opt("startAddress"), opt("ivtOffset"),
+                               opt("initialLoadSize"))
+ivt, at = start + ivt_off, init - ivt_off          # the file starts at the IVT
+csf = at + ((len(code) + 0xFFF) & ~0xFFF)
 img = bytearray(csf + 0x2000)
-struct.pack_into("<8I", img, 0, 0x402000D1, entry, 0, 0, 0x20001020, 0x20001000, 0x20001000 + csf, 0)
-struct.pack_into("<3I", img, 0x20, 0x20000000, 0x1000 + len(img), 0)
-img[0x1000:0x1000 + len(code)] = code
+struct.pack_into("<8I", img, 0, 0x402000D1, entry, 0, 0, ivt + 0x20, ivt, ivt + csf, 0)
+struct.pack_into("<3I", img, 0x20, start, ivt_off + len(img), 0)
+img[at:at + len(code)] = code
 img[csf] = 0xD4
 if os.environ.get("FAKE_NXPIMAGE_BAD"):
-    img[0x1004] ^= 1
+    img[at + 4] ^= 1
 Path(a[a.index("-o") + 1]).write_bytes(bytes(img))
 '''
 
@@ -247,6 +250,22 @@ def test_sign_bootloader_signs_with_srk_0_itself_and_leaves_no_key_behind(tmp_pa
                                      "srk_table.bin"]
     workdir = Path(cfg.split("file_path=")[1].split(";")[0]).parent
     assert not workdir.exists()                       # the scratch directory is gone
+
+
+def test_sign_bootloader_for_the_roms_serial_download(tmp_path, tools, keys):
+    """The same code signed as the ROM's serial download runs it: loaded at 0x20001C00 with its
+    IVT first, the code 0x400 in (at 0x20002000), as NXP's own RAM flashloader is laid out."""
+    root, _k = keys
+    code = _code()
+    img = hk.sign_bootloader(root, BOARD, code, 0x20002401, nxpimage=tools[1],
+                             layout=hk.SERIAL_DOWNLOAD)
+    cfg = json.loads(tools[2].read_text())["config"]
+    assert "startAddress: 0x20001c00" in cfg and "ivtOffset: 0x0\n" in cfg
+    assert "initialLoadSize: 0x400\n" in cfg
+    assert struct.unpack_from("<I", img, 0x14)[0] == 0x20001C00
+    assert img[0x400:0x400 + len(code)] == code
+    with pytest.raises(ProjectError, match="no IVT at 0x20001000"):
+        hk.check_signed(img, code)                      # not the flash layout
 
 
 def test_a_ca_srk_vouches_for_its_csf_and_image_keys(tmp_path, tools, monkeypatch):

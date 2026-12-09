@@ -20,11 +20,6 @@ file's own history has the longer design notes behind each line.
   the stub (N6, RT1062), the ROM keys and signed bootloaders (`project keys rom`), and
   `flash lockdown` (N6, RT1062); the secure nodes' N6 and RT1062 are closed and boot the
   signed chain. Left:
-  - A closed RT1062's recovery over the ROM's serial download takes only a HAB-signed RAM
-    flashloader: sign our filtered flashloader for it (the stock one has no command filter,
-    so signing it would open the chip), with the filter letting through the two commands the
-    ROM path uses to configure the flash (fill-memory of the option word at 0x2000,
-    configure-memory).
   - The AE3 (Alif SE secure boot): its bootloader's TOC entry is signed (`project keys rom`),
     its SE checks it before anything is burned, and `flash lockdown --step status` reads the SE.
     Left: the bootloader's check of the stub (the stub and the bootloader read the SE's life

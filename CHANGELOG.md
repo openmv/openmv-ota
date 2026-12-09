@@ -23,6 +23,15 @@ follow [Semantic Versioning](https://semver.org/spec/v2.0.0.html).
   MRAM with the project's keys; the burning steps are refused there, since provisioning the SE
   also closes its debug port.
 
+- **A closed RT1062 can be recovered over USB.** With the project's HAB keys, `build firmware`
+  also writes `build/OPENMV_RT1060-sdp-loader.bin`: the project's bootloader signed as the
+  ROM's serial download runs it from RAM, which the ROM-side `flash` ops load in place of NXP's
+  unsigned RAM flashloader (a chip with HAB closed refuses that one). On a closed chip the
+  bootloader's command filter also takes the flash setup the ROM path needs: one option word at
+  0x2000 and `configure-memory` of the FlexSPI NOR from it, and nothing else in RAM. On the
+  closed RT1062 secure node, `flash bootloader` through it rewrote the FCB and the bootloader,
+  and the camera booted verified.
+
 - **`flash lockdown` on the RT1062.** `--step status` reads the SRK words, word 6 (HAB closed,
   boot from fuses, the debug fuses), HAB's verdict this boot and the SRK table in the
   bootloader's signature. `--step hash` burns the SRK words still blank, reads them back,

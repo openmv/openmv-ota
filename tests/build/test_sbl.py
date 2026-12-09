@@ -128,14 +128,17 @@ def test_a_project_with_hab_keys_gets_its_bootloader_signed(tmp_path, monkeypatc
     monkeypatch.setattr(hab_keys, "read", lambda root, name: object())
     seen = {}
 
-    def sign(root, name, c, entry, *, nxpimage, key_passphrase_file=None):
+    def sign(root, name, c, entry, *, nxpimage, key_passphrase_file=None, layout):
         seen.update(root=root, name=name, entry=entry, nxpimage=nxpimage, pf=key_passphrase_file)
         assert c == code
-        return b"SIGNED"
+        return b"SIGNED for 0x%08x" % layout.ivt
     monkeypatch.setattr(hab_keys, "sign_bootloader", sign)
     p = type("P", (), {"sdk_home": tmp_path, "root": tmp_path / "proj"})()
     out = sbl.build_for_firmware(p, RT, tmp_path, 1, key_passphrase_file="pf")
-    assert out[0].read_bytes() == b"SIGNED"
+    # the bootloader as the ROM boots it from flash, and the same code for its serial download
+    assert [o.name for o in out] == ["OPENMV_RT1060-bootloader.bin", "OPENMV_RT1060-sdp-loader.bin"]
+    assert out[0].read_bytes() == b"SIGNED for 0x20001000"
+    assert out[1].read_bytes() == b"SIGNED for 0x20001c00"
     assert seen == {"root": tmp_path / "proj", "name": RT, "entry": sbl.CODE_ADDR + 0x401,
                     "nxpimage": "/sdk/python/bin/nxpimage", "pf": "pf"}
 

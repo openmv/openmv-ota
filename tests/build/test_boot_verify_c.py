@@ -202,6 +202,7 @@ _SBL_CONFIG_H = r"""
 #include <stdint.h>
 extern uint8_t host_flash[];
 #define STUB_BOOT_SBL               1
+#define STUB_SBL_CONFIG_ADDR        0x2000
 #define STUB_SECURE_BOOT_FUSES      1
 #define STUB_FLASH_ORIGIN           ((uintptr_t) host_flash)
 #define STUB_FLASH_LENGTH           0x4000
@@ -321,7 +322,11 @@ def test_the_rt_bootloader_runs_anything_on_an_open_chip(sbl):
     (0x03, (0x60400000, 0x1000), "refused"),                      # not the filesystem
     (0x03, (0x603FF000, 0x2000), "refused"),                      # ... nor reaching into it
     (0x03, (0x20200000, 0x100), "refused"),                       # nor RAM
-    (0x05, (0x2000, 4, 0xC0000008), "refused"),                   # fill-memory
+    (0x05, (0x2000, 4, 0xC0000008), "allowed"),                   # the FlexSPI option word
+    (0x05, (0x2000, 4, 0xF000000F), "allowed"),                   # ... the FCB's
+    (0x05, (0x2000, 8, 0xC0000008), "refused"),                   # ... not a word more
+    (0x05, (0x3000, 4, 0xC0000008), "refused"),                   # ... nor elsewhere
+    (0x05, (0x2000,), "refused"),                                 # ... with no length
     (0x09, (0x20000000, 0, 0x20010000), "refused"),               # execute
     (0x0A, (0x20000000, 0), "refused"),                           # call
     (0x0C, (10, 1), "refused"),                                   # set-property
@@ -329,7 +334,10 @@ def test_the_rt_bootloader_runs_anything_on_an_open_chip(sbl):
     (0x0F, (0x06, 4), "refused"),                                 # efuse-read-once
     (0x01, (0,), "refused"),                                      # flash-erase-all
     (0x08, (0x100,), "refused"),                                  # receive-sb-file
-    (0x11, (9, 0x2000), "refused"),                               # configure-memory
+    (0x11, (9, 0x2000), "allowed"),                               # configure the NOR from it
+    (0x11, (9, 0x3000), "refused"),                               # ... from elsewhere
+    (0x11, (1, 0x2000), "refused"),                               # ... another memory
+    (0x11, (9,), "refused"),                                      # ... from nowhere
 ])
 def test_a_closed_rt_bootloader_answers_only_what_flashing_takes(sbl, tag, params, verdict):
     assert sbl.cmd(tag, *params) == verdict

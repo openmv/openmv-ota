@@ -463,6 +463,21 @@ After a power cycle with no probe the ROM ran the HAB-signed bootloader, the boo
 stub and the stub the firmware; HAB reported success, closed configuration, trusted state, no
 event; and `flash firmware` through the bootloader wrote new firmware that booted.
 
+A closed RT1062 recovered over USB runs only a RAM flashloader HAB authenticates. With HAB
+keys, `build firmware` signs the same linked code a second time as the ROM's serial download
+runs it (the IVT at 0x20001C00, the code at 0x20002000, as NXP's RAM flashloader has it):
+`build/<board>-sdp-loader.bin`, which the ROM-side `flash` ops load in place of NXP's unsigned
+one. On a closed chip its command filter also takes the two commands that set the flash up
+from RAM: `fill-memory` of one word at 0x2000 (ITCM, which the flashloader neither runs from
+nor keeps data in) and `configure-memory` of the FlexSPI NOR from that word. Measured on the
+closed RT1062 secure node (2026-12-08), entering the ROM's serial download from the firmware
+(the ROM API's `runBootloader`, 0xEB110000) so no probe had touched the chip: NXP's unsigned
+flashloader was written and its jump refused (the ROM stayed in serial download, HAB status
+0x33333333); the signed one ran and answered; `fill-memory` and `configure-memory` passed at
+0x2000 and were refused elsewhere, as were reads of RAM; and `flash bootloader` through it
+erased and rewrote the FCB and the bootloader, after which the camera booted with HAB's verdict
+a success with no event.
+
 On the AE3 the SE checks the bootloader: `build firmware` signs its TOC entry with the
 project's Alif keys (`project keys rom`). Measured on the AE3 secure node (2026-12-08, DM life
 cycle, HBK1 blank, SE firmware 1.104), with TOCs written over DFU (alt 4) and the board then
