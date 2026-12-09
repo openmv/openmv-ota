@@ -349,8 +349,7 @@ def check_signed_toc(toc: bytes, image_sha256: bytes, keys: AlifKeys) -> None:
     chain = keys.certs["key1"] + keys.certs["key2"]
     at = toc.find(chain)
     if at < 0:
-        raise ProjectError("the TOC does not carry this project's key certificates: the toolkit "
-                           "did not sign the bootloader with the project's keys")
+        raise ProjectError("the TOC does not carry this project's key certificates")
     cc = at + len(chain)
     if len(toc) < cc + 16 or struct.unpack_from("<II", toc, cc) != (CONTENT_CERT_TOKEN, CERT_VERSION):
         raise ProjectError("the TOC has no content certificate after its key certificates")

@@ -74,7 +74,9 @@ def parse(output: str) -> dict:
     from .lockdown import parse as parse_mark
     state = dict(parse_mark(output))
     lines = output.splitlines()
-    ses = next((ln.split(":", 1)[1].strip() for ln in lines if ln.startswith("SE revision:")), None)
+    ses = next((ln.split(":", 1)[1] for ln in lines if ln.startswith("SE revision:")), None)
+    if ses is not None:                  # the firmware prints the SE's buffer past its text
+        ses = "".join(c for c in ses if " " <= c <= "~").strip()
     try:
         start = lines.index("Raw device data:") + 1
         raw = bytearray()
