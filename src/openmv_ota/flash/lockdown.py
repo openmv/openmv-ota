@@ -51,7 +51,8 @@ REPL_TRIES = 3
 REPL_RETRY_S = 3.0
 N6_BOARDS = ("OPENMV_N6",)
 RT_BOARDS = ("OPENMV_RT1060",)
-BOARDS = N6_BOARDS + RT_BOARDS
+ALIF_BOARDS = ("OPENMV_AE3",)      # status only: lockdown_alif
+BOARDS = N6_BOARDS + RT_BOARDS + ALIF_BOARDS
 
 # The device side: MicroPython, run with `mpremote exec`, and plain Python too, so the tests run
 # the same text against a simulated BSEC. Everything it decides is decided on the camera, right
@@ -221,13 +222,15 @@ def describe(s: dict, plan: Plan) -> list[str]:
 
 def run(root, board: str, step: str, *, serial: str | None = None, mpremote: str | None = None,
         confirm: str | None = None, wait_s: float = 120.0) -> int:
-    from . import device, lockdown_rt, runner
+    from . import device, lockdown_alif, lockdown_rt, runner
     from .flash import _mpremote
     from .targets import flash_config
 
     rt = board in RT_BOARDS
-    chip = lockdown_rt if rt else sys.modules[__name__]
+    chip = lockdown_rt if rt else lockdown_alif if board in ALIF_BOARDS else sys.modules[__name__]
     plan = chip.plan_for(root, board)
+    chip.device_script(step, plan)               # a step this chip does not take is refused here
+    read = getattr(chip, "parse", parse)
     raw = flash_config(board).raw
     mp = _mpremote(mpremote)
 
@@ -245,7 +248,7 @@ def run(root, board: str, step: str, *, serial: str | None = None, mpremote: str
             rc, out = runner.run_quiet([*mp, "connect", camera().port, "exec",
                                         chip.device_script(which, plan)])
             if "could not enter raw repl" not in out or attempt == REPL_TRIES - 1:
-                return parse(out)
+                return read(out)
             time.sleep(REPL_RETRY_S)
 
     first = on_camera("status")

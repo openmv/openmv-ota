@@ -343,9 +343,9 @@ def _write_owner_only(path: Path, data: bytes) -> None:
         f.write(data)
 
 
-def check_signed_toc(toc: bytes, image: bytes, keys: AlifKeys) -> None:
-    """Refuse a TOC that does not sign ``image`` with ``keys``: Key1 and Key2 as the project
-    keeps them, then a content certificate by the content key naming the image's SHA-256."""
+def check_signed_toc(toc: bytes, image_sha256: bytes, keys: AlifKeys) -> None:
+    """Refuse a TOC that does not sign an image (by its SHA-256) with ``keys``: Key1 and Key2 as
+    the project keeps them, then a content certificate by the content key naming the image."""
     chain = keys.certs["key1"] + keys.certs["key2"]
     at = toc.find(chain)
     if at < 0:
@@ -361,5 +361,5 @@ def check_signed_toc(toc: bytes, image: bytes, keys: AlifKeys) -> None:
             or body[16:16 + KEY_BYTES + NP_BYTES] != n_and_np(content)
             or not _verifies(content, body, sig)):
         raise ProjectError("the TOC's content certificate is not by this project's content key")
-    if hashlib.sha256(image).digest() not in body:
+    if image_sha256 not in body:
         raise ProjectError("the TOC's content certificate does not name the bootloader")

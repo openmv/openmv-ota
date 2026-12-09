@@ -678,7 +678,7 @@ def _check_alif_signed_toc(p, name: str, out_dir: Path) -> None:
     except OSError as e:
         raise BuildError("%s: the signed TOC or its bootloader is missing: %s" % (name, e)) from None
     try:
-        alif_keys.check_signed_toc(toc, boot, alif_keys.require(p.root, name))
+        alif_keys.check_signed_toc(toc, hashlib.sha256(boot).digest(), alif_keys.require(p.root, name))
     except ProjectError as e:
         raise BuildError("%s: %s" % (name, e)) from None
 
