@@ -1560,6 +1560,26 @@ def device_faults(cap):
     return seen
 
 
+_ATTEMPT = "install: attempt "
+# The installer's report of an attempt the link lost: its transport error around the socket's
+# errno. Anything else an attempt failed with (a hash, a flash error, text it did not expect) is
+# not the link's, nor is a line cut short before it says.
+_LINK_ATTEMPT = re.compile(
+    _ATTEMPT + r"""\d+/\d+ failed \(_TransportError\(["']download failed: OSError\(-?\d+""")
+
+
+def link_retries_only(cap):
+    """True when the window saw install retries and the link caused every one of them.
+
+    The corrupt scenarios forbid a retry because junk that fails its integrity check must not be
+    written twice. A dropped link is retried by design, so it says nothing about that: an RT1060
+    lan leg that lost its route for a moment (OSError(113)) and then refused the bad image
+    correctly failed `corrupt_sha` on it (#222's fleet run)."""
+    tries = [line for line in (cap.raw if cap is not None else []) if _ATTEMPT in line]
+    return bool(tries) and all(
+        len(_LINK_ATTEMPT.findall(line)) == line.count(_ATTEMPT) for line in tries)
+
+
 def _log_contention(cap):
     """On a FAIL, say if another process was reading the marker UART: then the missing markers
     may have been logged by the board and taken by that reader, so the verdict is the bench's,
@@ -4967,6 +4987,10 @@ def main():
                 "harness's own reset (a stale WRSR on mimxrt), so it is not scored")
         missing = sorted(expect - marks)
         forbidden = sorted(forbid & marks)
+        if "install.retry" in forbidden and link_retries_only(cap):
+            forbidden.remove("install.retry")
+            log("note: the install was retried because the link dropped, not because of the image "
+                "-- not scored")
         trace["result"] = result
         trace["missing_expected"] = missing
         trace["forbidden_hit"] = forbidden
