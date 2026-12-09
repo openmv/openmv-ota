@@ -26,9 +26,9 @@ file's own history has the longer design notes behind each line.
     ROM path uses to configure the flash (fill-memory of the option word at 0x2000,
     configure-memory).
   - The AE3 (Alif SE secure boot): its bootloader's TOC entry is signed (`project keys rom`),
-    and its SE checks it before anything is burned. Left: the bootloader's check of the stub
-    (the stub and the bootloader read the SE's life cycle), `flash lockdown` status for it, and
-    provisioning (HBK1 and the SE life cycle), which closes debug and so comes last.
+    its SE checks it before anything is burned, and `flash lockdown --step status` reads the SE.
+    Left: the bootloader's check of the stub (the stub and the bootloader read the SE's life
+    cycle), and provisioning (HBK1 and the SE life cycle), which closes debug and so comes last.
   - The debug fuses on all three, last.
 
 ## Before the hosted cloud goes live (required)
