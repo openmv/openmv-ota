@@ -23,6 +23,14 @@ follow [Semantic Versioning](https://semver.org/spec/v2.0.0.html).
   MRAM with the project's keys; the burning steps are refused there, since provisioning the SE
   also closes its debug port.
 
+- **On an AE3 whose Secure Enclave is provisioned, the bootloader runs only a stub sealed
+  under the project's roots.** The SE checks the bootloader but not the stub (measured: a TOC
+  entry over the stub, signed over a different stub, did not stop the boot), so `build
+  firmware` links the stub's check into the AE3 bootloader as it does the N6's. Its gate is the
+  SE's life cycle, which only the SE can read: the check asks it through the bootloader's own SE
+  services and leaves the answer where the stub reads it, so the stub refuses the unsigned last
+  resort on such a chip too.
+
 - **A closed RT1062 can be recovered over USB.** With the project's HAB keys, `build firmware`
   also writes `build/OPENMV_RT1060-sdp-loader.bin`: the project's bootloader signed as the
   ROM's serial download runs it from RAM, which the ROM-side `flash` ops load in place of NXP's

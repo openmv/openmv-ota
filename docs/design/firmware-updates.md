@@ -489,6 +489,17 @@ started, and the board came up on its SE-UART, through which the good TOC went b
 enforces signatures, and the root's hash, only once a chip is provisioned (its SE life cycle),
 which also closes its debug port.
 
+The SE does not check the stub: on the same node, a TOC with a signed entry over the stub's 32
+KiB booted with that entry signed over a stub one byte different, whether the entry only named
+the region or had the SE load it into RAM; only a failed entry the SE boots (HP_BOOT) stops it.
+So the AE3's bootloader checks the stub, as the N6's does, gated on the SE's life cycle: the
+check (`stub/ports/alif/secure_gate.c`, linked into openmv's bootloader) brings the
+bootloader's SE services up again after it has shut them down for the jump, asks the SE for its
+device data, and treats any life cycle past DM (or none read) as closed. It leaves the answer
+for the stub in the HP core's DTCM past the stub's RAM (0x200FFFF8), which the stub reads for its
+own gate: on a closed chip the SE runs only a bootloader the project signs, so nothing else
+runs before the stub to write that word.
+
 ## Stub algorithm
 
 1. Read both slots' trailers; parse; verify certificate + signature; check product
