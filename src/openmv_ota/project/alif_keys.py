@@ -1,0 +1,364 @@
+"""The Alif Ensemble's secure boot keys: the RSA-3072 chain its Secure Enclave checks the TOC
+against.
+
+The AE3's Secure Enclave (SE) boots what the application TOC (ATOC, the last 8 KiB of MRAM)
+lists, and checks a signed entry through a chain of three RSA-3072 keys (Arm CryptoCell-312
+certificates, as Alif's Security Toolkit makes them):
+
+* the OEM root key (``rot``), whose hash HBK1 provisioning burns into the chip;
+* the key certificate Key1, by the root key, naming the OEM secure boot key (``sbkey``);
+* the key certificate Key2, by that key, naming the content key (``content``);
+* and one content certificate per image, by the content key, holding the image's SHA-256,
+  which the TOC carries next to Key1 and Key2.
+
+HBK1 is SHA-256 over the root key's modulus and its Barrett constant, cut to 128 bits. Until
+it is burned (and the part moves from the DM to the SE life cycle) the SE checks a signed
+entry's chain and image hash, but not that the chain starts at this project's root: measured
+on the AE3 secure node, a TOC signing the bootloader with that node's keys booted, and the
+same TOC signed over a bootloader one byte different booted nothing. The SE life cycle also
+closes the debug port, so it is the last step a chip takes.
+
+As for the N6 (``secure_boot``) and the RT1062 (``hab_keys``), the keys are made once per
+project and never change after a chip is provisioned with them: ``keys/secure_boot/<board>.json``
+holds the public half -- the three public keys, Key1 and Key2 (committed) -- and
+``keys/private/alif-<board>-<name>.pem`` the private keys, encrypted under the project
+passphrase and in the key backup. Only the content key signs a build; the root key and the
+secure boot key sign the two key certificates once.
+
+The certificate layout and the signature (RSASSA-PSS, SHA-256, 32-byte salt, stored byte-
+reversed) are what the toolkit's ``utils/common`` writes; :func:`check_key_cert` checks the
+toolkit's own certificates, and every signing build checks the TOC it made with them.
+"""
+
+from __future__ import annotations
+
+import hashlib
+import json
+import os
+import secrets
+import shutil
+import struct
+from dataclasses import dataclass
+from pathlib import Path
+
+from .errors import ProjectError
+
+SCHEMA = 1
+SCHEME = "alif-cc312-rsa3072"
+BOARDS = ("OPENMV_AE3",)
+KEY_BITS = 3072
+KEY_BYTES = KEY_BITS // 8
+NP_BYTES = 20
+NP_SHIFT = KEY_BITS + 64 + 8 - 1      # the toolkit's SNP: modulus + PKA word + extra bits - 1
+SALT = 32
+KEY_CERT_TOKEN = 0x53426B63           # "ckBS"
+CONTENT_CERT_TOKEN = 0x53426363       # "ccBS"
+CERT_VERSION = 0x00010000
+KEY_CERT_SIGNED = 456                 # header, N, Np, NV counter, the next key's hash
+KEY_CERT_SIZE = KEY_CERT_SIGNED + KEY_BYTES
+HBK_ID = 1                            # HBK1: the OEM's root, in the chip's OTP
+KEYS = ("rot", "sbkey", "content")
+CERTS = ("key1", "key2")
+SIGNS = {"key1": ("rot", "sbkey"), "key2": ("sbkey", "content")}   # cert -> (signer, named)
+
+# Alif's Security Toolkit layout (and openmv-hil's secure export): where its tools read each file.
+TOOLKIT_KEYS = {"rot": "utils/key/OEMRoT.pem", "sbkey": "utils/key/OEMSBKey.pem",
+                "content": "utils/key/OEMSBContent.pem"}
+TOOLKIT_CERTS = {"key1": "cert/OEMSBKey1.crt", "key2": "cert/OEMSBKey2.crt"}
+TOOLKIT_UNLOCK = "utils/key/oem_keys_pass.pwd"     # the file the toolkit reads its keys' password from
+TOOLKIT_HBK1 = "utils/key/hbk1.bin"
+
+
+def is_alif_board(board: str) -> bool:
+    return board in BOARDS
+
+
+def _public(pem: str):
+    from cryptography.hazmat.primitives import serialization
+    from cryptography.hazmat.primitives.asymmetric import rsa
+    try:
+        key = serialization.load_pem_public_key(pem.encode())
+    except ValueError:
+        raise ProjectError("not a PEM public key") from None
+    if not isinstance(key, rsa.RSAPublicKey) or key.key_size != KEY_BITS:
+        raise ProjectError("not an RSA-%d public key" % KEY_BITS)
+    return key
+
+
+def n_and_np(public_key) -> bytes:
+    """The key as CryptoCell-312 takes it: the modulus and its Barrett constant, big-endian."""
+    n = public_key.public_numbers().n
+    return n.to_bytes(KEY_BYTES, "big") + ((1 << NP_SHIFT) // n).to_bytes(NP_BYTES, "big")
+
+
+def key_hash(public_key) -> bytes:
+    """SHA-256 of the key as CryptoCell-312 takes it: what a key certificate names."""
+    return hashlib.sha256(n_and_np(public_key)).digest()
+
+
+def hbk(public_key) -> bytes:
+    """The truncated hash a chip's OTP holds for a root key (HBK0, HBK1)."""
+    return key_hash(public_key)[:16]
+
+
+def _sign(private_key, data: bytes) -> bytes:
+    from cryptography.hazmat.primitives import hashes
+    from cryptography.hazmat.primitives.asymmetric import padding, utils
+    sig = private_key.sign(hashlib.sha256(data).digest(),
+                           padding.PSS(mgf=padding.MGF1(hashes.SHA256()), salt_length=SALT),
+                           utils.Prehashed(hashes.SHA256()))
+    return sig[::-1]
+
+
+def _verifies(public_key, data: bytes, sig: bytes) -> bool:
+    from cryptography.exceptions import InvalidSignature
+    from cryptography.hazmat.primitives import hashes
+    from cryptography.hazmat.primitives.asymmetric import padding, utils
+    try:
+        public_key.verify(sig[::-1], hashlib.sha256(data).digest(),
+                          padding.PSS(mgf=padding.MGF1(hashes.SHA256()), salt_length=SALT),
+                          utils.Prehashed(hashes.SHA256()))
+    except InvalidSignature:
+        return False
+    return True
+
+
+def key_cert(signer, named_public) -> bytes:
+    """A key certificate: ``signer`` (a private key) vouches for ``named_public``."""
+    body = (struct.pack("<IIII", KEY_CERT_TOKEN, CERT_VERSION, KEY_CERT_SIGNED // 4, HBK_ID)
+            + n_and_np(signer.public_key()) + struct.pack("<I", 0) + key_hash(named_public))
+    return body + _sign(signer, body)
+
+
+def check_key_cert(cert: bytes, signer_public, named_public, what: str) -> None:
+    """Refuse a key certificate that is not ``signer_public`` vouching for ``named_public``."""
+    if (len(cert) != KEY_CERT_SIZE
+            or struct.unpack_from("<III", cert) != (KEY_CERT_TOKEN, CERT_VERSION, KEY_CERT_SIGNED // 4)):
+        raise ProjectError("%s is not a CryptoCell-312 key certificate" % what)
+    if cert[16:16 + KEY_BYTES + NP_BYTES] != n_and_np(signer_public):
+        raise ProjectError("%s is signed by another key" % what)
+    if cert[KEY_CERT_SIGNED - 32:KEY_CERT_SIGNED] != key_hash(named_public):
+        raise ProjectError("%s names another key" % what)
+    if not _verifies(signer_public, cert[:KEY_CERT_SIGNED], cert[KEY_CERT_SIGNED:]):
+        raise ProjectError("%s: the signature does not verify" % what)
+
+
+@dataclass
+class AlifKeys:
+    board: str
+    scheme: str
+    public: dict[str, str]             # rot / sbkey / content -> PEM
+    certs: dict[str, bytes]            # key1 / key2 -> the certificate
+
+    def key(self, name: str):
+        return _public(self.public[name])
+
+    @property
+    def hbk1(self) -> bytes:
+        return hbk(self.key("rot"))
+
+    def check(self) -> None:
+        """Refuse a key set whose certificates do not chain its keys."""
+        for cert, (signer, named) in SIGNS.items():
+            check_key_cert(self.certs[cert], self.key(signer), self.key(named), cert)
+
+    def to_dict(self) -> dict:
+        return {"schema": SCHEMA, "board": self.board, "scheme": self.scheme,
+                "public": self.public, "certs": {k: v.hex() for k, v in self.certs.items()},
+                "hbk1": self.hbk1.hex()}
+
+
+def table_path(root: Path, board: str) -> Path:
+    return Path(root) / "keys" / "secure_boot" / ("%s.json" % board)
+
+
+def private_name(board: str, name: str) -> str:
+    return "alif-%s-%s.pem" % (board, name)
+
+
+def read(root: Path, board: str) -> AlifKeys | None:
+    """The board's keys, or None when the project has none."""
+    path = table_path(root, board)
+    try:
+        d = json.loads(path.read_text(encoding="utf-8"))
+    except FileNotFoundError:
+        return None
+    except (OSError, ValueError) as e:
+        raise ProjectError("%s: %s" % (path, e)) from None
+    public, certs = d.get("public"), d.get("certs")
+    if (d.get("schema") != SCHEMA or d.get("board") != board or d.get("scheme") != SCHEME
+            or not isinstance(public, dict) or set(public) != set(KEYS)
+            or not isinstance(certs, dict) or set(certs) != set(CERTS)):
+        raise ProjectError("%s is not a %s key set for %s" % (path, SCHEME, board))
+    try:
+        keys = AlifKeys(board, SCHEME, dict(public), {k: bytes.fromhex(v) for k, v in certs.items()})
+        keys.check()
+    except (ValueError, TypeError, AttributeError, ProjectError) as e:
+        raise ProjectError("%s: %s" % (path, e)) from None
+    if d.get("hbk1") != keys.hbk1.hex():
+        raise ProjectError("%s: hbk1 does not match its root key" % path)
+    return keys
+
+
+def _check_board(root: Path, board: str) -> Path:
+    if board not in BOARDS:
+        raise ProjectError("%s has no Alif secure boot keys: the Alif SE boots %s"
+                           % (board, ", ".join(BOARDS)))
+    path = table_path(root, board)
+    if path.exists():
+        raise ProjectError("%s already exists: a chip provisioned with those keys trusts them for "
+                           "good, so they are never made again" % path)
+    return path
+
+
+def _keep(root: Path, board: str, path: Path, privs: dict, certs: dict[str, bytes],
+          key_passphrase_file) -> AlifKeys:
+    """Store the private keys under the project passphrase and the public half in ``path``."""
+    from cryptography.hazmat.primitives import serialization
+
+    from openmv_ota.ota.keys import private_key_pem, write_private
+
+    from . import passphrase as passphrase_mod
+    from .project import ProjectPaths
+
+    public = {n: privs[n].public_key().public_bytes(
+        serialization.Encoding.PEM, serialization.PublicFormat.SubjectPublicKeyInfo).decode()
+        for n in KEYS}
+    keys = AlifKeys(board, SCHEME, public, certs)
+    keys.check()
+    phrase, _ = passphrase_mod.resolve_passphrase(root, passphrase_file=key_passphrase_file)
+    private_dir = ProjectPaths(root).private_keys_dir
+    private_dir.mkdir(mode=0o700, parents=True, exist_ok=True)
+    for name in KEYS:
+        write_private(private_dir / private_name(board, name), private_key_pem(privs[name], phrase))
+    path.parent.mkdir(parents=True, exist_ok=True)
+    path.write_text(json.dumps(keys.to_dict(), indent=2) + "\n", encoding="utf-8")
+    return keys
+
+
+def create(root: Path, board: str, *, key_passphrase_file=None) -> AlifKeys:
+    """Make the board's three keys and the two key certificates, and keep them. Refused when
+    the project has keys."""
+    from cryptography.hazmat.primitives.asymmetric import rsa
+
+    path = _check_board(root, board)
+    privs = {n: rsa.generate_private_key(public_exponent=65537, key_size=KEY_BITS) for n in KEYS}
+    certs = {c: key_cert(privs[s], privs[n].public_key()) for c, (s, n) in SIGNS.items()}
+    return _keep(root, board, path, privs, certs, key_passphrase_file)
+
+
+def import_keys(root: Path, board: str, source: Path, password: str | None, *,
+                key_passphrase_file=None) -> AlifKeys:
+    """Adopt keys made with Alif's toolkit, laid out as it keeps them under ``source``
+    (``utils/key/``, ``cert/``). The private keys open with ``password``, or with the
+    toolkit's own password file beside them. Refused like ``create``."""
+    from cryptography.hazmat.primitives import serialization
+    from cryptography.hazmat.primitives.asymmetric import rsa
+
+    path = _check_board(root, board)
+    source = Path(source)
+    if password is None:
+        try:
+            password = (source / TOOLKIT_UNLOCK).read_text(encoding="utf-8").strip()
+        except OSError:
+            password = None
+    privs = {}
+    for name, rel in TOOLKIT_KEYS.items():
+        f = source / rel
+        try:
+            key = serialization.load_pem_private_key(
+                f.read_bytes(), password=password.encode() if password else None)
+        except OSError:
+            raise ProjectError("no %s: Alif keys are the toolkit's layout (utils/key/, cert/)"
+                               % f) from None
+        except (ValueError, TypeError) as e:
+            raise ProjectError("%s: %s (wrong password?)" % (f, e)) from None
+        if not isinstance(key, rsa.RSAPrivateKey) or key.key_size != KEY_BITS:
+            raise ProjectError("%s is not an RSA-%d key" % (f, KEY_BITS))
+        privs[name] = key
+    certs = {}
+    for name, rel in TOOLKIT_CERTS.items():
+        try:
+            certs[name] = (source / rel).read_bytes()
+        except OSError:
+            raise ProjectError("no %s" % (source / rel)) from None
+    try:
+        recorded = (source / TOOLKIT_HBK1).read_bytes()
+    except OSError:
+        recorded = None
+    if recorded is not None and recorded != hbk(privs["rot"].public_key()):
+        raise ProjectError("%s is not the hash of %s" % (source / TOOLKIT_HBK1,
+                                                         source / TOOLKIT_KEYS["rot"]))
+    return _keep(root, board, path, privs, certs, key_passphrase_file)
+
+
+def require(root: Path, board: str) -> AlifKeys:
+    keys = read(root, board)
+    if keys is None:
+        raise ProjectError("no %s: `openmv-ota project keys rom create -b %s` makes it"
+                           % (table_path(root, board), board))
+    return keys
+
+
+def toolkit_with_keys(root: Path, board: str, toolkit: Path, dest: Path, *,
+                      key_passphrase_file=None) -> Path:
+    """A copy of Alif's toolkit at ``dest`` that signs with this project's keys: the content
+    key, under a password made for this one copy, and the two key certificates where the
+    toolkit reads them. Nothing else of the project's goes in, and the sample keys the toolkit
+    ships are taken out. ``dest`` is made private (0700); the caller removes it."""
+    from cryptography.hazmat.primitives import serialization
+
+    from openmv_ota.ota.keys import load_private_key_pem
+
+    from . import passphrase as passphrase_mod
+    from .project import ProjectPaths
+
+    keys = require(root, board)
+    phrase, _ = passphrase_mod.resolve_passphrase(root, passphrase_file=key_passphrase_file)
+    pem = ProjectPaths(root).private_keys_dir / private_name(board, "content")
+    try:
+        content = load_private_key_pem(pem.read_bytes(), phrase)
+    except OSError:
+        raise ProjectError("no %s: the key that signs the %s TOC" % (pem, board)) from None
+    shutil.copytree(toolkit, dest, ignore=shutil.ignore_patterns(
+        ".git", "__pycache__", "*.pdf", "bin"))
+    os.chmod(dest, 0o700)
+    for rel in (*TOOLKIT_KEYS.values(), TOOLKIT_UNLOCK):
+        (dest / rel).unlink(missing_ok=True)
+        (dest / rel).parent.mkdir(parents=True, exist_ok=True)
+    one_use = secrets.token_hex(24)
+    _write_owner_only(dest / TOOLKIT_KEYS["content"], content.private_bytes(
+        serialization.Encoding.PEM, serialization.PrivateFormat.PKCS8,
+        serialization.BestAvailableEncryption(one_use.encode())))
+    _write_owner_only(dest / TOOLKIT_UNLOCK, one_use.encode())
+    for name, rel in TOOLKIT_CERTS.items():
+        (dest / rel).parent.mkdir(parents=True, exist_ok=True)
+        (dest / rel).write_bytes(keys.certs[name])
+    return dest
+
+
+def _write_owner_only(path: Path, data: bytes) -> None:
+    fd = os.open(path, os.O_WRONLY | os.O_CREAT | os.O_EXCL, 0o600)
+    with os.fdopen(fd, "wb") as f:
+        f.write(data)
+
+
+def check_signed_toc(toc: bytes, image_sha256: bytes, keys: AlifKeys) -> None:
+    """Refuse a TOC that does not sign an image (by its SHA-256) with ``keys``: Key1 and Key2 as
+    the project keeps them, then a content certificate by the content key naming the image."""
+    chain = keys.certs["key1"] + keys.certs["key2"]
+    at = toc.find(chain)
+    if at < 0:
+        raise ProjectError("the TOC does not carry this project's key certificates")
+    cc = at + len(chain)
+    if len(toc) < cc + 16 or struct.unpack_from("<II", toc, cc) != (CONTENT_CERT_TOKEN, CERT_VERSION):
+        raise ProjectError("the TOC has no content certificate after its key certificates")
+    signed = struct.unpack_from("<I", toc, cc + 8)[0] * 4
+    body, sig = toc[cc:cc + signed], toc[cc + signed:cc + signed + KEY_BYTES]
+    content = keys.key("content")
+    if (len(body) != signed or len(sig) != KEY_BYTES
+            or body[16:16 + KEY_BYTES + NP_BYTES] != n_and_np(content)
+            or not _verifies(content, body, sig)):
+        raise ProjectError("the TOC's content certificate is not by this project's content key")
+    if image_sha256 not in body:
+        raise ProjectError("the TOC's content certificate does not name the bootloader")

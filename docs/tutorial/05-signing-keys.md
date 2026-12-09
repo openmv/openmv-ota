@@ -348,7 +348,7 @@ since the pool is what `rotate` draws from (4 is a floor, not a target), and
 default of 32 is essentially free. Signing volume is trivial everywhere — an OTA build signs
 a handful of times a release, far under any free tier.
 
-## The boot ROM's keys (`OPENMV_N6`, `OPENMV_RT1060`): `rom`
+## The boot ROM's keys (`OPENMV_N6`, `OPENMV_RT1060`, `OPENMV_AE3`): `rom`
 
 The keys above sign what the boot stub and the firmware check. Below them, the N6's boot ROM
 checks the bootloader, against a table of eight P-256 keys of its own. Once a chip is locked
@@ -414,7 +414,39 @@ keys are encrypted. From then on `build firmware` signs the RT bootloader with S
 SRK table does not mark as CAs, so SRK 0's own key signs (HAB's fast authentication); a table
 that marks them CAs has SRK 0's CSF and image keys sign instead. Until the chip's HAB is closed
 the ROM checks the signature and boots either way; the bootloader keeps HAB's verdict where the
-firmware can read it.
+firmware can read it. The build also signs the same bootloader as the ROM's serial download
+loads it into RAM (`build/OPENMV_RT1060-sdp-loader.bin`): a camera with HAB closed, recovered
+over USB from its ROM, runs that one, which `flash` loads in place of NXP's unsigned flashloader.
+
+### The AE3's: the Alif SE's key chain
+
+The AE3's Secure Enclave (SE) boots what the TOC at the end of its MRAM lists, and checks a
+signed entry through a chain of three RSA-3072 keys: a root key, whose 128-bit hash (HBK1) a
+chip's provisioning burns into it; a secure boot key, which the root key certifies (Key1); and a
+content key, which that key certifies (Key2) and which signs each image's hash. `rom create -b
+OPENMV_AE3` makes the three keys and the two certificates.
+
+```
+$ openmv-ota project keys rom create -b OPENMV_AE3
+$ openmv-ota project keys rom show -b OPENMV_AE3
+Alif secure boot keys for OPENMV_AE3 (alif-cc312-rsa3072), signing with the content key
+  rot      f8ddc28e46f9afba76a11b47dfe977ca29e30c151d770156b33d9ebadaeb023e
+  sbkey    e9050771fc4ab90216d9ef911fdac130493def888f904ed0b89bb63989b197fa
+  content  52f3a5ba464c9092c524d541119c9864ccbcc5747455374b96a1132e7189ecf5
+  HBK1     f8ddc28e46f9afba76a11b47dfe977ca  (what provisioning burns)
+```
+
+`keys/secure_boot/OPENMV_AE3.json` holds the three public keys and both certificates (commit
+it); the private keys go to `keys/private/alif-OPENMV_AE3-*.pem` under the project passphrase,
+and into the key backup. Keys made with Alif's Security Toolkit are adopted from its layout
+(`utils/key/`, `cert/`) with `rom import -b OPENMV_AE3 --from DIR`: the toolkit's own password
+file opens them unless `--password-file FILE` names another, and the import checks the
+certificates chain the keys and HBK1 is the root key's. From then on `build firmware` signs the
+bootloader's TOC entry: the firmware's TOC rule runs on a private copy of the toolkit holding
+the content key alone, removed when the build ends, and the build refuses a TOC that does not
+carry the project's Key1 and Key2 and a content certificate by the content key naming the
+bootloader. Until a chip is provisioned the SE checks a signed entry's chain and image hash,
+and boots nothing when they fail, but takes any root key.
 
 ### Locking a chip: `flash lockdown`
 
@@ -424,7 +456,7 @@ camera's REPL:
 | Step | What it does |
 |---|---|
 | `--step status` | Reads only: fuse words 18, 124 and 160-167, the ROM's verdict on the bootloader this boot, the key table in the bootloader's header, and whether debug is open. |
-| `--step hash` | Burns the table hash into fuse words 160-167, locks them and reads them back. |
+| `--step hash` | Burns the table hash into fuse words 160-167, locks them and reads them back. From then on the bootloader and the stub treat the camera as secure: they run only what the project's roots signed. |
 | `--step close` | Burns the life cycle (word 18) and DFT_DISABLE (word 124): after the next power cycle the ROM runs only a bootloader the table signs. |
 
 The two burning steps need `--confirm` with the camera's unique id, as `status` prints it.
@@ -432,7 +464,7 @@ Nothing on an open chip shows whether the burned hash is right: until a chip is 
 ROM's verdict covers only the bootloader's signature, not the fuses, and a chip closed on a
 wrong hash runs no bootloader at all. So the fuse words are exactly what ST's own provisioning
 burns: the table hash in big-endian words, as STM32CubeProgrammer's `-otp fwrite` writes the
-hash file.
+hash file. An N6 closed with them boots its signed bootloader.
 Locking the debug port is not a step: it is the last fuse a chip ever gets.
 
 On the RT1062 the same three steps burn HAB's fuses, and the hash is proven before anything
@@ -461,10 +493,24 @@ secure state at every boot, and treats an active debug port as a security violat
 probe has touched the chip, even to read it, the next boot fails until a power cycle, and the
 camera comes up in the ROM's serial downloader instead. Power it off and on and it boots.
 
+On the AE3 `flash lockdown` only reads: provisioning the SE (HBK1, then its SE life cycle)
+also closes the debug port, so it is the last step a chip takes, and `--step status` shows where
+the chip stands: the SE firmware, the life cycle, HBK1, and whether the TOC in MRAM signs the
+bootloader in MRAM with the project's keys.
+
+```
+$ openmv-ota flash lockdown -b OPENMV_AE3 --step status
+camera 0860aa4000000000
+  SE firmware       SES B4 v1.104.0 Feb 19 2025 18:30:17
+  life cycle        DM (1): not provisioned, debug open
+  HBK1              blank
+  bootloader entry  signed with this project's keys (21872 bytes)
+```
+
 | Option | |
 |---|---|
-| `-b`, `--board` | `OPENMV_N6` or `OPENMV_RT1060` |
-| `--step` | `status`, `hash` or `close` |
+| `-b`, `--board` | `OPENMV_N6`, `OPENMV_RT1060` or `OPENMV_AE3` |
+| `--step` | `status`, `hash` or `close` (`status` alone on the AE3) |
 | `--confirm UID` | the camera's unique id: what a burning step needs |
 | `--serial SN` | the camera's USB serial number, when several are attached |
 | `--mpremote PATH` | mpremote to use (default: `python -m mpremote`) |

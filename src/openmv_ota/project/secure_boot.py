@@ -67,7 +67,8 @@ class RomKeys:
         with STM32CubeProgrammer's ``-otp fwrite ... word=160`` (STM32CubeN6's
         ROT_Provisioning), and that command makes each word (b0 << 24) | (b1 << 16) | (b2 << 8)
         | b3 of the file's next four bytes (STM32CubeProgrammer 2.21.0,
-        OTPInterfaceV2::ExecuteFwriteCmd)."""
+        OTPInterfaceV2::ExecuteFwriteCmd). An N6 closed with these words boots the bootloader
+        the table signs."""
         h = self.table_hash
         return {OTP_ROT_HASH + i: int.from_bytes(h[4 * i:4 * i + 4], "big")
                 for i in range(KEY_COUNT)}

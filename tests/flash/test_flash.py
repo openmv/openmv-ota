@@ -316,6 +316,23 @@ def test_imx_recovery_writes_the_projects_flashloader_once_built(imx_project):
         fl.flash_factory(str(root), board="OPENMV_RT1060", provision=True)
 
 
+def test_imx_recovery_loads_the_projects_signed_sdp_loader_once_built(imx_project):
+    """A project with HAB keys builds the bootloader signed for the ROM's serial download too:
+    the one a chip with HAB closed runs. The ROM path loads it, checked as built, in place of
+    NXP's unsigned RAM flashloader, which such a chip refuses."""
+    root, ran, _rec = imx_project
+    sdp = root / "build" / "OPENMV_RT1060-sdp-loader.bin"
+    sdp.write_bytes(b"\xd1\x00\x20\x40" + b"h" * 6000)
+    built.record(root, sdp)
+    fl.flash_factory(str(root), board="OPENMV_RT1060", provision=True)
+    loads = [a for a in ran if "write-file" in a]
+    assert loads and all(a[-1].endswith("OPENMV_RT1060-sdp-loader.bin") for a in loads)
+    assert not any("sdphost_flash_loader.bin" in a[-1] for a in ran)
+    sdp.write_bytes(b"planted")                                 # not what the build wrote
+    with pytest.raises(FlashError):
+        fl.flash_factory(str(root), board="OPENMV_RT1060", provision=True)
+
+
 def test_imx_bootloader_resident_rewrites_the_sbl_through_itself(imx_project, capsys):
     """No jumper: the project's flashloader goes into the SBL sector through the running one
     (entered and claimed as for firmware), then a reset boots it. Not the FCB, nothing else."""

@@ -222,30 +222,33 @@ def register(project_parser: argparse.ArgumentParser):
 
     p_krom = keys_sub.add_parser("rom", help="the boot ROM's keys: what a fused chip checks the "
                                              "bootloader against (OPENMV_N6: eight P-256 keys; "
-                                             "OPENMV_RT1060: a HAB PKI of four SRKs)")
+                                             "OPENMV_RT1060: a HAB PKI of four SRKs; OPENMV_AE3: "
+                                             "the Alif SE's RSA-3072 chain)")
     krom_sub = p_krom.add_subparsers(dest="_rom_action", required=True)
     p_kromc = krom_sub.add_parser("create", help="make the board's ROM keys -- once: a chip fused "
                                                  "with them trusts them for good")
-    p_kromc.add_argument("-b", "--board", required=True, help="the board (OPENMV_N6, OPENMV_RT1060)")
+    p_kromc.add_argument("-b", "--board", required=True, help="the board (OPENMV_N6, OPENMV_RT1060, OPENMV_AE3)")
     p_kromc.add_argument("--key-passphrase-file", help="file holding the project passphrase")
     p_kromc.add_argument("dir", nargs="?", default=".", help="project directory (default: .)")
     p_kromc.set_defaults(func=cmd_rom_create, _command="project keys rom create")
     p_kromi = krom_sub.add_parser("import", help="adopt keys made elsewhere: eight private keys as "
                                                  "ST's tools lay them out (privateKey00.pem..07), "
-                                                 "or nxpcrypto's HAB PKI tree (crts/, keys/)")
-    p_kromi.add_argument("-b", "--board", required=True, help="the board (OPENMV_N6, OPENMV_RT1060)")
+                                                 "nxpcrypto's HAB PKI tree (crts/, keys/), or "
+                                                 "Alif's toolkit layout (utils/key/, cert/)")
+    p_kromi.add_argument("-b", "--board", required=True, help="the board (OPENMV_N6, OPENMV_RT1060, OPENMV_AE3)")
     p_kromi.add_argument("--from", dest="source", required=True,
-                         help="directory holding privateKey00.pem .. privateKey07.pem (N6), or "
-                              "the PKI tree (RT1060)")
+                         help="directory holding privateKey00.pem .. privateKey07.pem (N6), "
+                              "the PKI tree (RT1060), or the Alif toolkit's keys (AE3)")
     p_kromi.add_argument("--password-file",
                          help="file holding the password those keys are encrypted under (the N6's "
-                              "always are; an RT1060 tree's may not be)")
+                              "always are; an RT1060 tree's may not be; an AE3's default to the "
+                              "toolkit's own utils/key/oem_keys_pass.pwd)")
     p_kromi.add_argument("--key-passphrase-file", help="file holding the project passphrase")
     p_kromi.add_argument("dir", nargs="?", default=".", help="project directory (default: .)")
     p_kromi.set_defaults(func=cmd_rom_import, _command="project keys rom import")
     p_kroms = krom_sub.add_parser("show", help="the keys' hashes, the hash the fuses hold, and the "
                                                "fuse words a lockdown burns")
-    p_kroms.add_argument("-b", "--board", required=True, help="the board (OPENMV_N6, OPENMV_RT1060)")
+    p_kroms.add_argument("-b", "--board", required=True, help="the board (OPENMV_N6, OPENMV_RT1060, OPENMV_AE3)")
     p_kroms.add_argument("dir", nargs="?", default=".", help="project directory (default: .)")
     p_kroms.set_defaults(func=cmd_rom_show, _command="project keys rom show")
 
@@ -909,9 +912,15 @@ def _spsdk_tool(dir_, name: str) -> str:
 
 
 def cmd_rom_create(args: argparse.Namespace) -> int:
-    from . import hab_keys, secure_boot
+    from . import alif_keys, hab_keys, secure_boot
 
     def run():
+        if alif_keys.is_alif_board(args.board):
+            k = alif_keys.create(Path(args.dir), args.board,
+                                 key_passphrase_file=args.key_passphrase_file)
+            history.record(args.dir, "rom-keys-create", board=args.board, table_hash=k.hbk1.hex())
+            _print_alif_kept(args.board, k, "made")
+            return 0
         if hab_keys.is_hab_board(args.board):
             k = hab_keys.create(Path(args.dir), args.board, nxpcrypto=_spsdk_tool(args.dir, "nxpcrypto"),
                                 key_passphrase_file=args.key_passphrase_file)
@@ -940,7 +949,7 @@ def cmd_rom_create(args: argparse.Namespace) -> int:
 
 
 def cmd_rom_import(args: argparse.Namespace) -> int:
-    from . import hab_keys, secure_boot
+    from . import alif_keys, hab_keys, secure_boot
 
     def run():
         password = None
@@ -949,6 +958,12 @@ def cmd_rom_import(args: argparse.Namespace) -> int:
                 password = Path(args.password_file).read_text(encoding="utf-8").strip()
             except OSError as e:
                 raise ProjectError("--password-file: %s" % e) from None
+        if alif_keys.is_alif_board(args.board):
+            k = alif_keys.import_keys(Path(args.dir), args.board, Path(args.source), password,
+                                      key_passphrase_file=args.key_passphrase_file)
+            history.record(args.dir, "rom-keys-import", board=args.board, table_hash=k.hbk1.hex())
+            _print_alif_kept(args.board, k, "imported")
+            return 0
         if hab_keys.is_hab_board(args.board):
             k = hab_keys.import_keys(Path(args.dir), args.board, Path(args.source), password,
                                      nxpcrypto=_spsdk_tool(args.dir, "nxpcrypto"),
@@ -976,9 +991,21 @@ def cmd_rom_import(args: argparse.Namespace) -> int:
 
 
 def cmd_rom_show(args: argparse.Namespace) -> int:
-    from . import hab_keys, secure_boot
+    from . import alif_keys, hab_keys, secure_boot
 
     def run():
+        if alif_keys.is_alif_board(args.board):
+            k = alif_keys.read(Path(args.dir), args.board)
+            if k is None:
+                print("No Alif secure boot keys for %s -- `openmv-ota project keys rom create -b %s` "
+                      "makes them." % (args.board, args.board))
+                return 0
+            print("Alif secure boot keys for %s (%s), signing with the content key"
+                  % (k.board, k.scheme))
+            for name in alif_keys.KEYS:
+                print("  %-8s %s" % (name, alif_keys.key_hash(k.key(name)).hex()))
+            print("  HBK1     %s  (what provisioning burns)" % k.hbk1.hex())
+            return 0
         if hab_keys.is_hab_board(args.board):
             k = hab_keys.read(Path(args.dir), args.board)
             if k is None:
@@ -1003,6 +1030,16 @@ def cmd_rom_show(args: argparse.Namespace) -> int:
         print("  fuse words  " + "  ".join("%d=0x%08x" % (w, v) for w, v in t.otp.items()))
         return 0
     return _desk_error(run)
+
+
+def _print_alif_kept(board: str, k, how: str) -> None:
+    print("Alif secure boot keys for %s %s: root, secure boot and content keys, HBK1 %s."
+          % (board, how, k.hbk1.hex()))
+    print("  Commit keys/secure_boot/%s.json. keys/private/alif-%s-*.pem go in the key backup:"
+          % (board, board))
+    print("  a chip provisioned with these keys runs only a TOC they sign.")
+    print("  `build firmware` signs the %s bootloader's TOC entry with the content key from now on."
+          % board)
 
 
 def _project_roots(root):

@@ -18,16 +18,13 @@ file's own history has the longer design notes behind each line.
   keys unreadable on the boards that keep them in flash unsealed (the M4, M7, H7, H7 Plus,
   Pure Thermal and AE3; the N6 seals its keys to the chip). In place: the bootloaders check
   the stub (N6, RT1062), the ROM keys and signed bootloaders (`project keys rom`), and
-  `flash lockdown` (N6, RT1062). Left:
-  - Close an N6 end to end (only a closed chip proves the hash; the secure node's N6 has a
-    hash in the wrong word order and is swapped for a fresh one). The RT1062 secure node is
-    closed and boots the signed chain.
-  - A closed RT1062's recovery over the ROM's serial download takes only a HAB-signed RAM
-    flashloader: sign our filtered flashloader for it (the stock one has no command filter,
-    so signing it would open the chip), with the filter letting through the two commands the
-    ROM path uses to configure the flash (fill-memory of the option word at 0x2000,
-    configure-memory).
-  - The AE3 (Alif SE secure boot), and the debug fuses on all three, last.
+  `flash lockdown` (N6, RT1062); the secure nodes' N6 and RT1062 are closed and boot the
+  signed chain. Left:
+  - The AE3 (Alif SE secure boot): its bootloader's TOC entry is signed (`project keys rom`),
+    its SE checks it before anything is burned, and `flash lockdown --step status` reads the SE.
+    Left: the bootloader's check of the stub (the stub and the bootloader read the SE's life
+    cycle), and provisioning (HBK1 and the SE life cycle), which closes debug and so comes last.
+  - The debug fuses on all three, last.
 
 ## Before the hosted cloud goes live (required)
 

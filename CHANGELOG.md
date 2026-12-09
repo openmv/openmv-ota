@@ -8,6 +8,30 @@ follow [Semantic Versioning](https://semver.org/spec/v2.0.0.html).
 
 ### Added
 
+- **The AE3's bootloader can be signed for its Secure Enclave: `project keys rom` on
+  `OPENMV_AE3`.** `rom create -b OPENMV_AE3` makes the Alif SE's RSA-3072 chain: a root key
+  (whose hash, HBK1, provisioning burns), a secure boot key and a content key, and the two key
+  certificates between them, in Alif's own format (the public half in
+  `keys/secure_boot/OPENMV_AE3.json`, the private keys in `keys/private`). `rom import` adopts
+  keys from Alif's toolkit layout and checks the chain and HBK1; `rom show` prints the keys'
+  hashes and HBK1. With the keys, `build firmware` signs the bootloader's TOC entry: the
+  firmware's TOC rule runs on a private copy of its toolkit holding the content key, and the
+  build checks the TOC carries the project's certificates and a content certificate naming the
+  bootloader. On the AE3 secure node (not provisioned) a TOC so signed booted, and one signed
+  over a changed bootloader booted nothing. `flash lockdown -b OPENMV_AE3 --step status` reads
+  the SE's life cycle and HBK1 (`alif.info()`) and checks the TOC in MRAM signs the bootloader in
+  MRAM with the project's keys; the burning steps are refused there, since provisioning the SE
+  also closes its debug port.
+
+- **A closed RT1062 can be recovered over USB.** With the project's HAB keys, `build firmware`
+  also writes `build/OPENMV_RT1060-sdp-loader.bin`: the project's bootloader signed as the
+  ROM's serial download runs it from RAM, which the ROM-side `flash` ops load in place of NXP's
+  unsigned RAM flashloader (a chip with HAB closed refuses that one). On a closed chip the
+  bootloader's command filter also takes the flash setup the ROM path needs: one option word at
+  0x2000 and `configure-memory` of the FlexSPI NOR from it, and nothing else in RAM. On the
+  closed RT1062 secure node, `flash bootloader` through it rewrote the FCB and the bootloader,
+  and the camera booted verified.
+
 - **`flash lockdown` on the RT1062.** `--step status` reads the SRK words, word 6 (HAB closed,
   boot from fuses, the debug fuses), HAB's verdict this boot and the SRK table in the
   bootloader's signature. `--step hash` burns the SRK words still blank, reads them back,
@@ -40,7 +64,9 @@ follow [Semantic Versioning](https://semver.org/spec/v2.0.0.html).
   debug port. `--step hash` and `--step close` burn the table hash and the life cycle, each
   only with `--confirm` and the camera's id. The hash goes in as ST's own provisioning burns
   it (big-endian words, as STM32CubeProgrammer's `-otp fwrite` writes the hash file): nothing
-  on an open chip shows a wrong hash, and a chip closed on one never boots again.
+  on an open chip shows a wrong hash, and a chip closed on one never boots again. On the N6
+  secure node a chip closed this way boots the signed chain, refuses a stub with a flipped
+  signature or code byte, and opens its debug port again under `[ota].debug = "open"`.
 
 - **`[ota].debug = "open"`.** A locked N6 boots with its debug port shut; with `"open"` the
   bootloader opens it again on every boot, for bringing a locked chip up with a probe. The
@@ -65,6 +91,10 @@ follow [Semantic Versioning](https://semver.org/spec/v2.0.0.html).
   as before; `[ota].secure_boot = "always"` turns the check on for a bench.
 
 ### Fixed
+
+- **`flash lockdown` printed a burning step's status after the burn when piped.** The
+  status it reads first goes to stdout and the progress line to stderr; stdout is now flushed
+  between them.
 
 - **The N6 stub's secure boot gate read its fuses without reloading them.** Fuse words 18
   and 160-167 are not shadowed: their register holds the word only after a reload from the

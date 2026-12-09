@@ -29,6 +29,7 @@ from __future__ import annotations
 import ast
 import contextlib
 import hashlib
+import json
 import os
 import re
 import shlex
@@ -37,6 +38,7 @@ import signal
 import struct
 import subprocess
 import sys
+import tempfile
 from dataclasses import dataclass, field
 from pathlib import Path
 
@@ -272,6 +274,7 @@ def _build_one(p, repo: Path, name: str, out_dir: Path, *, jobs, incremental,
     xmod: Path | None = None
     wmod: Path | None = None
     carried: list = []
+    toc_signer: Path | None = None     # a private toolkit copy holding the AE3 TOC's signing key
     # A link where the build writes in the firmware tree takes the write where it points: the
     # generated _ota_config.py with the payload keys, and the frozen modules make compiles it
     # into. The tree's build/ is git-ignored, so the clean check does not see a link there.
@@ -298,13 +301,19 @@ def _build_one(p, repo: Path, name: str, out_dir: Path, *, jobs, incremental,
             speed = _mbedtls_speed_arg(p, repo, name, tmp)
             if speed is not None:
                 build_args.append(speed)
+            toc_config = _alif_signed_toc_config(p, repo, name, overlay, tmp)
+            if toc_config is not None:
+                build_args.append("ALIF_TOC_CONFIG=%s" % toc_config.as_posix())
+                toc_signer = _alif_toc_signer(p, repo, name, key_passphrase_file)
         if ota:
             carried = carry.apply(repo)
         digest = _inputs_digest(tmp, build_args, [cmod, kmod, xmod, wmod] + [f for _, f in carried])
         if not incremental or _stale_inputs(repo, name, digest):
             _run_make(repo, ["TARGET=%s" % name, "clean"])
         _ensure_mpy_cross(repo)
-        _run_make(repo, build_args)
+        # The signing toolkit's path is random and its key is not an input: it stays out of the
+        # digest, so a signed build is as incremental as any other.
+        _run_make(repo, build_args + (["ALIF_TOOLS=%s" % toc_signer.as_posix()] if toc_signer else []))
         _record_inputs(repo, name, digest)
         layout = get_board(name).stub
         if ota and layout is not None and layout.text2_dest is not None:
@@ -314,6 +323,8 @@ def _build_one(p, repo: Path, name: str, out_dir: Path, *, jobs, incremental,
         outputs = _collect_outputs(repo, name, out_dir)
         if ota:
             _sign_bootloader_for_rom(p, repo, name, out_dir, key_passphrase_file)
+        if toc_signer is not None:
+            _check_alif_signed_toc(p, name, out_dir)
         outputs += _copy_wifi_blobs(repo, name, out_dir)
         from . import stub as stub_mod                  # a stub board's firmware ships with its stub
         outputs += stub_mod.build_for_firmware(p, name, out_dir, jobs,
@@ -335,6 +346,8 @@ def _build_one(p, repo: Path, name: str, out_dir: Path, *, jobs, incremental,
         for mod in (cmod, kmod, xmod, wmod):
             if mod is not None:
                 mod.unlink(missing_ok=True)
+        if toc_signer is not None:
+            shutil.rmtree(toc_signer.parent, ignore_errors=True)
 
 
 def _mbedtls_speed_arg(p, repo: Path, name: str, tmp: Path) -> str | None:
@@ -605,6 +618,69 @@ def _sign_bootloader_for_rom(p, repo: Path, name: str, out_dir: Path, key_passph
         raise BuildError("%s: %s" % (name, e)) from None
     except (OSError, subprocess.CalledProcessError) as e:
         raise BuildError("%s: signing the bootloader for the boot ROM failed: %s" % (name, e)) from None
+
+
+def _alif_signed_toc_config(p, repo: Path, name: str, overlay: Path | None, tmp: Path) -> Path | None:
+    """On an Alif board whose project has secure boot keys (``project keys rom create``), the
+    firmware tree's TOC config with the bootloader's entry signed, written under ``tmp`` for
+    ``ALIF_TOC_CONFIG``; None otherwise. The tree keeps the config in the board directory (the
+    overlay's copy, when there is one), or, before that, in ``ports/alif``."""
+    from openmv_ota.project import alif_keys
+    if not alif_keys.is_alif_board(name):
+        return None
+    try:
+        if alif_keys.read(p.root, name) is None:
+            return None
+    except ProjectError as e:
+        raise BuildError("%s: %s" % (name, e)) from None
+    for src in ((overlay or repo / "boards" / name) / "alif_cfg.json",
+                repo / "ports" / "alif" / "alif_cfg.json"):
+        if src.exists():
+            break
+    else:
+        raise BuildError("%s: no alif_cfg.json in boards/%s or ports/alif of the firmware checkout: "
+                         "the TOC the SE boots cannot be signed" % (name, name), exit_code=2)
+    try:
+        cfg = json.loads(src.read_text(encoding="utf-8"))
+        boot = cfg["HP_BOOT"]
+        boot["signed"] = True
+    except (OSError, ValueError, KeyError, TypeError) as e:
+        raise BuildError("%s: %s has no HP_BOOT entry to sign (%s)" % (name, src, e),
+                         exit_code=2) from None
+    out = tmp / "alif_cfg.json"
+    out.write_text(json.dumps(cfg, indent=2) + "\n", encoding="utf-8")
+    return out
+
+
+def _alif_toc_signer(p, repo: Path, name: str, key_passphrase_file) -> Path:
+    """A private copy of the firmware tree's Alif toolkit that signs with the project's content
+    key, for ``ALIF_TOOLS``; the build removes it when it ends."""
+    from openmv_ota.project import alif_keys
+    toolkit = repo / "tools" / "alif" / "toolkit"
+    if not (toolkit / "app-gen-toc.py").exists():
+        raise BuildError("%s: no Alif toolkit at %s: the TOC the SE boots cannot be signed"
+                         % (name, toolkit), exit_code=2)
+    work = Path(tempfile.mkdtemp(prefix="openmv-ota-alif-"))
+    try:
+        return alif_keys.toolkit_with_keys(p.root, name, toolkit, work / "toolkit",
+                                           key_passphrase_file=key_passphrase_file)
+    except ProjectError as e:
+        shutil.rmtree(work, ignore_errors=True)
+        raise BuildError("%s: %s" % (name, e)) from None
+
+
+def _check_alif_signed_toc(p, name: str, out_dir: Path) -> None:
+    """Refuse a TOC the toolkit did not sign with the project's keys over this bootloader."""
+    from openmv_ota.project import alif_keys
+    try:
+        toc = (out_dir / ("%s-firmware_pad.toc" % name)).read_bytes()
+        boot = (out_dir / ("%s-bootloader.bin" % name)).read_bytes()
+    except OSError as e:
+        raise BuildError("%s: the signed TOC or its bootloader is missing: %s" % (name, e)) from None
+    try:
+        alif_keys.check_signed_toc(toc, hashlib.sha256(boot).digest(), alif_keys.require(p.root, name))
+    except ProjectError as e:
+        raise BuildError("%s: %s" % (name, e)) from None
 
 
 def _define_int(path: Path, name: str) -> int | None:
