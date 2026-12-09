@@ -22,9 +22,9 @@ file's own history has the longer design notes behind each line.
   signed chain. Left:
   - The AE3 (Alif SE secure boot): its bootloader's TOC entry is signed (`project keys rom`),
     its SE checks it before anything is burned, `flash lockdown --step status` reads the SE, and
-    the bootloader checks the stub, gated on the SE's life cycle. Left: run that bootloader on
-    the AE3 secure node (writing its bootloader updates the SE firmware first, 1.104 to 1.112),
-    and provisioning (HBK1 and the SE life cycle), which closes debug and so comes last.
+    the bootloader checks the stub, gated on the SE's life cycle (run on the AE3 secure node, in
+    DM). Left: provisioning (HBK1 and the SE life cycle), which closes debug and so comes last;
+    then check that a provisioned SE still starts the HE core by address, as the firmware does.
   - The debug fuses on all three, last.
 
 ## Before the hosted cloud goes live (required)

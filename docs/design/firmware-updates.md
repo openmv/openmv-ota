@@ -500,6 +500,20 @@ for the stub in the HP core's DTCM past the stub's RAM (0x200FFFF8), which the s
 own gate: on a closed chip the SE runs only a bootloader the project signs, so nothing else
 runs before the stub to write that word.
 
+Measured on the secure node, still in DM with SE firmware 1.104. The bootloader went in over
+the SE-UART with the Alif toolkit that matches that firmware, which writes only the images it
+is given (`flash bootloader` updates the SE firmware first, to 1.112); the firmware and the
+factory slots went in over its DFU with `flash firmware` and `flash factory`. It boots the
+stub, the stub boots slot B, and the firmware reads 0x4F4D4C01 at 0x200FFFF8 ("OML", DM) and
+still reaches the SE (`alif.info()`). A bench build of it that took DM for SE, never kept,
+left 0x4F4D4C05: it booted the signed stub, which booted the signed slot; with one bit of the
+stub flipped (an interrupt vector at 0x200, inside the signed image) it held in DFU, 45 s and
+counting against its usual 1.5 s window, until the good stub went back over that DFU.
+
+The TOC also names the HP and HE images, as `deferred` entries: the SE skips them at boot and
+the firmware starts the HE core by address (`se_services_boot_cpu`), not through its entry, so
+an image the stub installs is never checked against the TOC's hash of the factory one.
+
 ## Stub algorithm
 
 1. Read both slots' trailers; parse; verify certificate + signature; check product
