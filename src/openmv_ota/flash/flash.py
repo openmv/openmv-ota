@@ -308,10 +308,12 @@ def _imx_files(board: str, op: str, raw: dict, out_dir: Path, built: _Built) -> 
     files: dict[str, Path] = {}
     composed = None
     if op in imx.ROM_OPS:                            # recovery over SDP: the RAM flashloader + the
-        files["sdphost_loader"] = _loader(sd["loader"], board)   # secure bootloader (SBL): the
-        sbl = out_dir / ("%s-bootloader.bin" % board)            # project's, which checks its
-        files["blhost_loader"] = (built.take(sbl) if sbl.exists()  # stub, when built; else the
-                                  else _loader(bl["sbl_loader"], board))   # bundled one.
+        sdp = out_dir / ("%s-sdp-loader.bin" % board)            # secure bootloader (SBL): the
+        files["sdphost_loader"] = (built.take(sdp) if sdp.exists()   # project's, HAB-signed for
+                                   else _loader(sd["loader"], board))  # the ROM, when built (what a
+        sbl = out_dir / ("%s-bootloader.bin" % board)            # closed chip runs); else the
+        files["blhost_loader"] = (built.take(sbl) if sbl.exists()  # bundled ones.
+                                  else _loader(bl["sbl_loader"], board))
     if op == imx.RESIDENT_SBL_OP:                    # only the project's: the bundled one is there
         files["blhost_loader"] = out_dir / ("%s-bootloader.bin" % board)   # already
     if op in ("firmware", "factory", "provision"):

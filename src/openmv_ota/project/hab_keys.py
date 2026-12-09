@@ -259,11 +259,37 @@ def import_keys(root: Path, board: str, source: Path, password: str | None, *, n
                   nxpcrypto, key_passphrase_file)
 
 
+@dataclass(frozen=True)
+class Layout:
+    """Where the ROM finds a signed image, in nxpimage's terms: the address the image's first
+    byte loads at, the IVT's offset from it, and how much precedes the code (linked at
+    0x20002000). The file nxpimage writes starts at the IVT."""
+    start: int
+    ivt_offset: int
+    initial_load: int
+
+    @property
+    def ivt(self) -> int:
+        return self.start + self.ivt_offset
+
+    @property
+    def code_offset(self) -> int:          # the code's offset in the file
+        return self.initial_load - self.ivt_offset
+
+
+# From flash: the ROM copies flash 0x60000000 on to 0x20000000, the IVT at 0x60001000.
+FLASH_BOOT = Layout(start=0x20000000, ivt_offset=0x1000, initial_load=0x2000)
+# Over the ROM's serial download (sdphost write-file + jump-address): the IVT at 0x20001C00, as
+# NXP's own RAM flashloader has it.
+SERIAL_DOWNLOAD = Layout(start=0x20001C00, ivt_offset=0, initial_load=0x400)
+
+
 def sign_bootloader(root: Path, board: str, code: bytes, entry: int, *, nxpimage: str,
-                    key_passphrase_file=None) -> bytes:
+                    key_passphrase_file=None, layout: Layout = FLASH_BOOT) -> bytes:
     """``code`` (linked at 0x20002000, its reset vector ``entry``) as the ROM boots it, signed
     by SRK 0 -- with its CSF and image keys when the table makes it a CA, with its own key
-    otherwise: IVT, boot data, code and CSF, from flash 0x60001000.
+    otherwise: IVT, boot data, code and CSF, from flash 0x60001000 (``FLASH_BOOT``) or loaded
+    into RAM over the serial download (``SERIAL_DOWNLOAD``).
 
     nxpimage reads the keys as files, so the ones that sign go to a private scratch directory,
     encrypted under a password made for this one call, and the directory is removed when the
@@ -304,13 +330,13 @@ def sign_bootloader(root: Path, board: str, code: bytes, entry: int, *, nxpimage
             files[role] = (k, c)
         (work / "srk_table.bin").write_bytes(table.srk_table)
         (work / "code.bin").write_bytes(code)
-        (work / "hab.yaml").write_text(_hab_config(board, entry, files), encoding="utf-8")
+        (work / "hab.yaml").write_text(_hab_config(board, entry, files, layout), encoding="utf-8")
         out = work / "signed.bin"
         _run([nxpimage, "hab", "export", "-c", str(work / "hab.yaml"), "-o", str(out)],
              "signing the %s bootloader" % board, redact=password,
              env=dict(os.environ, **{SIGNER_ENV: password}))
         image = out.read_bytes()
-        check_signed(image, code)
+        check_signed(image, code, layout)
         return image
     finally:
         shutil.rmtree(work, ignore_errors=True)
@@ -321,13 +347,13 @@ def sign_bootloader(root: Path, board: str, code: bytes, entry: int, *, nxpimage
 SIGNER_ENV = "OMV_OTA_HAB_KEY_PASSWORD"
 
 
-def _hab_config(board: str, entry: int, files: dict) -> str:
+def _hab_config(board: str, entry: int, files: dict, layout: Layout = FLASH_BOOT) -> str:
     env_ref = "$" + SIGNER_ENV
     head = """options:
   flags: 8
-  startAddress: 0x20000000
-  ivtOffset: 0x1000
-  initialLoadSize: 0x2000
+  startAddress: 0x%08x
+  ivtOffset: 0x%x
+  initialLoadSize: 0x%x
   entryPointAddress: 0x%08x
   family: %s
 inputImageFile: code.bin
@@ -342,7 +368,7 @@ sections:
   - InstallSRK:
       InstallSRK_Table: srk_table.bin
       InstallSRK_SourceIndex: %d
-""" % (entry, FAMILIES[board], ACTIVE)
+""" % (layout.start, layout.ivt_offset, layout.initial_load, entry, FAMILIES[board], ACTIVE)
     if "srk" in files:                       # a non-CA SRK signs everything itself
         # HAB's fast authentication (CST's Install NOCAK): no key is installed after the SRK,
         # whose own key signs the CSF and the data. SPSDK writes no command for the section
@@ -385,17 +411,19 @@ sections:
 
 
 IVT_HEADER = 0x402000D1
-CODE_OFFSET = 0x1000             # the code, after the IVT's sector (load address 0x20002000)
 
 
-def check_signed(image: bytes, code: bytes) -> None:
-    """Refuse a signed image that is not the code, unchanged, behind an IVT naming a CSF."""
-    if len(image) < 0x30 or struct.unpack_from("<I", image)[0] != IVT_HEADER:
-        raise ProjectError("the signed bootloader has no IVT")
+def check_signed(image: bytes, code: bytes, layout: Layout = FLASH_BOOT) -> None:
+    """Refuse a signed image that is not the code, unchanged, behind an IVT at the layout's
+    address naming a CSF."""
+    if (len(image) < 0x30 or struct.unpack_from("<I", image)[0] != IVT_HEADER
+            or struct.unpack_from("<I", image, 0x14)[0] != layout.ivt):
+        raise ProjectError("the signed bootloader has no IVT at 0x%08x" % layout.ivt)
     csf = struct.unpack_from("<I", image, 0x18)[0]
-    if csf == 0 or image[CODE_OFFSET:CODE_OFFSET + len(code)] != code:
+    at = layout.code_offset
+    if csf == 0 or image[at:at + len(code)] != code:
         raise ProjectError("the signed bootloader is not the code behind an IVT and a CSF: the "
                            "signing tool and this tool disagree on the image")
-    off = csf - 0x20001000
-    if not CODE_OFFSET + len(code) <= off < len(image) or image[off] != 0xD4:
+    off = csf - layout.ivt
+    if not at + len(code) <= off < len(image) or image[off] != 0xD4:
         raise ProjectError("the signed bootloader's CSF is not where its IVT says")

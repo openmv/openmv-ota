@@ -21,6 +21,9 @@
 // The bootloader is OpenMV's build of NXP's flashloader: it asks common/boot_verify.c's two
 // hooks before it jumps here and before each host command (boot_verify, STUB_BOOT_SBL).
 #define STUB_BOOT_SBL               1
+// Where the host puts the FlexSPI option word the bootloader configures the flash from, when
+// the ROM's serial download runs it (boards.json's blhost cfg_addr): ITCM, which it does not use.
+#define STUB_SBL_CONFIG_ADDR        0x2000
 #define STUB_CODE_ORIGIN            0x20200000      // OCRAM2: code
 #define STUB_CODE_LENGTH            0x10000
 #define STUB_RAM_ORIGIN             0x20210000      // OCRAM2: stack, data, bss

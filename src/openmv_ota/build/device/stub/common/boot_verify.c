@@ -183,8 +183,10 @@ bool omv_sbl_app_ok(uint32_t applicationAddress) {
 #define SBL_CMD_FLASH_ERASE_REGION  (0x02U)
 #define SBL_CMD_READ_MEMORY         (0x03U)
 #define SBL_CMD_WRITE_MEMORY        (0x04U)
+#define SBL_CMD_FILL_MEMORY         (0x05U)
 #define SBL_CMD_GET_PROPERTY        (0x07U)
 #define SBL_CMD_RESET               (0x0BU)
+#define SBL_CMD_CONFIGURE_MEMORY    (0x11U)
 #define SBL_MEMORY_DEFAULT          (0U)    // the memory id the address selects
 #define SBL_MEMORY_FLEXSPI_NOR      (9U)
 // Reads stop where the filesystem starts: below it the code and the slots (ciphertext at
@@ -198,9 +200,10 @@ static bool sbl_within(uint32_t addr, uint32_t len, uint32_t start, uint32_t end
 // Whether a command may run, given the packet (tag, flags, reserved, parameter count, then
 // that many little-endian words). On a closed chip the host can only do what flashing a
 // camera takes -- erase and write the flash, read back the code and the slots, ask the
-// properties, reset -- and nothing that runs code, reaches RAM or a peripheral, or touches a
-// fuse: what it writes, the ROM (the bootloader), this check (the stub) and the stub (the
-// slots) still verify before anything runs.
+// properties, reset, set the flash up from one option word -- and nothing that runs code,
+// reaches other RAM or a peripheral, or touches a fuse: what it writes, the ROM (the
+// bootloader), this check (the stub) and the stub (the slots) still verify before anything
+// runs.
 bool omv_sbl_command_allowed(const uint8_t *packet, uint32_t length) {
     if (!port_secure_boot()) {
         return true;
@@ -220,6 +223,13 @@ bool omv_sbl_command_allowed(const uint8_t *packet, uint32_t length) {
         case SBL_CMD_GET_PROPERTY:
         case SBL_CMD_RESET:
             return true;
+        // The recovery path, where the ROM's serial download runs the bootloader from RAM with
+        // the flash not yet set up: one option word at STUB_SBL_CONFIG_ADDR (scratch the
+        // bootloader neither runs from nor keeps data in), and the FlexSPI configured from it.
+        case SBL_CMD_FILL_MEMORY:
+            return n >= 2U && p[0] == STUB_SBL_CONFIG_ADDR && p[1] == 4U;
+        case SBL_CMD_CONFIGURE_MEMORY:
+            return n >= 2U && p[0] == SBL_MEMORY_FLEXSPI_NOR && p[1] == STUB_SBL_CONFIG_ADDR;
         case SBL_CMD_FLASH_ERASE_REGION:
         case SBL_CMD_WRITE_MEMORY:
             return n >= 2U && (p[2] == SBL_MEMORY_DEFAULT || p[2] == SBL_MEMORY_FLEXSPI_NOR) &&

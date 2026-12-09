@@ -23,6 +23,11 @@ The link takes the project's ``boot_verify.o``, whose hooks replace the weak one
 image is wrapped as the ROM boots it: an IVT at 0x20001000 and its boot data, the code at
 0x20002000, copied from flash 0x60000000 on (:func:`boot_image`). The result is
 ``build/<board>-bootloader.bin``, which ``flash`` writes where the packaged flashloader went.
+
+With the project's HAB keys both are signed, and the same code is signed a second time as the
+ROM's serial download runs it from RAM (the IVT at 0x20001C00): ``build/<board>-sdp-loader.bin``,
+which a chip with HAB closed takes in place of NXP's unsigned RAM flashloader when it is
+recovered over USB in its ROM's serial-download mode.
 """
 
 from __future__ import annotations
@@ -80,7 +85,8 @@ def boot_image(code: bytes) -> bytes:
 def build_for_firmware(p, name: str, out_dir: Path, jobs, *, key_passphrase_file=None) -> list[Path]:
     """``out_dir/<name>-bootloader.bin`` for a board that boots OpenMV's flashloader, else
     nothing. With the project's HAB keys (``project keys rom create``) it is signed for the
-    ROM (``openmv_ota.project.hab_keys``): what a chip with HAB closed runs."""
+    ROM (``openmv_ota.project.hab_keys``): what a chip with HAB closed runs; and
+    ``out_dir/<name>-sdp-loader.bin`` is the same code signed for the ROM's serial download."""
     if not for_board(name):
         return []
     from . import stub as stub_mod
@@ -90,14 +96,21 @@ def build_for_firmware(p, name: str, out_dir: Path, jobs, *, key_passphrase_file
         check = stub_mod.build_boot_verify(p, name, tmp / "boot_verify.o", jobs)
         code = _link(cross, _data(name), check, tmp)
         out = out_dir / ("%s-bootloader.bin" % name)
-        out.write_bytes(_signed(p, name, code, key_passphrase_file) or boot_image(code))
-        return [out]
+        signed = _signed(p, name, code, key_passphrase_file)
+        out.write_bytes(signed or boot_image(code))
+        if signed is None:
+            return [out]
+        from openmv_ota.project import hab_keys
+        sdp = out_dir / ("%s-sdp-loader.bin" % name)
+        sdp.write_bytes(_signed(p, name, code, key_passphrase_file, hab_keys.SERIAL_DOWNLOAD))
+        return [out, sdp]
     finally:
         shutil.rmtree(tmp, ignore_errors=True)
 
 
-def _signed(p, name: str, code: bytes, key_passphrase_file) -> bytes | None:
-    """``code`` signed with the project's HAB keys, or None when it has none."""
+def _signed(p, name: str, code: bytes, key_passphrase_file, layout=None) -> bytes | None:
+    """``code`` signed with the project's HAB keys (as it boots from flash, or ``layout``), or
+    None when it has none."""
     from openmv_ota.flash.errors import FlashError
     from openmv_ota.flash.tools import find_spsdk
     from openmv_ota.project import hab_keys
@@ -108,7 +121,8 @@ def _signed(p, name: str, code: bytes, key_passphrase_file) -> bytes | None:
         boot_image(code)                                # a vector table, its reset vector in it
         nxpimage = find_spsdk("nxpimage", p.sdk_home)
         return hab_keys.sign_bootloader(p.root, name, code, struct.unpack_from("<I", code, 4)[0],
-                                        nxpimage=nxpimage, key_passphrase_file=key_passphrase_file)
+                                        nxpimage=nxpimage, key_passphrase_file=key_passphrase_file,
+                                        layout=layout or hab_keys.FLASH_BOOT)
     except (ProjectError, FlashError) as e:
         raise BuildError(str(e), exit_code=2) from None
 
