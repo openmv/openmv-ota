@@ -123,6 +123,10 @@ Afterwards the AE3 re-enumerates as the OpenMV DFU bootloader — run
 `flash firmware` to write the application. If the bootloader flash fails,
 recover the board with the OpenMV IDE instead.
 
+A locked AE3 starts no app after this: the write erases the camera's keys, so the app it holds
+can no longer be read. Unplug it, start `flash factory -b OPENMV_AE3 --in-bootloader`, and plug it
+in: the flash catches the bootloader as the camera powers on.
+
 
 ---
 

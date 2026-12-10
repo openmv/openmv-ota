@@ -24,7 +24,10 @@ follow [Semantic Versioning](https://semver.org/spec/v2.0.0.html).
   the project's keys and names the bootloader in MRAM. `flash bootloader` sends the SE the
   signature of each image it writes (`build firmware` leaves them beside the images, so a desk
   needs no key), without which a provisioned SE writes nothing; it finds Alif's toolkit in the
-  project's firmware checkout, and fails when the SE refuses a write. `flash lockdown`'s burning
+  project's firmware checkout, reaches SE firmware 1.112 (which does not answer at the speed the
+  toolkit opens the port at), and fails when the SE refuses a write. The AE3 secure node is
+  provisioned: it boots the signed chain, refuses a TOC signed with another root's keys, and
+  its debug port is shut. `flash lockdown`'s burning
   steps are refused on the AE3, since provisioning the SE also closes its debug port.
 
 - **On an AE3 whose Secure Enclave is provisioned, the bootloader runs only a stub sealed

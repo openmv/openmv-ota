@@ -502,9 +502,9 @@ takes no unsigned entry, so a camera whose table is not signed whole is not read
 ```
 $ openmv-ota flash lockdown -b OPENMV_AE3 --step status
 camera 0860aa4000000000
-  SE firmware       SES B4 v1.104.0 Feb 19 2025 18:30:17
-  life cycle        DM (1): not provisioned, debug open
-  HBK1              blank
+  SE firmware       SES B4 v1.112.0 Aug  5 2026 19:55:28
+  life cycle        SE (5): provisioned, signatures enforced, debug closed
+  HBK1              this project's root key
   boot table        signed with this project's keys (26752 bytes)
 ```
 

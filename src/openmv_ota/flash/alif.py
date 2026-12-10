@@ -58,6 +58,13 @@ MRAM_LINE = 16                   # the MRAM is written in whole lines
 REFUSED = "VERIFICATION_FAILED"
 WRITTEN = "Done"
 PORT_GONE = "reporting disconnected"
+# ...and of an SE it cannot understand, before it has written anything.
+NO_ANSWER = ("Malformed packet", "did not respond")
+
+# The SE-UART's speed: the toolkit's own for the part (55000), then one that SE firmware 1.112
+# answers at. It does not at 55000 (56000 to 59000 all work), and the toolkit that carries 1.112
+# still opens the port there: a camera it has updated is one it can no longer reach.
+BAUDS = (None, 57600)
 
 
 def padded(data: bytes) -> bytes:
@@ -70,7 +77,12 @@ def signature_path(image: Path) -> Path:
     return image.with_name(image.name + SIGNATURE)
 
 
-def check_written(rc: int, output: str, images: int) -> None:
+def unanswered(rc: int, output: str) -> bool:
+    """Whether the toolkit gave up on an SE it could not understand: worth another speed."""
+    return rc != 0 and any(said in output for said in NO_ANSWER)
+
+
+def check_written(rc: int, output: str, images: int, tool: str = "app-write-mram.py") -> None:
     """``FlashError`` unless the toolkit wrote all the ``images``, from its exit code and output.
 
     Neither is enough alone. It exits 0 when the SE refuses a signed image, and 1 when all went
@@ -82,7 +94,7 @@ def check_written(rc: int, output: str, images: int) -> None:
                          "project's builds", exit_code=1)
     started = PORT_GONE in output and output.count(WRITTEN) >= images
     if rc and not started:
-        raise FlashError("flashing failed (app-write-mram.py): exit %d" % rc, exit_code=1)
+        raise FlashError("flashing failed (%s): exit %d" % (tool, rc), exit_code=1)
 
 
 def _ids(spec: str) -> tuple[int, int]:
@@ -111,17 +123,23 @@ def images_arg(images: list[dict], files: dict) -> str:
     return " ".join("%s %s" % (files[i["file"]], i["addr"]) for i in images)
 
 
-def _script(python3: str, toolkit: str, name: str, se: SeUart, rev: str, *extra: str) -> list[str]:
+SYSTEM_IMAGES = 2                # what updateSystemPackage.py writes: the SE firmware and its offset
+
+
+def _script(python3: str, toolkit: str, name: str, se: SeUart, rev: str, *extra: str,
+            baud: int | None = None) -> list[str]:
     return [python3, str(Path(toolkit) / name), "--port", se.port,
-            "--cfg-part", se.cfg_part, "--cfg-rev", rev, *extra]
+            "--cfg-part", se.cfg_part, "--cfg-rev", rev,
+            *(["-b", str(baud)] if baud else []), *extra]
 
 
-def update_system_package_argv(python3: str, toolkit: str, se: SeUart, rev: str) -> list[str]:
-    return _script(python3, toolkit, "updateSystemPackage.py", se, rev)
+def update_system_package_argv(python3: str, toolkit: str, se: SeUart, rev: str,
+                               baud: int | None = None) -> list[str]:
+    return _script(python3, toolkit, "updateSystemPackage.py", se, rev, baud=baud)
 
 
 def write_bootloader_argv(python3: str, toolkit: str, se: SeUart, rev: str,
-                          images: str, signed: bool = False) -> list[str]:
+                          images: str, signed: bool = False, baud: int | None = None) -> list[str]:
     """``signed``: every image has its signature beside it, and the SE is to check them."""
     return _script(python3, toolkit, "app-write-mram.py", se, rev, *(["-a"] if signed else []),
-                   "--pad", "--images", images)
+                   "--pad", "--images", images, baud=baud)

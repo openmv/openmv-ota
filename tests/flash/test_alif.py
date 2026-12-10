@@ -69,9 +69,30 @@ def test_check_written_reads_what_the_toolkit_said():
                     (1, _OK * 3), (1, ""), (2, "[ERROR] Command NAK\n")):
         with pytest.raises(FlashError, match="flashing failed .app-write-mram.py.: exit %d" % rc):
             alif.check_written(rc, out, 3)
+    with pytest.raises(FlashError, match="flashing failed .updateSystemPackage.py.: exit 1"):
+        alif.check_written(1, "", 2, "updateSystemPackage.py")
     for rc, tail in ((0, ""), (1, _GONE)):                        # a refusal is one however it ends
         with pytest.raises(FlashError, match="Secure Enclave refused what was written"):
             alif.check_written(rc, _REFUSED + _OK * 2 + tail, 3)
+
+
+# SE firmware 1.112 at the toolkit's 55000 baud, and an SE that says nothing at all.
+_MALFORMED = "[ERROR] Malformed packet received from target\n"
+_SILENT = "[ERROR] Target did not respond\n"
+
+
+def test_unanswered_is_the_speed_and_nothing_else():
+    assert alif.unanswered(1, _MALFORMED) and alif.unanswered(1, _SILENT)
+    assert not alif.unanswered(0, _OK) and not alif.unanswered(1, _OK + _GONE)
+    assert not alif.unanswered(1, "[ERROR] Command NAK\n")        # it answered: it said no
+
+
+def test_a_speed_goes_to_the_toolkit():
+    se = alif.SeUart("/dev/ttyUSB0", "AE302F80F55D5AE", "SBL")
+    usp = alif.update_system_package_argv("py", "/TK", se, "B4", 57600)
+    assert usp[-2:] == ["-b", "57600"]
+    w = alif.write_bootloader_argv("py", "/TK", se, "B4", "/o/b.bin 0x80000000", True, 57600)
+    assert w[w.index("-b") + 1] == "57600" and w[-4:] == ["-a", "--pad", "--images", "/o/b.bin 0x80000000"]
 
 
 def test_find_alif_toolkit_prefers_board_path_then_micropython(tmp_path):
@@ -121,7 +142,6 @@ def ae3_project(tmp_path, monkeypatch):
     (out / "OPENMV_AE3-firmware_pad.toc").write_bytes(b"TOC")
     built.record(out.parent, out / "OPENMV_AE3-bootloader.bin", out / "OPENMV_AE3-firmware_pad.toc")
     ran: list = []
-    monkeypatch.setattr(fl.runner, "run", lambda argv, **k: ran.append(argv))
     monkeypatch.setattr(fl.runner, "run_shown", lambda argv: ran.append(argv) or (0, "Done\n" * 3))
     monkeypatch.setattr(fl.tools, "find_alif_toolkit", lambda project, rel: "/TK")
     monkeypatch.setattr(fl.history, "record", lambda *a, **k: None)
@@ -169,7 +189,7 @@ def test_ae3_dry_run_shows_both_commands_needs_no_hardware(tmp_path, monkeypatch
     (out / "OPENMV_AE3-firmware_pad.toc").write_bytes(b"TOC")
     built.record(out.parent, out / "OPENMV_AE3-bootloader.bin", out / "OPENMV_AE3-firmware_pad.toc")
     ran: list = []
-    monkeypatch.setattr(fl.runner, "run", lambda *a, **k: ran.append(a))
+    monkeypatch.setattr(fl.runner, "run_shown", lambda *a: ran.append(a))
     monkeypatch.setattr(fl.tools, "find_alif_toolkit",       # dry-run tolerates a missing toolkit
                         lambda *a: (_ for _ in ()).throw(FlashError("no toolkit")))
     called: list = []
@@ -209,6 +229,9 @@ def signed_project(ae3_project, monkeypatch):
     wrote: list = []
 
     def run_shown(argv):
+        if "app-write-mram.py" not in argv[1]:
+            ran.append(argv)
+            return 0, "Done\n" * 2
         images = argv[argv.index("--images") + 1].split(" ")[::2]
         wrote.append((argv, {Path(i).name: (Path(i).read_bytes(), Path(i + ".sign").read_bytes())
                              for i in images}))
@@ -257,9 +280,48 @@ def test_ae3_a_planted_signature_is_refused(signed_project):
 
 def test_ae3_a_refused_write_fails_the_flash(signed_project, monkeypatch):
     root, ran, wrote = signed_project
-    monkeypatch.setattr(fl.runner, "run_shown", lambda argv: (0, _REFUSED + _OK * 2))
+    monkeypatch.setattr(fl.runner, "run_shown", lambda argv: (
+        0, "Done\n" * 2 if "updateSystemPackage" in argv[1] else _REFUSED + _OK * 2))
     noted: list = []
     monkeypatch.setattr(fl.history, "record", lambda *a, **k: noted.append(a))
     with pytest.raises(FlashError, match="Secure Enclave refused what was written"):
         fl.flash_bootloader(str(root), board="OPENMV_AE3")
     assert noted == []                                            # and is not recorded as one
+
+
+@pytest.mark.parametrize("said", [_MALFORMED, _SILENT])
+def test_ae3_an_se_that_does_not_answer_is_tried_at_another_speed(ae3_project, monkeypatch, capsys, said):
+    """SE firmware 1.112, which the first step installs, does not answer at the toolkit's speed:
+    the first step ran (the camera had older firmware) and the second could not."""
+    root, _ran = ae3_project
+    monkeypatch.setattr(fl.device, "_comports", lambda: [Port("/dev/ttyUSB0", 0x0403, 0x6015, None)])
+    monkeypatch.setattr("builtins.input", lambda *a: "")
+    tried: list = []
+
+    def run_shown(argv):
+        tried.append((Path(argv[1]).name, argv[argv.index("-b") + 1] if "-b" in argv else None))
+        if tried[-1] == ("app-write-mram.py", None):
+            return 1, said
+        return 0, "Done\n" * 3
+    monkeypatch.setattr(fl.runner, "run_shown", run_shown)
+    fl.flash_bootloader(str(root), board="OPENMV_AE3")
+    assert tried == [("updateSystemPackage.py", None), ("app-write-mram.py", None),
+                     ("app-write-mram.py", "57600")]
+    assert "did not answer: trying 57600 baud" in capsys.readouterr().out
+
+    # an SE that answers at neither fails the step, whichever it is, and nothing more is tried
+    tried.clear()
+    monkeypatch.setattr(fl.runner, "run_shown", lambda argv: tried.append(argv) or (1, said))
+    with pytest.raises(FlashError, match="updateSystemPackage.py.: exit 1"):
+        fl.flash_bootloader(str(root), board="OPENMV_AE3")
+    assert len(tried) == 2
+
+
+def test_ae3_a_write_the_se_refuses_is_not_tried_again(ae3_project, monkeypatch):
+    root, _ran = ae3_project
+    monkeypatch.setattr(fl.device, "_comports", lambda: [Port("/dev/ttyUSB0", 0x0403, 0x6015, None)])
+    tried: list = []
+    monkeypatch.setattr(fl.runner, "run_shown", lambda argv: tried.append(argv) or (1, "[ERROR] Command NAK\n"))
+    with pytest.raises(FlashError, match="updateSystemPackage.py.: exit 1"):
+        fl.flash_bootloader(str(root), board="OPENMV_AE3")
+    assert len(tried) == 1
