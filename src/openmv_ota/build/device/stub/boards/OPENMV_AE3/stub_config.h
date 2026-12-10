@@ -57,6 +57,15 @@
 #define STUB_CRYPT_GRAIN            0x1000          // what a manifest's crypt_size is rounded to
 #define STUB_KEY_AREA               0x8001F000
 
+// The bootloader's "stay in DFU" request (its boot_config.h OMV_BOOT_MAGIC_ADDR and header.h
+// OMV_BOOT_MAGIC_VALUE): where the bootloader's check of this stub asks for DFU when the stub
+// may not run (common/boot_verify.c). `build firmware` refuses a firmware tree that differs.
+// Below it, past the stub's RAM, the SE's life cycle as the check leaves it for the stub
+// (ports/alif/secure_gate.c).
+#define STUB_BOOT_MAGIC_ADDR        0x200FFFFC
+#define STUB_BOOT_MAGIC_VALUE       0xB00710AD
+#define STUB_BOOT_NOTE_ADDR         0x200FFFF8
+
 // Where firmware may put its stack (the vector-table plausibility check): the HP core's
 // stack is in its ITCM at 0, its data in DTCM/SRAM.
 #define STUB_RAM_START              0x00000000

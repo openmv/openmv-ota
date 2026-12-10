@@ -183,6 +183,8 @@ def make_firmware(tmp_path):
             (d / "board_config.h").write_text(content)
             if board == "OPENMV_N6":     # where its bootloader is asked for DFU (stub/boot_verify.c)
                 (d / "boot_config.h").write_text("#define OMV_BOOT_MAGIC_ADDR         (0x3401FFFCU)\n")
+            if board == "OPENMV_AE3":
+                (d / "boot_config.h").write_text("#define OMV_BOOT_MAGIC_ADDR         (0x200FFFFCU)\n")
             (d / "board_config.mk").write_text(
                 "PORT=%s\n" % {"OPENMV_AE3": "alif", "OPENMV_RT1060": "mimxrt"}.get(board, "stm32")
                 + firm_addr.get(board, ""))

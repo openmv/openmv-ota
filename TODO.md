@@ -21,9 +21,10 @@ file's own history has the longer design notes behind each line.
   `flash lockdown` (N6, RT1062); the secure nodes' N6 and RT1062 are closed and boot the
   signed chain. Left:
   - The AE3 (Alif SE secure boot): its bootloader's TOC entry is signed (`project keys rom`),
-    its SE checks it before anything is burned, and `flash lockdown --step status` reads the SE.
-    Left: the bootloader's check of the stub (the stub and the bootloader read the SE's life
-    cycle), and provisioning (HBK1 and the SE life cycle), which closes debug and so comes last.
+    its SE checks it before anything is burned, `flash lockdown --step status` reads the SE, and
+    the bootloader checks the stub, gated on the SE's life cycle (run on the AE3 secure node, in
+    DM). Left: provisioning (HBK1 and the SE life cycle), which closes debug and so comes last;
+    then check that a provisioned SE still starts the HE core by address, as the firmware does.
   - The debug fuses on all three, last.
 
 ## Before the hosted cloud goes live (required)

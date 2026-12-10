@@ -59,10 +59,17 @@ LDFLAGS += -mthumb \
 SRC_C += $(PORT_DIR)/port.c \
          $(PORT_DIR)/alif_ospi.c \
          $(PORT_DIR)/ecb_slot.c \
+         $(PORT_DIR)/secure_gate.c \
          lib/aes/flash_key.c \
          lib/aes/aes128.c
 
 CFLAGS += -Ilib/aes
+
+# The Secure Enclave's life cycle, which the bootloader's check of the stub asks the SE for and
+# leaves for the stub (secure_gate.c, Makefile target boot_verify).
+CFLAGS += -DSTUB_SECURE_BOOT_FUSES
+BOOT_VERIFY_PORT_SRC := $(PORT_DIR)/secure_gate.c
+$(BUILD)/boot/secure_gate.o: CFLAGS += -DSTUB_GATE_IN_BOOTLOADER
 
 SRC_S += common/start.s
 
