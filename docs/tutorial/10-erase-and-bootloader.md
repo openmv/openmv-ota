@@ -104,7 +104,7 @@ the flash: a locked N6 runs nothing else. It takes `dfu-util` alone, without STM
 A locked N6 whose bootloader no longer starts comes up in system DFU on its own, with no jumper.
 
 Once a camera has a bootloader built this way, `--resident` replaces it over USB with no jumper
-at all.
+at all. Either way the camera starts over: it makes new keys, and has to be registered again.
 
 ### The RT1062's bootloader, without the jumper
 

@@ -138,6 +138,18 @@ def test_n6_bootloader_stages_static_files_and_runs_cubeprog(n6_project, capsys)
 SIGNED = b"STM2" + bytes(0x80) + (0x80000001).to_bytes(4, "little") + b"code"
 
 
+# ...and as it is written: long enough to have the block with the camera's keys in it erased, and
+# no longer than the partition, which ends before them.
+WHOLE = SIGNED.ljust(0x71000, b"\xff")
+
+
+def test_the_n6s_bootloader_write_reaches_the_block_its_keys_are_in_and_not_the_keys():
+    from openmv_ota.flash.targets import flash_config
+    from openmv_ota.romfs.boards import load_boards
+    keys = load_boards()["OPENMV_N6"].secure_element["key_area"] - 0x70000000
+    assert keys & -0x10000 < int(flash_config("OPENMV_N6").raw["bootloader"]["write"], 16) <= keys
+
+
 @pytest.fixture
 def n6_signed(n6_project, monkeypatch):
     root, ran = n6_project
@@ -158,25 +170,25 @@ def test_n6_signed_bootloader_goes_by_itself_through_the_roms_dfu(n6_signed, cap
     itself to the flash. No loader of ST's, which a closed chip refuses, and no CubeProgrammer."""
     root, said = n6_signed
     steps = fl.flash_bootloader(str(root), board="OPENMV_N6")
-    f = str(steps[-1].file)
+    f, whole = str(steps[-1].file), steps[-1].argv[-1]
     assert said == [
         "wait 0483:df11",
         (["DFU", "-d", "0483:df11", "-a", "0", "-D", f], {}), SIGNED,
         (["DFU", "-d", "0483:df11", "-a", "0", "-e"], {"tolerate_fail": True}),
         "wait 37c5:9206",
-        (["DFU", "-d", ",37c5:9206", "-a", "0", "--reset", "-D", f], {}), SIGNED]
-    assert Path(f).parent != root / "build"                     # the checked copy
+        (["DFU", "-d", ",37c5:9206", "-a", "0", "--reset", "-D", whole], {}), WHOLE]
+    assert Path(f).parent == Path(whole).parent != root / "build"        # the checked copy
     err = capsys.readouterr().err
-    assert "jumper BOOT0 to 3.3V" in err and "erases this camera's keys" not in err
+    assert "jumper BOOT0 to 3.3V" in err and "erases this camera's keys" in err
 
 
 def test_n6_signed_bootloader_resident_needs_no_jumper(n6_signed, capsys, monkeypatch):
     root, said = n6_signed
     steps = fl.flash_bootloader(str(root), board="OPENMV_N6", resident=True)
-    f = str(steps[-1].file)
     assert said == ["to its bootloader", "wait 37c5:9206",
-                    (["DFU", "-d", ",37c5:9206", "-a", "0", "--reset", "-D", f], {}), SIGNED]
-    assert "BOOT0" not in capsys.readouterr().err
+                    (["DFU", "-d", ",37c5:9206", "-a", "0", "--reset", "-D", steps[-1].argv[-1]], {}), WHOLE]
+    err = capsys.readouterr().err
+    assert "BOOT0" not in err and "erases this camera's keys" in err
     # the bootloader in the camera may be one that keeps its partition to itself
     monkeypatch.setattr(fl.runner, "run", lambda argv, **k: (_ for _ in ()).throw(FlashError("flashing failed")))
     with pytest.raises(FlashError, match="flashing failed -- .* does not rewrite itself: run it without --resident"):

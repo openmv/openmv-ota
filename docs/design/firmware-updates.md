@@ -440,7 +440,9 @@ own DFU partition at the key area, in the overlay's `boot_config.h`: an upload o
 keys out over USB, measured on the AE3 secure node provisioned, and no longer does there.
 
 A closed N6's bootloader is written by the bootloader, over USB. With a boot ROM key table
-`build firmware` also makes that partition writable. What is written there runs only if the ROM accepts its
+`build firmware` also makes that partition writable. A new bootloader starts the camera over, as on
+every board, so `flash bootloader` writes far enough to have the bootloader erase the 64 KiB block
+the keys are in; it cannot write them, being past the partition's end. What is written there runs only if the ROM accepts its
 signature. `flash bootloader --resident` downloads it to the one in the flash. When that one
 does not run the ROM finds no bootloader it accepts and comes up in its own DFU (0483:df11), as it
 does with BOOT0 held: `flash bootloader` sends it the same signed file to run from RAM, and

@@ -98,7 +98,8 @@ follow [Semantic Versioning](https://semver.org/spec/v2.0.0.html).
   ST's own loader, which is not signed and a closed chip refuses. With a boot ROM key table the
   ROM is sent the project's bootloader instead, to run from RAM, and that writes itself to the
   flash. With `--resident` the one in the camera does, with no jumper. The bootloader of such a
-  build takes a download to its own DFU partition.
+  build takes a download to its own DFU partition. The camera's keys go with the old bootloader,
+  as on the other boards.
 
 - **`[ota].debug = "open"`.** The bootloader opens a closed N6's debug port on every boot. On the
   N6 secure node the boot ROM leaves it open already, so leaving this out does not shut it.
