@@ -90,6 +90,15 @@ static inline bool port_secure_boot(void) {
 }
 #endif
 
+// The same question, asked by a bootloader that is serving DFU.
+#if defined(STUB_SECURE_BOOT_DFU) && !defined(STUB_SECURE_BOOT_FORCE)
+bool port_secure_boot_dfu(void);
+#else
+static inline bool port_secure_boot_dfu(void) {
+    return port_secure_boot();
+}
+#endif
+
 // The bootloader's check of the stub (boot_verify.c), on a port whose bootloader has one: keep
 // the boot ROM's verdict on the bootloader where the firmware can read it, and open debug on a
 // closed chip when the project asks (STUB_BOOT_DEBUG_OPEN).

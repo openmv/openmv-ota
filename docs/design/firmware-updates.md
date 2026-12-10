@@ -409,6 +409,12 @@ resets: it then waits in DFU, without its timeout, until a download ends with a 
 stays open on a closed chip; what it takes still has to verify. A chip without a secure boot
 key jumps as it always has.
 
+Nor does it read anything back there. A DFU upload gives the host a partition as stored,
+with nothing to unlock, so on a closed chip every upload is empty. The object takes
+TinyUSB's upload callback (`tud_dfu_upload_cb`), and the overlay's `boot_config.h` renames
+the bootloader's own, which the object calls on an open chip only. A tree whose bootloader
+answers uploads some other way does not link.
+
 Measured on the N6 secure node (2026-12-07, an unfused chip, bootloader written with the
 J-Link's flash download): built `always`, a stub with one signature byte flipped (its CRC
 made good) and one with a code byte flipped each held the board in DFU for 30 s; the good
@@ -469,9 +475,8 @@ and the check's in the link:
   it jumps through (+0x2000) inside what the footer hashes. A stub that fails leaves it
   serving the host, without its timeout.
 - `omv_sbl_command_allowed`, before each host command: on a closed chip, get-property,
-  reset, erase and write within the flash, and reads of the code, the install window and the
-  romfs slots (not the filesystem). Nothing that runs code (execute, call), reaches RAM or a
-  peripheral, or touches a fuse.
+  reset, and erase and write within the flash. Nothing that reads memory, runs code (execute,
+  call), reaches RAM or a peripheral, or touches a fuse.
 
 The gate is the stub's: the SRK hash fuses burned, or HAB closed (SEC_CONFIG[1]). The check
 sits in the flashloader's `jump_to_application`, which every path to the stub goes through:

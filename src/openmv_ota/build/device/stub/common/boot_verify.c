@@ -15,7 +15,8 @@
  * names, this project's product and a stub at least BOOT_MIN_STUB (the stub the bootloader
  * was built with, so an older signed stub cannot come back). Otherwise the bootloader asks
  * itself for DFU and resets: it then waits in DFU, without its timeout, until a download
- * ends with a reset. DFU stays open on a closed chip; what it takes, nothing runs.
+ * ends with a reset. DFU stays open on a closed chip; what it takes, nothing runs, and it
+ * reads nothing back.
  *
  * A chip without a secure boot key jumps as it always has: the check costs nothing there.
  */
@@ -158,6 +159,17 @@ uint32_t omv_ota_boot_check(void) {
     for (;;) {
     }
 }
+
+// A DFU upload: the host reading a partition back. TinyUSB asks this for each block, and the
+// bootloader's own answer goes by the second name in an OTA build (`build firmware` renames it
+// in the overlay's boot_config.h). A closed chip gives out nothing, which the host sees as the
+// end of an empty partition; it does not count as DFU traffic either, so the bootloader still
+// times out and boots.
+uint16_t omv_ota_tree_upload(uint8_t alt, uint16_t block, uint8_t *data, uint16_t length);
+
+uint16_t tud_dfu_upload_cb(uint8_t alt, uint16_t block, uint8_t *data, uint16_t length) {
+    return port_secure_boot_dfu() ? 0 : omv_ota_tree_upload(alt, block, data, length);
+}
 #endif
 
 #ifdef STUB_BOOT_SBL
@@ -185,7 +197,6 @@ bool omv_sbl_app_ok(uint32_t applicationAddress) {
 
 // The flashloader's command tags (its bl_command.h): the ones a closed chip still answers.
 #define SBL_CMD_FLASH_ERASE_REGION  (0x02U)
-#define SBL_CMD_READ_MEMORY         (0x03U)
 #define SBL_CMD_WRITE_MEMORY        (0x04U)
 #define SBL_CMD_FILL_MEMORY         (0x05U)
 #define SBL_CMD_GET_PROPERTY        (0x07U)
@@ -193,9 +204,6 @@ bool omv_sbl_app_ok(uint32_t applicationAddress) {
 #define SBL_CMD_CONFIGURE_MEMORY    (0x11U)
 #define SBL_MEMORY_DEFAULT          (0U)    // the memory id the address selects
 #define SBL_MEMORY_FLEXSPI_NOR      (9U)
-// Reads stop where the filesystem starts: below it the code and the slots (ciphertext at
-// rest), from STUB_ROMFS_ORIGIN the romfs slots (ciphertext too).
-#define SBL_READ_END                (STUB_RECORD_ADDR + STUB_FLASH_BLOCK)
 
 static bool sbl_within(uint32_t addr, uint32_t len, uint32_t start, uint32_t end) {
     return addr >= start && addr <= end && len <= end - addr;
@@ -203,11 +211,10 @@ static bool sbl_within(uint32_t addr, uint32_t len, uint32_t start, uint32_t end
 
 // Whether a command may run, given the packet (tag, flags, reserved, parameter count, then
 // that many little-endian words). On a closed chip the host can only do what flashing a
-// camera takes -- erase and write the flash, read back the code and the slots, ask the
-// properties, reset, set the flash up from one option word -- and nothing that runs code,
-// reaches other RAM or a peripheral, or touches a fuse: what it writes, the ROM (the
-// bootloader), this check (the stub) and the stub (the slots) still verify before anything
-// runs.
+// camera takes -- erase and write the flash, ask the properties, reset, set the flash up from
+// one option word -- and nothing that reads memory, runs code, reaches RAM or a peripheral, or
+// touches a fuse: what it writes, the ROM (the bootloader), this check (the stub) and the stub
+// (the slots) still verify before anything runs.
 bool omv_sbl_command_allowed(const uint8_t *packet, uint32_t length) {
     if (!port_secure_boot()) {
         return true;
@@ -238,10 +245,6 @@ bool omv_sbl_command_allowed(const uint8_t *packet, uint32_t length) {
         case SBL_CMD_WRITE_MEMORY:
             return n >= 2U && (p[2] == SBL_MEMORY_DEFAULT || p[2] == SBL_MEMORY_FLEXSPI_NOR) &&
                    sbl_within(p[0], p[1], STUB_XIP_BASE, STUB_XIP_BASE + STUB_FLASH_SIZE);
-        case SBL_CMD_READ_MEMORY:
-            return n >= 2U && (p[2] == SBL_MEMORY_DEFAULT || p[2] == SBL_MEMORY_FLEXSPI_NOR) &&
-                   (sbl_within(p[0], p[1], STUB_XIP_BASE, SBL_READ_END) ||
-                    sbl_within(p[0], p[1], STUB_ROMFS_ORIGIN, STUB_ROMFS_ORIGIN + STUB_ROMFS_LENGTH));
         default:
             return false;
     }

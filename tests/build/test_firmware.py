@@ -1008,6 +1008,7 @@ def _overlay_spy(monkeypatch):
                                 if a.startswith("OMV_BOARD_CONFIG_DIR=")))
             seen["h"] = (overlay / "board_config.h").read_text()
             seen["mk"] = (overlay / "board_config.mk").read_text()
+            seen["boot"] = (overlay / "boot_config.h").read_text()
             seen["tmp"] = {f.name: f.read_bytes() for f in overlay.parent.iterdir() if f.is_file()}
         return fake(repo_, args)
     monkeypatch.setattr(fw, "_run_make", spy)
@@ -1038,6 +1039,8 @@ def test_the_n6_bootloader_checks_the_stub_before_it_jumps(make_project, monkeyp
     call = seen["mk"].index("'-DOMV_BOOT_JUMP=(omv_ota_boot_check())'")
     assert relink < call
     assert "OMV_BOOT_CFLAGS += -include " in seen["mk"][relink:]
+    # a DFU upload reaches the check first: the bootloader's own answer takes another name
+    assert seen["boot"].endswith("\n#define tud_dfu_upload_cb omv_ota_tree_upload\n")
 
 
 def test_a_bootloader_without_the_checks_dfu_request_is_refused(tmp_path):
