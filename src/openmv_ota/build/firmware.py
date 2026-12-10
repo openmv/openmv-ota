@@ -602,7 +602,6 @@ def _board_overlay(repo: Path, name: str, tmp: Path) -> Path | None:
 
 
 _FLASH_MAP = 0x70000000        # where the N6 maps its flash part: the DFU partitions are offsets in it
-_ERASE_BLOCK = 0x10000         # what its bootloader erases at a time (stm32_xspi.c's XSPI_BLOCK_SIZE)
 _DFU_TABLE = re.compile(r"OMV_BOOT_DFU_PARTITIONS\[\]\s*=\s*\{.*?\n\};", re.S)
 _DFU_RANGE = re.compile(r"(\.start\s*=\s*)(0x[0-9A-Fa-f]+)(\s*,\s*\.limit\s*=\s*)(0x[0-9A-Fa-f]+)")
 
@@ -618,10 +617,8 @@ def _bootloader_keeps_keys(name: str, overlay: Path) -> None:
 
     A DFU upload of a partition gives the host whatever is in it, with no probe and nothing to
     unlock, and on a board that keeps its keys in flash they are the last 4 KiB of the
-    bootloader's own: end that partition where they begin. On a flash part, where it can be
-    made writable (:func:`_bootloader_rewritable`), end it at the erase block they are in: a
-    download that reached into that block would erase it, keys and all. The firmware tree is not
-    edited: the partitions are in the overlay's ``boot_config.h``."""
+    bootloader's own: end that partition where they begin. The firmware tree is not edited: the
+    partitions are in the overlay's ``boot_config.h``."""
     key_area = _keys_in_flash(name)
     cfg = overlay / "boot_config.h"
     if key_area is None or not cfg.is_file():        # (a tree from before the bootloader had one)
@@ -634,7 +631,7 @@ def _bootloader_keeps_keys(name: str, overlay: Path) -> None:
 
     def end_at_the_keys(m):
         start, limit = int(m[2], 16), int(m[4], 16)
-        for at in (key_area, (key_area - _FLASH_MAP) & -_ERASE_BLOCK):
+        for at in (key_area, key_area - _FLASH_MAP):
             if start <= at < limit:
                 return "%s%s%s0x%08X" % (m[1], m[2], m[3], at)
         return m[0]
