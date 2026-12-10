@@ -81,12 +81,17 @@ follow [Semantic Versioning](https://semver.org/spec/v2.0.0.html).
   only with `--confirm` and the camera's id. The hash goes in as ST's own provisioning burns
   it (big-endian words, as STM32CubeProgrammer's `-otp fwrite` writes the hash file): nothing
   on an open chip shows a wrong hash, and a chip closed on one never boots again. On the N6
-  secure node a chip closed this way boots the signed chain, refuses a stub with a flipped
-  signature or code byte, and opens its debug port again under `[ota].debug = "open"`.
+  secure node a chip closed this way boots the signed chain, and refuses a bootloader that is
+  altered, unsigned or signed with another table's keys, and a stub with a flipped signature or
+  code byte. Its debug port stays open: only the chip's debug-lock fuse shuts it, and no step
+  burns that.
 
-- **`[ota].debug = "open"`.** A locked N6 boots with its debug port shut; with `"open"` the
-  bootloader opens it again on every boot, for bringing a locked chip up with a probe. The
-  chip's debug-lock fuse overrides it.
+- **A closed N6 can be given a bootloader over USB.** With a boot ROM key table, `build firmware`
+  also writes `build/OPENMV_N6-usb-loader.stm32`: ST's USB loader signed with the project's key,
+  which `flash bootloader` has the ROM load in place of ST's unsigned one.
+
+- **`[ota].debug = "open"`.** The bootloader opens a closed N6's debug port on every boot. On the
+  N6 secure node the boot ROM leaves it open already, so leaving this out does not shut it.
 
 - **On an RT1062 with a secure boot key, the bootloader runs only a stub sealed under the
   project's roots, and answers only what flashing takes.** `build firmware` links the RT's

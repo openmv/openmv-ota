@@ -23,7 +23,7 @@ and a chip closed on a wrong hash runs no bootloader at all. So the words are ex
 own provisioning burns for the same hash file (``RomKeys.otp``: big-endian words), and an N6
 closed with them on the bench boots its signed bootloader.
 Locking the debug port (word 18's debug_lock) is not a step here: it is the last thing ever
-burned on a chip, and a project with ``[ota].debug = "open"`` keeps the port usable until then.
+burned on a chip. Until then a closed chip's debug port is open, whatever ``[ota].debug`` says.
 """
 
 from __future__ import annotations
