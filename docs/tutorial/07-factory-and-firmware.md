@@ -95,8 +95,8 @@ For each board it runs `make TARGET=<board>` and collects the results into
 `<project>/build/`: an stm32 board's `firmware.bin` as `<board>-firmware.bin`, an
 Alif board's per-core images as `<board>-firmware-M55_HP.bin` / `-M55_HE.bin`, and
 — when the port builds one — `bootloader.bin` as `<board>-bootloader.bin` (plus,
-on the AE3, the padded `firmware_pad.toc`) for `flash bootloader`. Firmware is
-built per board, not per partition.
+on the AE3, the padded `firmware_pad.toc`, and with the project's Alif keys a `.sign` file
+beside each image) for `flash bootloader`. Firmware is built per board, not per partition.
 
 Each binary it writes is recorded in this machine's state directory
 (`$XDG_STATE_HOME/openmv-ota/firmware`, or `~/.local/state/openmv-ota/firmware`) once the whole

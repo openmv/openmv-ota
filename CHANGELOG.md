@@ -21,8 +21,11 @@ follow [Semantic Versioning](https://semver.org/spec/v2.0.0.html).
   sign, or that does not name the bootloader. On the AE3 secure node (not provisioned) a TOC so signed booted, and one signed
   over a changed bootloader booted nothing. `flash lockdown -b OPENMV_AE3 --step status` reads
   the SE's life cycle and HBK1 (`alif.info()`) and checks the TOC in MRAM is signed whole with
-  the project's keys and names the bootloader in MRAM; the burning steps are refused there, since provisioning the SE
-  also closes its debug port.
+  the project's keys and names the bootloader in MRAM. `flash bootloader` sends the SE the
+  signature of each image it writes (`build firmware` leaves them beside the images, so a desk
+  needs no key), without which a provisioned SE writes nothing; it finds Alif's toolkit in the
+  project's firmware checkout, and fails when the SE refuses a write. `flash lockdown`'s burning
+  steps are refused on the AE3, since provisioning the SE also closes its debug port.
 
 - **On an AE3 whose Secure Enclave is provisioned, the bootloader runs only a stub sealed
   under the project's roots.** The SE checks the bootloader but not the stub (measured: a TOC

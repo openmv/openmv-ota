@@ -53,8 +53,11 @@ KEY_AREA_SIZE = 4096
 # The signature of an image, beside it: what a provisioned SE wants before it writes it.
 SIGNATURE = ".sign"
 MRAM_LINE = 16                   # the MRAM is written in whole lines
-# The toolkit prints the SE's refusal of a signed write and carries on to its "Done".
+# What the toolkit prints. Of the SE's refusal of a signed write, before it carries on to that
+# image's "Done"; and of the SE-UART going away.
 REFUSED = "VERIFICATION_FAILED"
+WRITTEN = "Done"
+PORT_GONE = "reporting disconnected"
 
 
 def padded(data: bytes) -> bytes:
@@ -65,6 +68,21 @@ def padded(data: bytes) -> bytes:
 def signature_path(image: Path) -> Path:
     """Where the toolkit looks for an image's signature."""
     return image.with_name(image.name + SIGNATURE)
+
+
+def check_written(rc: int, output: str, images: int) -> None:
+    """``FlashError`` unless the toolkit wrote all the ``images``, from its exit code and output.
+
+    Neither is enough alone. It exits 0 when the SE refuses a signed image, and 1 when all went
+    well on a camera that had no TOC it could boot: the reset that ends the write boots the one
+    just written, the bootloader takes the USB port from the SE-UART, and the toolkit loses it."""
+    if REFUSED in output:
+        raise FlashError("the camera's Secure Enclave refused what was written: it is not signed "
+                         "with the key the chip takes. A provisioned camera runs only its own "
+                         "project's builds", exit_code=1)
+    started = PORT_GONE in output and output.count(WRITTEN) >= images
+    if rc and not started:
+        raise FlashError("flashing failed (app-write-mram.py): exit %d" % rc, exit_code=1)
 
 
 def _ids(spec: str) -> tuple[int, int]:

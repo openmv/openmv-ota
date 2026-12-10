@@ -529,6 +529,17 @@ one as verified (`V`), with regions in firewall components 4, 5, 11 and 12 that 
 does not set up; under them the camera booted, and its sensor's DMA, Wi-Fi, flash and HE core
 worked. That a provisioned chip runs on these rules is not measured.
 
+The way back from a TOC that does not boot is the SE-UART, where the board then comes up, and
+there a provisioned SE takes only signed writes. So `build firmware` leaves a signature beside
+each image `flash bootloader` writes (the bootloader, the blank key area, the TOC): Key1, Key2
+and a content certificate, as Alif's `app-sign-image` makes them, which `flash bootloader` sends
+with the toolkit's `-a`. A chip that is not provisioned checks what it is sent, so this is
+measured on the secure node: with the TOC's bootloader signature damaged the board came up on its
+SE-UART, `flash bootloader` (but for its update of the SE firmware, left out) wrote all three,
+and the board booted; with one image's signature altered the SE refused that image. The toolkit
+exits 0 on that refusal, and 1 on the write that went well (the board boots, and its bootloader
+takes the USB port from the SE-UART), so the flash reads what it printed.
+
 ## Stub algorithm
 
 1. Read both slots' trailers; parse; verify certificate + signature; check product

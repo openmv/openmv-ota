@@ -1211,12 +1211,8 @@ def _alif_flash(project: str, board: str, bl: dict, *, output: str | None,
         write = alif.write_bootloader_argv(sys.executable, toolkit, se, rev, images, signed)
         steps = [alif.AlifStep("update system package", usp),
                  alif.AlifStep("write bootloader", write)]
-        if not dry_run and signed:
-            runner.run_unless(write, alif.REFUSED, (
-                "the camera's Secure Enclave refused the bootloader: it is not signed with the "
-                "key the chip takes. A provisioned camera runs only its own project's builds"))
-        elif not dry_run:
-            runner.run(write)
+        if not dry_run:
+            alif.check_written(*runner.run_shown(write), len(files))
     finally:
         built.close()
     if not dry_run:

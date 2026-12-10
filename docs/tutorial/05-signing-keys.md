@@ -442,10 +442,10 @@ and into the key backup. Keys made with Alif's Security Toolkit are adopted from
 (`utils/key/`, `cert/`) with `rom import -b OPENMV_AE3 --from DIR`: the toolkit's own password
 file opens them unless `--password-file FILE` names another, and the import checks the
 certificates chain the keys and HBK1 is the root key's. From then on `build firmware` signs the
-TOC: the firmware's TOC rule runs on a private copy of the toolkit holding
-the content key alone, removed when the build ends, and the build refuses a TOC that does not
-carry the project's Key1 and Key2 and a content certificate by the content key naming the
-bootloader. Until a chip is provisioned the SE checks a signed entry's chain and image hash,
+TOC: the firmware's TOC rule runs on a private copy of the toolkit holding the content key
+alone, removed when the build ends, and the build refuses a TOC with an entry that does not carry
+the project's Key1 and Key2 and a content certificate by the content key, or whose bootloader
+entry names another bootloader. Until a chip is provisioned the SE checks a signed entry's chain and image hash,
 and boots nothing when they fail, but takes any root key.
 
 ### Locking a chip: `flash lockdown`

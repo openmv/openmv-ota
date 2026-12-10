@@ -47,25 +47,21 @@ def run_quiet(argv: list[str]) -> tuple[int, str]:
     return p.returncode, p.stdout or ""
 
 
-def run_unless(argv: list[str], said: str, why: str) -> None:
-    """:func:`run`, for a tool that exits 0 on a failure it only prints: ``FlashError(why)`` if
-    ``said`` is in its output, which is streamed as it comes."""
+def run_shown(argv: list[str]) -> tuple[int, str]:
+    """Run ``argv``, streaming its output as it comes, and return ``(exit code, output)``: for a
+    tool whose exit code does not say how it went. ``FlashError`` on a missing binary."""
     try:
         p = subprocess.Popen(argv, stdout=subprocess.PIPE, stderr=subprocess.STDOUT,
                              env={**os.environ, "PYTHONUNBUFFERED": "1"})   # a Python tool's progress
     except FileNotFoundError:
         raise FlashError("%s not found -- is it installed?" % argv[0], exit_code=1) from None
-    heard, tail = False, b""
+    out = b""
     with p:
         while chunk := p.stdout.read1(4096):
             sys.stdout.write(chunk.decode("utf-8", "replace"))
             sys.stdout.flush()
-            tail = tail[-len(said):] + chunk
-            heard = heard or said.encode() in tail
-    if heard:
-        raise FlashError(why, exit_code=1)
-    if p.returncode:
-        raise FlashError("flashing failed (%s): exit %d" % (argv[0], p.returncode), exit_code=1)
+            out += chunk
+    return p.returncode, out.decode("utf-8", "replace")
 
 
 def run(argv: list[str], *, tolerate_fail: bool = False) -> None:
