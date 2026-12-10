@@ -516,9 +516,18 @@ stub ran the installed firmware (boot journal reason 5), and under the bench bui
 nothing and logged the refusal (reason 6, event 0x400). The bootloader's DFU window comes first
 on every power-on, so a camera that refuses this way is still recovered over USB.
 
-The TOC also names the HP and HE images, as `deferred` entries: the SE skips them at boot and
-the firmware starts the HE core by address (`se_services_boot_cpu`), not through its entry, so
-an image the stub installs is never checked against the TOC's hash of the factory one.
+What a provisioned SE does with the rest of the TOC (Alif's toolkit guide, v1.112): secure boot
+is mandatory, with an error for an entry that is not signed, and the chip's firewall is on, so
+that a core reaches only the memory and peripherals the TOC's DEVICE entry opens. openmv's AE3 device config opens nothing, which
+makes no difference before provisioning. So with the project's keys `build firmware` signs the
+DEVICE entry as well, with the rules Alif ships (every master, all of the SRAMs and peripherals:
+what a chip that is not provisioned allows), and leaves out the HP and HE images' `deferred`
+entries: the SE skips those, the firmware starts the HE core by address
+(`se_services_boot_cpu`), and an update replaces the images they name. Measured on the secure
+node (2026-12-09, DM): the SE listed the unsigned DEVICE entry as skipped (`s`) and the signed
+one as verified (`V`), with regions in firewall components 4, 5, 11 and 12 that the stock TOC
+does not set up; under them the camera booted, and its sensor's DMA, Wi-Fi, flash and HE core
+worked. That a provisioned chip runs on these rules is not measured.
 
 ## Stub algorithm
 
