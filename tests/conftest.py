@@ -193,7 +193,11 @@ def make_firmware(tmp_path):
                     "  { .type = PTYPE_XIP_FLASH, .region = 0, .rdonly = 1, .start = 0x70000000, "
                     ".limit = 0x78000000, .attr = MEMATTR_NORMAL_WB_RA_WA },\n};\n")
             if board == "OPENMV_AE3":
-                (d / "boot_config.h").write_text("#define OMV_BOOT_MAGIC_ADDR         (0x200FFFFCU)\n")
+                (d / "boot_config.h").write_text(
+                    "#define OMV_BOOT_MAGIC_ADDR         (0x200FFFFCU)\n"
+                    "static const partition_t OMV_BOOT_DFU_PARTITIONS[] = {\n"
+                    "{ .type = PTYPE_AXI_FLASH, .region= 4, .rdonly = 1, .start = 0x80000000, "
+                    ".limit = 0x80020000, .attr = MEMATTR_NORMAL_RA },\n};\n")
             (d / "board_config.mk").write_text(
                 "PORT=%s\n" % {"OPENMV_AE3": "alif", "OPENMV_RT1060": "mimxrt"}.get(board, "stm32")
                 + firm_addr.get(board, ""))
