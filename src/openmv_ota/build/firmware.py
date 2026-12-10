@@ -290,6 +290,7 @@ def _build_one(p, repo: Path, name: str, out_dir: Path, *, jobs, incremental,
             overlay = _board_overlay(repo, name, tmp)
             if overlay is not None:
                 _bootloader_checks_stub(p, repo, name, overlay, tmp, jobs)
+                _bootloader_rewritable(p, name, overlay)
                 build_args.append("OMV_BOARD_CONFIG_DIR=%s/" % overlay.as_posix())
                 genlink = _gen_linker_for_overlay(repo, tmp)
                 if genlink is not None:
@@ -595,6 +596,34 @@ def _board_overlay(repo: Path, name: str, tmp: Path) -> Path | None:
                              "firmware disagree" % (name, define), exit_code=2)
     cfg.write_text(text, encoding="utf-8")
     return overlay
+
+
+_FLASH_MAP = 0x70000000        # where the N6 maps its flash part: the DFU partitions are offsets in it
+
+
+def _bootloader_rewritable(p, name: str, overlay: Path) -> None:
+    """On a board whose project has a boot ROM key table, have the bootloader this build makes
+    take a new one over DFU. Only then: the ROM of a closed chip runs one the table signs and
+    nothing else, so what is written there is checked before it runs. It runs from RAM, so it
+    can be written under itself.
+
+    The partition ends where the camera's keys begin, for a download and an upload both. The
+    firmware tree is not edited: the DFU partitions are in the overlay's ``boot_config.h``."""
+    from openmv_ota.project import secure_boot
+    try:
+        if name not in secure_boot.SCHEMES or secure_boot.read(p.root, name) is None:
+            return
+    except ProjectError as e:
+        raise BuildError("%s: %s" % (name, e)) from None
+    end = get_board(name).secure_element["key_area"] - _FLASH_MAP
+    cfg = overlay / "boot_config.h"
+    text, n = re.subn(r"(\.rdonly\s*=\s*)1(\s*,\s*\.start\s*=\s*0x0+\s*,\s*\.limit\s*=\s*)0x[0-9A-Fa-f]+",
+                      lambda m: "%s0%s0x%08X" % (m[1], m[2], end), cfg.read_text(encoding="utf-8"))
+    if n != 1:
+        raise BuildError("%s: boot_config.h has no read-only DFU partition at the start of the flash: "
+                         "the firmware tree's bootloader is not the one this openmv-ota knows how to "
+                         "update over USB" % name, exit_code=2)
+    cfg.write_text(text, encoding="utf-8")
 
 
 def _sign_bootloader_for_rom(p, repo: Path, name: str, out_dir: Path, key_passphrase_file) -> None:

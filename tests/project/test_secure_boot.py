@@ -185,6 +185,17 @@ def test_sign_bootloader_refusals(tmp_path):
                            tool=tool, objcopy=objcopy)
 
 
+def test_is_signed_reads_the_headers_flag():
+    from importlib.resources import files
+    st = files("openmv_ota").joinpath(
+        "data/n6_bootloader/OpenBootloader_STM32N6570-DK-trusted.stm32").read_bytes()
+    assert not sb.is_signed(st)                              # ST's loader, as ST ships it
+    signed = st[:0x84] + struct.pack("<I", 0x80000001) + st[0x88:]       # -of 0x80000001
+    assert sb.is_signed(signed)
+    assert not sb.is_signed(b"XXXX" + signed[4:])
+    assert not sb.is_signed(signed[:0x84]) and not sb.is_signed(b"")
+
+
 def test_rom_create_and_show_cli(tmp_path, capsys):
     assert main(["project", "keys", "rom", "show", "-b", BOARD, str(tmp_path)]) == 0
     assert "No boot ROM key table for OPENMV_N6" in capsys.readouterr().out

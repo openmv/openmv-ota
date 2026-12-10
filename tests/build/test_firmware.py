@@ -2045,6 +2045,39 @@ def test_a_project_with_a_rom_key_table_gets_a_signed_bootloader(make_project, m
             fw.build_firmware(root, firmware=repo)
 
 
+def test_a_rom_signed_bootloader_takes_a_new_one_over_dfu(tmp_path, make_project):
+    """Its own DFU partition is writable, up to where the camera's keys are; the mapped view of
+    the flash, and the tree, are left alone. Without a table nothing changes."""
+    from types import SimpleNamespace
+
+    from openmv_ota.project import secure_boot
+    root, repo, _app = make_project(ota=True)
+    p = SimpleNamespace(root=root)
+    tree = repo / "boards" / "OPENMV_N6" / "boot_config.h"
+    cfg = tmp_path / "boot_config.h"
+    before = tree.read_text()
+    cfg.write_text(before)
+    fw._bootloader_rewritable(p, "OPENMV_N6", tmp_path)
+    fw._bootloader_rewritable(p, "OPENMV_RT1060", tmp_path)                # HAB's table, not this one
+    assert cfg.read_text() == before
+
+    secure_boot.create(root, "OPENMV_N6")
+    fw._bootloader_rewritable(p, "OPENMV_N6", tmp_path)
+    assert cfg.read_text() == before.replace(
+        ".rdonly = 1, .start = 0x00000000, .limit = 0x00080000", ".rdonly = 0, .start = 0x00000000, .limit = 0x0007F000")
+    assert cfg.read_text().count(".rdonly = 1") == 1                       # the mapped view's
+    assert tree.read_text() == before
+
+    for text in (cfg.read_text(),                                          # already writable
+                 before.replace(".rdonly = 1, .start = 0x00000000", ".start = 0x00000000, .rdonly = 1"), ""):
+        cfg.write_text(text)
+        with pytest.raises(BuildError, match="OPENMV_N6: boot_config.h has no read-only DFU partition"):
+            fw._bootloader_rewritable(p, "OPENMV_N6", tmp_path)
+    secure_boot.table_path(root, "OPENMV_N6").write_text("{")
+    with pytest.raises(BuildError, match="OPENMV_N6: "):
+        fw._bootloader_rewritable(p, "OPENMV_N6", tmp_path)
+
+
 # --- AE3: the TOC signed with the project's Alif keys -----------------------------------------
 
 @pytest.fixture(scope="module")

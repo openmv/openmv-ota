@@ -29,6 +29,16 @@ def download_argv(dfu_util: str, usb: str, alt: int, file: Path, *, reset: bool 
     return argv
 
 
+def rom_load_argv(dfu_util: str, usb: str, alt: int, file: Path) -> list[str]:
+    """Argv to send a boot ROM's DFU (the N6's) an image to run from RAM."""
+    return [dfu_util, "-d", usb, "-a", str(alt), "-D", str(file)]
+
+
+def rom_run_argv(dfu_util: str, usb: str, alt: int) -> list[str]:
+    """Argv to have it run what it was sent: the ROM takes a detach for that."""
+    return [dfu_util, "-d", usb, "-a", str(alt), "-e"]
+
+
 def erase_argv(dfu_util: str, usb: str, target: dict, file: Path, *, leave: bool = False,
                serial: str | None = None) -> list[str]:
     """Erase a partition by downloading a sector of zeros to its DFU alt (and optional

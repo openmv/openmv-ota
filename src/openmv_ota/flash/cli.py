@@ -91,8 +91,8 @@ def register(flash_parser: argparse.ArgumentParser):
     p_bl = sub.add_parser("bootloader", help="flash the bootloader (board in system ROM DFU)")
     _add_common(p_bl)
     p_bl.add_argument("--resident", action="store_true",
-                      help="i.MX RT: write the project's bootloader (build firmware's) through the "
-                           "running one, with no jumper")
+                      help="i.MX RT, and an N6 with boot ROM keys: write the project's bootloader "
+                           "(build firmware's) through the running one, with no jumper")
     p_bl.set_defaults(func=cmd_bootloader, _command="flash bootloader")
 
     p_er = sub.add_parser("erase", help="erase the onboard filesystem (the user disk)")

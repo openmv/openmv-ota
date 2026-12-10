@@ -182,7 +182,16 @@ def make_firmware(tmp_path):
             d.mkdir(parents=True)
             (d / "board_config.h").write_text(content)
             if board == "OPENMV_N6":     # where its bootloader is asked for DFU (stub/boot_verify.c)
-                (d / "boot_config.h").write_text("#define OMV_BOOT_MAGIC_ADDR         (0x3401FFFCU)\n")
+                (d / "boot_config.h").write_text(
+                    "#define OMV_BOOT_MAGIC_ADDR         (0x3401FFFCU)\n"
+                    "static const partition_t OMV_BOOT_DFU_PARTITIONS[] = {\n"
+                    "  { .type = PTYPE_SPI_FLASH, .region = -1, .rdonly = 1, .start = 0x00000000, "
+                    ".limit = 0x00080000, .attr = 0 }, // Boot\n"
+                    "  { .type = PTYPE_SPI_FLASH, .region = -1, .rdonly = 0, .start = 0x00080000, "
+                    ".limit = 0x00400000, .attr = 0 }, // FIRMWARE\n};\n"
+                    "static const partition_t OMV_BOOT_XIP_PARTITIONS[] = {\n"
+                    "  { .type = PTYPE_XIP_FLASH, .region = 0, .rdonly = 1, .start = 0x70000000, "
+                    ".limit = 0x78000000, .attr = MEMATTR_NORMAL_WB_RA_WA },\n};\n")
             if board == "OPENMV_AE3":
                 (d / "boot_config.h").write_text("#define OMV_BOOT_MAGIC_ADDR         (0x200FFFFCU)\n")
             (d / "board_config.mk").write_text(
