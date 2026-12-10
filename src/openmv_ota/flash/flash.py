@@ -35,6 +35,7 @@ import sys
 import tempfile
 import time
 from dataclasses import dataclass
+from functools import partial
 from pathlib import Path
 
 from openmv_ota.project import history
@@ -1189,6 +1190,18 @@ def _alif_replug(board: str) -> None:
     input()
 
 
+def _alif_run(argv_at, images: int, tool: str) -> None:
+    """Run one of the toolkit's writes, at each serial speed until the SE answers: ``argv_at``
+    gives the command for a speed. ``FlashError`` unless all the ``images`` were written."""
+    for baud in alif.BAUDS:
+        if baud:
+            print("the camera's Secure Enclave did not answer: trying %d baud" % baud)
+        rc, out = runner.run_shown(argv_at(baud))
+        if not alif.unanswered(rc, out):
+            break
+    alif.check_written(rc, out, images, tool)
+
+
 def _alif_flash(project: str, board: str, bl: dict, *, output: str | None,
                 dry_run: bool) -> list[alif.AlifStep]:
     """Always update the system package first (it's coupled to the bootloader), have the
@@ -1203,16 +1216,16 @@ def _alif_flash(project: str, board: str, bl: dict, *, output: str | None,
         signed = _alif_signed(files)
         images = alif.images_arg(bl["images"], files)
         se = _alif_se_uart(bl, dry_run)
-        usp = alif.update_system_package_argv(sys.executable, toolkit, se, rev)
+        usp = partial(alif.update_system_package_argv, sys.executable, toolkit, se, rev)
         if not dry_run:
-            runner.run(usp)
+            _alif_run(usp, alif.SYSTEM_IMAGES, "updateSystemPackage.py")
             _alif_replug(board)
             se = _alif_se_uart(bl, dry_run)      # the port may re-enumerate after the replug
-        write = alif.write_bootloader_argv(sys.executable, toolkit, se, rev, images, signed)
-        steps = [alif.AlifStep("update system package", usp),
-                 alif.AlifStep("write bootloader", write)]
+        write = partial(alif.write_bootloader_argv, sys.executable, toolkit, se, rev, images, signed)
+        steps = [alif.AlifStep("update system package", usp()),
+                 alif.AlifStep("write bootloader", write())]
         if not dry_run:
-            alif.check_written(*runner.run_shown(write), len(files))
+            _alif_run(write, len(files), "app-write-mram.py")
     finally:
         built.close()
     if not dry_run:
