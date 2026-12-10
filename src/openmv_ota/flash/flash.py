@@ -1121,12 +1121,23 @@ def _bootloader_cubeprog(project, board, bl, f, *, sdk_home, dry_run):
 # --- alif backend (AE3 bootloader) ----------------------------------------------------------
 
 def _alif_toolkit(project: str, bl: dict, dry_run: bool) -> str:
+    """Alif's toolkit, in the firmware checkout: ``project`` when that is what it names, else the
+    one the project builds from (its ``openmv-ota.local.toml``)."""
+    from openmv_ota.project import config as config_mod
+    from openmv_ota.project.errors import ProjectError
+    from openmv_ota.project.project import ProjectPaths
     try:
-        return tools.find_alif_toolkit(project, bl["toolkit"])
-    except FlashError:
-        if not dry_run:
-            raise
-        return str(Path(project) / bl["toolkit"])
+        local = config_mod.load_local(ProjectPaths(Path(project)).local)
+    except ProjectError as e:
+        raise FlashError(str(e)) from None
+    tree = Path(project) if local is None else local.firmware_path.expanduser()
+    for where in (project, tree):
+        try:
+            return tools.find_alif_toolkit(where, bl["toolkit"])
+        except FlashError:
+            if where is tree and not dry_run:
+                raise
+    return str(tree / bl["toolkit"])
 
 
 def _alif_files(board: str, bl: dict, out_dir: Path, dry_run: bool = False,

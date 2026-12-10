@@ -68,6 +68,28 @@ def test_find_alif_toolkit_prefers_board_path_then_micropython(tmp_path):
     assert tools.find_alif_toolkit(p2, "tools/alif/toolkit") == str(mp)
 
 
+def test_the_toolkit_is_the_firmware_checkouts(tmp_path):
+    """A project is not the firmware tree: the toolkit is in the checkout it builds from."""
+    bl = {"toolkit": "tools/alif/toolkit"}
+    proj, repo = tmp_path / "proj", tmp_path / "openmv"
+    proj.mkdir()
+    with pytest.raises(FlashError, match="Alif Security Toolkit not found under .*proj "):
+        fl._alif_toolkit(str(proj), bl, dry_run=False)
+    local = proj / "openmv-ota.local.toml"
+    local.write_text('[firmware]\npath = "%s"\n[sdk]\nhome = ""\n' % repo.as_posix())
+    with pytest.raises(FlashError, match="Alif Security Toolkit not found under .*openmv "):
+        fl._alif_toolkit(str(proj), bl, dry_run=False)
+    assert fl._alif_toolkit(str(proj), bl, dry_run=True) == str(repo / "tools/alif/toolkit")
+    for where in (repo, proj):                                    # a tree named itself comes first
+        tk = where / "tools/alif/toolkit"
+        tk.mkdir(parents=True)
+        (tk / "app-write-mram.py").write_text("")
+        assert fl._alif_toolkit(str(proj), bl, dry_run=False) == str(tk)
+    local.write_text("not toml [")
+    with pytest.raises(FlashError):
+        fl._alif_toolkit(str(proj), bl, dry_run=False)
+
+
 # --- orchestration --------------------------------------------------------------------------
 
 @pytest.fixture
