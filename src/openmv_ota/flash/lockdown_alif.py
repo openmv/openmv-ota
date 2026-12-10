@@ -7,9 +7,10 @@ port (the SE life cycle blocks debug but for a per-boot certificate), so it is t
 chip takes and not a step here: on the AE3 ``flash lockdown`` only reads.
 
 ``status``  The SE's view, as the firmware's ``alif.info()`` prints it (the SE firmware, the
-            life cycle, HBK1), and whether the TOC in MRAM signs the bootloader in MRAM with this
-            project's keys: the TOC is read on the camera and checked here, against the
-            bootloader's SHA-256, which the camera computes over the size the TOC gives it.
+            life cycle, HBK1), and whether the TOC in MRAM is signed whole with this project's
+            keys and names the bootloader in MRAM: the TOC is read on the camera and checked
+            here, against the bootloader's SHA-256, which the camera computes over the size the
+            TOC gives it. An entry left unsigned is one a provisioned SE does not take.
 """
 
 from __future__ import annotations
@@ -120,5 +121,5 @@ def describe(s: dict, plan) -> list[str]:
         "  SE firmware       %s" % s["ses"],
         "  life cycle        %s" % LIFE_CYCLES.get(s["lcs"], "unknown (%d)" % s["lcs"]),
         "  HBK1              %s" % hbk1_state,
-        "  bootloader entry  %s" % toc_verdict(s, plan),
+        "  boot table        %s" % toc_verdict(s, plan),
     ]

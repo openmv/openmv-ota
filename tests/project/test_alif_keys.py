@@ -22,6 +22,7 @@ from openmv_ota.cli import main
 from openmv_ota.project import alif_keys as ak
 from openmv_ota.project.errors import ProjectError
 from openmv_ota.project.project import ProjectPaths
+from tests import alif_toc
 
 BOARD = "OPENMV_AE3"
 _GENERATE = rsa.generate_private_key       # `fast` replaces it; a test that needs a new key
@@ -281,43 +282,76 @@ def test_toolkit_with_keys_signs_with_the_content_key_alone(tmp_path, keys):
         ak.toolkit_with_keys(root, BOARD, tmp_path / "tk", tmp_path / "w3" / "toolkit")
 
 
-def content_cert(content_priv, image: bytes) -> bytes:
-    """A content certificate as the toolkit writes one for a single image."""
-    body = (struct.pack("<IIII", ak.CONTENT_CERT_TOKEN, ak.CERT_VERSION, 119, 0x1010F)
-            + ak.n_and_np(content_priv.public_key()) + bytes(12) + hashlib.sha256(image).digest()
-            + b"\xff\xff\xff\xff" + struct.pack("<II", len(image), 0))
-    assert len(body) == 476
-    return body + ak._sign(content_priv, body)
+# The tables of two TOCs on the AE3 secure node, as the toolkit wrote them.
+NODE_TABLES = {
+    ("DEVICE", "HP_BOOT"): "4f454d544f433031200002002000010000000000000000000000000000000000"
+        "90f45780f8000000030000000f0000000000050044455649434500000000000090ea57808068000004000000"
+        "420000000000000148505f424f4f540000000000022bcbc890ff578090ea578070150000",
+    ("DEVICE", "HP_BOOT", "HP_APP", "HE_APP"): "4f454d544f433031200004002000010000000000000000000000"
+        "00000000000060fb578078000000030000000f0000000000050044455649434500000000000080ea578080680000"
+        "04000000420000000000000148505f424f4f54000000000080f4578000692f0004000000020100000000000148505f"
+        "415050000000000000f0f7578070b51300040000000301000000000001"
+        "48455f415050000000000000ecf68b9950ff578080ea578080150000"}
 
 
-def signed_toc(keys_: ak.AlifKeys, content_priv, image: bytes) -> bytes:
-    """A padded TOC as the toolkit lays out a signed bootloader entry: Key1, Key2, its content
-    certificate, then the rest."""
-    toc = keys_.certs["key1"] + keys_.certs["key2"] + content_cert(content_priv, image) + b"TOC"
-    return bytes(8192 - len(toc)) + toc
+@pytest.mark.parametrize("names", NODE_TABLES)
+def test_toc_entries_reads_the_nodes_tables(names):
+    toc = bytes(8192 - len(NODE_TABLES[names]) // 2) + bytes.fromhex(NODE_TABLES[names])
+    entries = ak.toc_entries(toc)
+    assert tuple(entries) == names
+    assert entries["HP_BOOT"] + 0x8057E000 == (0x8057EA90 if len(names) == 2 else 0x8057EA80)
+    assert entries["DEVICE"] + 0x8057E000 == (0x8057F490 if len(names) == 2 else 0x8057FB60)
+
+
+def test_toc_entries_refuses_what_is_not_a_table():
+    toc = bytes(8192 - 112) + bytes.fromhex(NODE_TABLES["DEVICE", "HP_BOOT"])
+    at = toc.find(ak.TOC_MAGIC)
+    for bad in (bytes(8192), toc[:at + 12]):
+        with pytest.raises(ProjectError, match="there is no TOC in the last"):
+            ak.toc_entries(bad)
+    for bad in (toc[:at + 12] + b"\x30" + toc[at + 13:],           # entries of another size
+                toc[:at + 10] + b"\x09" + toc[at + 11:]):           # more entries than there are
+        with pytest.raises(ProjectError, match="not one this openmv-ota reads"):
+            ak.toc_entries(bad)
 
 
 def test_check_signed_toc(keys, fast):
     root, k = keys
     content = _private(root, "content")
     image = bytes(range(256)) * 80
-    toc = signed_toc(k, content, image)
-    ak.check_signed_toc(toc, hashlib.sha256(image).digest(), k)
+    digest = hashlib.sha256(image).digest()
     chain = k.certs["key1"] + k.certs["key2"]
-    at = toc.find(chain) + len(chain)
+    entries = {"DEVICE": alif_toc.DEVICE, "HP_BOOT": image}
+    toc = alif_toc.build(chain, content, entries)
+    ak.check_signed_toc(toc, digest, k)
+    ak.check_signed_toc(alif_toc.build(chain, content, dict(reversed(entries.items()))), digest, k)
+
+    at = ak.toc_entries(toc)["HP_BOOT"] + len(chain)
     sig_at = at + 476
     for bad, why in (
-            (toc.replace(chain, bytes(len(chain))), "does not carry this project's key certificates"),
-            (toc[:at], "no content certificate after its key certificates"),
-            (toc[:at] + b"x" + toc[at + 1:], "no content certificate after its key certificates"),
-            (toc[:sig_at] + bytes([toc[sig_at] ^ 1]) + toc[sig_at + 1:], "not by this project's content key"),
-            (toc[:at + 500], "not by this project's content key")):
+            (toc.replace(chain, bytes(len(chain))), "DEVICE entry does not carry this project's key certificates"),
+            (toc[:at] + b"x" + toc[at + 1:], "HP_BOOT entry has no content certificate after its key"),
+            (toc[:sig_at] + bytes([toc[sig_at] ^ 1]) + toc[sig_at + 1:],
+             "HP_BOOT entry is not signed by this project's content key"),
+            # an unsigned entry is refused wherever it is, the bootloader's or not
+            (alif_toc.build(chain, content, entries, unsigned=["DEVICE"]), "DEVICE entry does not carry"),
+            (alif_toc.build(chain, content, entries, unsigned=["HP_BOOT"]), "HP_BOOT entry does not carry"),
+            (alif_toc.build(chain, content, {**entries, "HP_APP": b"fw"}, unsigned=["HP_APP"]),
+             "HP_APP entry does not carry"),
+            (alif_toc.build(chain, content, {"DEVICE": b"d"}), "no HP_BOOT entry")):
         with pytest.raises(ProjectError, match=why):
-            ak.check_signed_toc(bad, hashlib.sha256(image).digest(), k)
+            ak.check_signed_toc(bad, digest, k)
+    # an entry that points outside the TOC, and one whose certificates run past its end
+    table = toc.find(ak.TOC_MAGIC)
+    for addr, why in ((0x80000000, "DEVICE entry does not carry"), (0x8057FFF0, "DEVICE entry does not carry")):
+        with pytest.raises(ProjectError, match=why):
+            ak.check_signed_toc(toc[:table + 32] + struct.pack("<I", addr) + toc[table + 36:], digest, k)
     with pytest.raises(ProjectError, match="does not name the bootloader"):
         ak.check_signed_toc(toc, hashlib.sha256(image + b"!").digest(), k)
-    with pytest.raises(ProjectError, match="not by this project's content key"):
-        ak.check_signed_toc(signed_toc(k, fast[0], image), hashlib.sha256(image).digest(), k)       # the root key, not the content key
+    with pytest.raises(ProjectError, match="does not name the bootloader"):
+        ak.check_signed_toc(toc, hashlib.sha256(alif_toc.DEVICE).digest(), k)    # the other entry's image
+    with pytest.raises(ProjectError, match="not signed by this project's content key"):
+        ak.check_signed_toc(alif_toc.build(chain, fast[0], entries), digest, k)  # the root key
 
 
 def test_rom_cli_for_the_ae3(tmp_path, fast, capsys):

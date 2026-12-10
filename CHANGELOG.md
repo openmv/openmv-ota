@@ -14,13 +14,14 @@ follow [Semantic Versioning](https://semver.org/spec/v2.0.0.html).
   certificates between them, in Alif's own format (the public half in
   `keys/secure_boot/OPENMV_AE3.json`, the private keys in `keys/private`). `rom import` adopts
   keys from Alif's toolkit layout and checks the chain and HBK1; `rom show` prints the keys'
-  hashes and HBK1. With the keys, `build firmware` signs the bootloader's TOC entry: the
-  firmware's TOC rule runs on a private copy of its toolkit holding the content key, and the
-  build checks the TOC carries the project's certificates and a content certificate naming the
-  bootloader. On the AE3 secure node (not provisioned) a TOC so signed booted, and one signed
+  hashes and HBK1. With the keys, `build firmware` signs the TOC: the bootloader's entry, and
+  the DEVICE entry with the firewall rules a provisioned chip needs to reach its own memory
+  (openmv's config sets none up). The firmware's TOC rule runs on a private copy of its toolkit
+  holding the content key, and the build refuses a TOC with an entry the project's keys do not
+  sign, or that does not name the bootloader. On the AE3 secure node (not provisioned) a TOC so signed booted, and one signed
   over a changed bootloader booted nothing. `flash lockdown -b OPENMV_AE3 --step status` reads
-  the SE's life cycle and HBK1 (`alif.info()`) and checks the TOC in MRAM signs the bootloader in
-  MRAM with the project's keys; the burning steps are refused there, since provisioning the SE
+  the SE's life cycle and HBK1 (`alif.info()`) and checks the TOC in MRAM is signed whole with
+  the project's keys and names the bootloader in MRAM; the burning steps are refused there, since provisioning the SE
   also closes its debug port.
 
 - **On an AE3 whose Secure Enclave is provisioned, the bootloader runs only a stub sealed

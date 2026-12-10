@@ -19,6 +19,7 @@ from openmv_ota.flash import lockdown as L
 from openmv_ota.flash import lockdown_alif as A
 from openmv_ota.flash.errors import FlashError
 from openmv_ota.project import alif_keys as ak
+from tests import alif_toc
 
 BOARD = "OPENMV_AE3"
 
@@ -63,18 +64,10 @@ def chain():
 BOOT = bytes(range(256)) * 85 + b"\x01\x02\x03"
 
 
-def _toc(keys, content, boot=BOOT, sign=True, entry=True) -> bytes:
-    """A TOC as the toolkit lays one out: the chain and the bootloader's content certificate,
-    then the entry table, whose HP_BOOT entry gives the bootloader's size."""
-    body = (struct.pack("<IIII", ak.CONTENT_CERT_TOKEN, ak.CERT_VERSION, 119, 0x1010F)
-            + ak.n_and_np(content.public_key()) + bytes(12) + hashlib.sha256(boot).digest()
-            + bytes(12))
-    certs = keys.certs["key1"] + keys.certs["key2"] + body + ak._sign(content, body) if sign else b"x" * 64
-    table = b"OEMTOC01" + bytes(24)
-    if entry:
-        table += struct.pack("<5I", 0x8057EA80, len(boot), 4, 0x42, 0x01000000) + b"HP_BOOT".ljust(12, b"\0")
-    toc = certs + table
-    return bytes(A.TOC_SIZE - len(toc)) + toc
+def _toc(keys, content, boot=BOOT, unsigned=(), entry=True) -> bytes:
+    """A TOC with the device config's entry and the bootloader's, signed but the ``unsigned``."""
+    entries = {"DEVICE": alif_toc.DEVICE, "HP_BOOT" if entry else "HP_APP": boot}
+    return alif_toc.build(keys.certs["key1"] + keys.certs["key2"], content, entries, unsigned=unsigned)
 
 
 class Camera:
@@ -107,7 +100,7 @@ def _status(cam: Camera) -> dict:
     return A.parse(cam.run(A.device_script("status", None)))["state"]
 
 
-def test_status_reads_the_se_and_the_tocs_bootloader_entry(chain):
+def test_status_reads_the_se_and_the_toc(chain):
     keys, content = chain
     s = _status(Camera(_toc(keys, content)))
     assert s["uid"] == "0860aa40" and s["lcs"] == 1 and s["hbk1"] == "00" * 16
@@ -119,19 +112,20 @@ def test_status_reads_the_se_and_the_tocs_bootloader_entry(chain):
         "  SE firmware       SES B4 v1.104.0 Feb 19 2025 18:30:178",
         "  life cycle        DM (1): not provisioned, debug open",
         "  HBK1              blank",
-        "  bootloader entry  signed with this project's keys (%d bytes)" % len(BOOT),
+        "  boot table        signed with this project's keys (%d bytes)" % len(BOOT),
     ]
 
 
 def test_status_says_when_the_toc_is_not_this_projects(chain):
     keys, content = chain
-    other = A.describe(_status(Camera(_toc(keys, content, sign=False))), keys)[-1]
-    assert other == ("  bootloader entry  not signed with this project's keys (the TOC does not "
-                     "carry this project's key certificates)")
+    for entry in ("HP_BOOT", "DEVICE"):
+        other = A.describe(_status(Camera(_toc(keys, content, unsigned=[entry]))), keys)[-1]
+        assert other == ("  boot table        not signed with this project's keys (the TOC's %s entry does "
+                         "not carry this project's key certificates)" % entry)
     changed = A.describe(_status(Camera(_toc(keys, content), boot=BOOT[:-1] + b"\x00")), keys)[-1]
     assert "does not name the bootloader" in changed
     assert A.describe(_status(Camera(_toc(keys, content, entry=False))), keys)[-1] == \
-        "  bootloader entry  no HP_BOOT entry in the TOC"
+        "  boot table        no HP_BOOT entry in the TOC"
     big = bytearray(_toc(keys, content))
     at = big.find(b"HP_BOOT") - 16
     struct.pack_into("<I", big, at, A.BOOT_MAX + 1)                   # past the boot partition

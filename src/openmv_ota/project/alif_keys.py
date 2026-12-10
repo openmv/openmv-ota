@@ -343,22 +343,56 @@ def _write_owner_only(path: Path, data: bytes) -> None:
         f.write(data)
 
 
+TOC_MAGIC = b"OEMTOC01"
+TOC_END = 0x80580000                  # the end of the OEM MRAM: the TOC is the last thing in it
+TOC_ENTRY = 0x20
+
+
+def toc_entries(toc: bytes) -> dict[str, int]:
+    """The entry table of a TOC that ends at TOC_END: where each entry's object (its
+    certificates, and the device config's data) starts in ``toc``, by the entry's name."""
+    at = toc.rfind(TOC_MAGIC)
+    if at < 0 or len(toc) < at + TOC_ENTRY:
+        raise ProjectError("there is no TOC in the last %d bytes of the MRAM" % len(toc))
+    head, count, size = struct.unpack_from("<HHH", toc, at + len(TOC_MAGIC))
+    out = {}
+    for i in range(count):
+        e = toc[at + head + i * size:][:TOC_ENTRY]
+        if size != TOC_ENTRY or len(e) != TOC_ENTRY:
+            raise ProjectError("the TOC's entry table is not one this openmv-ota reads")
+        name = e[20:32].rstrip(b"\0").decode("ascii", "replace")
+        out[name] = struct.unpack_from("<I", e)[0] - (TOC_END - len(toc))
+    return out
+
+
 def check_signed_toc(toc: bytes, image_sha256: bytes, keys: AlifKeys) -> None:
-    """Refuse a TOC that does not sign an image (by its SHA-256) with ``keys``: Key1 and Key2 as
-    the project keeps them, then a content certificate by the content key naming the image."""
+    """Refuse a TOC that ``keys`` do not sign whole, or whose bootloader is not the image with
+    this SHA-256. Every entry starts with Key1 and Key2 as the project keeps them, then a content
+    certificate by the content key. One entry left unsigned is enough to refuse it: a
+    provisioned SE runs signed entries only, and one it leaves out takes with it what it
+    configures (the DEVICE entry's firewall rules, without which no core reaches its memory)."""
+    entries = toc_entries(toc)
+    if "HP_BOOT" not in entries:
+        raise ProjectError("the TOC has no HP_BOOT entry")
+    certs = {name: _content_cert(toc, at, name, keys) for name, at in entries.items()}
+    if image_sha256 not in certs["HP_BOOT"]:
+        raise ProjectError("the TOC's content certificate does not name the bootloader")
+
+
+def _content_cert(toc: bytes, at: int, name: str, keys: AlifKeys) -> bytes:
+    """The signed part of the content certificate of the TOC entry whose object is at ``at``."""
     chain = keys.certs["key1"] + keys.certs["key2"]
-    at = toc.find(chain)
-    if at < 0:
-        raise ProjectError("the TOC does not carry this project's key certificates")
+    if at < 0 or toc[at:at + len(chain)] != chain:
+        raise ProjectError("the TOC's %s entry does not carry this project's key certificates" % name)
     cc = at + len(chain)
     if len(toc) < cc + 16 or struct.unpack_from("<II", toc, cc) != (CONTENT_CERT_TOKEN, CERT_VERSION):
-        raise ProjectError("the TOC has no content certificate after its key certificates")
+        raise ProjectError("the TOC's %s entry has no content certificate after its key "
+                           "certificates" % name)
     signed = struct.unpack_from("<I", toc, cc + 8)[0] * 4
     body, sig = toc[cc:cc + signed], toc[cc + signed:cc + signed + KEY_BYTES]
     content = keys.key("content")
     if (len(body) != signed or len(sig) != KEY_BYTES
             or body[16:16 + KEY_BYTES + NP_BYTES] != n_and_np(content)
             or not _verifies(content, body, sig)):
-        raise ProjectError("the TOC's content certificate is not by this project's content key")
-    if image_sha256 not in body:
-        raise ProjectError("the TOC's content certificate does not name the bootloader")
+        raise ProjectError("the TOC's %s entry is not signed by this project's content key" % name)
+    return body
