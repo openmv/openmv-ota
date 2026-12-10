@@ -39,6 +39,7 @@ OTP_ROT_HASH = 160                 # the first of the eight fuse words that hold
 ACTIVE = 0                         # the only key that ever signs (see the module doc)
 HEADER_TABLE = 0x114               # where the signed header carries the eight key hashes
 HEADER_MAGIC = b"STM2"
+HEADER_FLAGS = 0x84                # bit 0: the image is signed
 IMAGE_VERSION = 0                  # the header's anti-rollback version: 0 raises no fuse counter
 
 
@@ -205,6 +206,12 @@ def elf_entry(elf: bytes) -> int:
     if elf[:4] != b"\x7fELF" or elf[4] != 1 or elf[5] != 1:
         raise ProjectError("the bootloader ELF is not a 32-bit little-endian ELF")
     return struct.unpack_from("<I", elf, 0x18)[0]
+
+
+def is_signed(image: bytes) -> bool:
+    """Whether a bootloader image is signed for the boot ROM, whoever's key it is."""
+    return (image[:4] == HEADER_MAGIC and len(image) >= HEADER_FLAGS + 4
+            and bool(struct.unpack_from("<I", image, HEADER_FLAGS)[0] & 1))
 
 
 def check_signed(table: RomKeys, image: bytes) -> None:

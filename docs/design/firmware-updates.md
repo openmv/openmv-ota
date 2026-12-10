@@ -420,10 +420,40 @@ DFT_DISABLE and the life cycle, word 18 = 0x1FF; the debug-lock fuse untouched),
 bootloader built as the fuses say. After a power cycle the ROM ran the signed bootloader
 (its verdict in the scratch register: signature verified, which on a closed chip includes the
 table against the fuse words, burned big-endian), the bootloader the stub and the stub the
-firmware; the J-Link attached, halted the core and read memory, the bootloader having opened
-the port again (`[ota].debug = "open"`). With the hash burned the gate reads the chip as
+firmware; the J-Link attached, halted the core and read memory. With the hash burned the gate reads the chip as
 secure: the two bad stubs, written over DFU, each held the board in DFU for 30 s, and the good
 stub booted.
+
+What the ROM of that closed chip takes was measured with the good bootloader in the flash's
+second slot (0x40000), where the ROM goes when it refuses the first: a bootloader with one byte
+changed, an unsigned one and one signed whole with another table's keys were each passed over
+for it (2026-12-09; the ROM's context gives slot 2).
+
+Its debug port is open, though ST's manuals (RM0486 4.3.11, UM3451) have it shut on a closed chip
+until signed code opens it. Held in the bootloader's DFU window from a power-on, before the
+bootloader writes anything to the BSEC (BSEC_SCRATCHR0, which that code sets and only a power-on
+clears, reads 0), BSEC_DBGCR already reads 0xB4B4B400 and BSEC_AP_UNLOCK 0xB4, and J-Link halts
+the core. So `[ota].debug` does not decide it: the debug_lock fuses do (word 18, bits 22 to 25).
+
+On a board that keeps the camera's private keys in flash, `build firmware` ends the bootloader's
+own DFU partition at the key area, in the overlay's `boot_config.h`: an upload of it read the
+keys out over USB, measured on the AE3 secure node provisioned, and no longer does there.
+
+A closed N6's bootloader is written by the bootloader, over USB. With a boot ROM key table
+`build firmware` also makes that partition writable. A new bootloader starts the camera over, as on
+every board, so `flash bootloader` writes far enough to have the bootloader erase the 64 KiB block
+the keys are in; it cannot write them, being past the partition's end. What is written there runs only if the ROM accepts its
+signature. `flash bootloader --resident` downloads it to the one in the flash. When that one
+does not run the ROM finds no bootloader it accepts and comes up in its own DFU (0483:df11), as it
+does with BOOT0 held: `flash bootloader` sends it the same signed file to run from RAM, and
+downloads to that. Measured on the closed N6 secure node (2026-12-09): both ways, the second eight
+times running from a bootloader with its signature broken. J-Link does not attach while the ROM
+is in its DFU.
+
+ST's loader (OpenBootloader), which CubeProgrammer has the ROM load on an open chip, is unsigned,
+and the closed one refused it. Signed with the project's key it ran, and gave the host the whole
+flash part and the fuses over DFU. A file that does that on every camera a key signs for is
+not one to make, so `build firmware` does not sign it.
 
 On the RT1062 the bootloader is NXP's MCU flashloader as openmv_rt_bootloader keeps it,
 which the ROM boots from flash at 0x60001000, with two hooks this package adds. The package

@@ -96,6 +96,16 @@ its own -- no jumper needed. Wait for the system DFU bootloader to enumerate.
 | OPENMV_AE3 | SE-UART maintenance mode, over the board's USB-serial bridge (not the OpenMV USB port) | Alif Security Toolkit |
 | Arduino boards | — | no OpenMV bootloader to flash |
 
+### An N6 with boot ROM keys
+
+In a project with a boot ROM key table (`project keys rom create -b OPENMV_N6`), `flash
+bootloader` sends the N6's ROM the project's own signed bootloader, which then writes itself to
+the flash: a locked N6 runs nothing else. It takes `dfu-util` alone, without STM32CubeProgrammer.
+A locked N6 whose bootloader no longer starts comes up in system DFU on its own, with no jumper.
+
+Once a camera has a bootloader built this way, `--resident` replaces it over USB with no jumper
+at all. Either way the camera starts over: it makes new keys, and has to be registered again.
+
 ### The RT1062's bootloader, without the jumper
 
 On the RT1062 the bootloader the ROM boots runs from a copy in RAM, so it can rewrite its own
@@ -106,7 +116,7 @@ the camera resets into the new one. Nothing else changes, and no jumper is neede
 
 | Flag | Effect |
 |---|---|
-| `--resident` | i.MX RT only: write the project's `<board>-bootloader.bin` through the running bootloader. |
+| `--resident` | i.MX RT, and an N6 with boot ROM keys: write the project's `<board>-bootloader.bin` through the running bootloader. |
 
 ### The AE3's Security Toolkit flow
 

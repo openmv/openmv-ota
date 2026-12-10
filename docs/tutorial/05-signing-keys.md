@@ -464,8 +464,9 @@ Nothing on an open chip shows whether the burned hash is right: until a chip is 
 ROM's verdict covers only the bootloader's signature, not the fuses, and a chip closed on a
 wrong hash runs no bootloader at all. So the fuse words are exactly what ST's own provisioning
 burns: the table hash in big-endian words, as STM32CubeProgrammer's `-otp fwrite` writes the
-hash file. An N6 closed with them boots its signed bootloader.
-Locking the debug port is not a step: it is the last fuse a chip ever gets.
+hash file. An N6 closed with them boots its signed bootloader, and no other.
+Locking the debug port is not a step: it is the last fuse a chip ever gets. Until then the debug
+port of a closed N6 is open, and whoever holds the camera can read it with a probe.
 
 On the RT1062 the same three steps burn HAB's fuses, and the hash is proven before anything
 closes: HAB checks the bootloader on an open chip too, and the bootloader keeps its verdict.

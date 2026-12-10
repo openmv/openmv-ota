@@ -1089,6 +1089,69 @@ def _bootloader_dfu(project, board, bl, f, *, dfu_util, sdk_home, serial, dry_ru
     return [FlashStep("bootloader", f, int(bl["alt"]), argv)]
 
 
+def _bootloader_signed(project, board, cfg, bl, *, output, dfu_util, sdk_home, serial, resident,
+                       mpremote, enter_bootloader, dry_run) -> list[FlashStep] | None:
+    """An N6's bootloader signed for its boot ROM, written by itself: the one this build makes
+    writes its own partition over DFU (``firmware._bootloader_rewritable``). None when the
+    project's is not signed, which ST's own loader then writes (:func:`_bootloader_cubeprog`).
+
+    By hand into the ROM's DFU (the jumper), the ROM is sent this bootloader to run from RAM: a
+    closed chip runs nothing else, ST's loader included. With ``resident`` the one in the
+    camera's flash does the writing, as long as it is one of these.
+
+    A new bootloader starts the camera over, as on every board: its keys go. Here they are in a
+    flash block of their own, which the bootloader erases when a download reaches it (and the
+    partition ends before them, so it cannot write them): the file is made that long.
+
+    Not ST's loader signed with the project's key, though a closed chip would run it: that one
+    reads the flash and the fuses to whoever has the file, on every camera the key signs for."""
+    from openmv_ota.project import secure_boot
+    built = _Built(project, private=not dry_run)
+    try:
+        f = _bootloader_bin(project, output, board)
+        if not secure_boot.is_signed(f.read_bytes()):
+            if resident:
+                raise FlashError("--resident writes a bootloader signed for the %s's boot ROM: "
+                                 "`project keys rom create -b %s`, then `build firmware`"
+                                 % (board, board))
+            return None
+        f = built.take(f)
+        tool = _resolve_dfu_util(dfu_util, sdk_home, dry_run)
+        whole = f                                        # a dry run names the build's own file
+        if built.dir is not None:
+            whole = built.dir / ("%s-bootloader-partition.bin" % board)
+            whole.write_bytes(f.read_bytes().ljust(int(bl["write"], 16), b"\xff"))
+        write = FlashStep("bootloader", f, int(bl["alt"]), _no_wait(
+            dfu.download_argv(tool, cfg.usb, int(bl["alt"]), whole)))
+        usb, alt = bl["rom"]["usb"], int(bl["rom"]["alt"])
+        rom = [] if resident else [
+            FlashStep("bootloader, to run from RAM", f, alt, dfu.rom_load_argv(tool, usb, alt, f)),
+            FlashStep("run it", f, alt, dfu.rom_run_argv(tool, usb, alt))]
+        if dry_run:
+            return [*rom, write]
+        if resident:
+            _prepare(cfg.raw, serial=serial, enter_bootloader=enter_bootloader, mpremote=mpremote,
+                     dry_run=dry_run)
+        else:
+            print(bl["instructions"], file=sys.stderr)
+            _ensure_dfu(tool, usb, board)
+            runner.run(rom[0].argv)
+            runner.run(rom[1].argv, tolerate_fail=True)      # it leaves as it is told to
+        _ensure_dfu(tool, cfg.usb, board)
+        try:
+            runner.run(write.argv)
+        except FlashError as e:
+            if not resident:
+                raise
+            raise FlashError("%s -- a bootloader from before this openmv-ota does not rewrite "
+                             "itself: run it without --resident, with the jumper" % e,
+                             exit_code=1) from None
+    finally:
+        built.close()
+    history.record(project, "flash-bootloader", board=board, files=[{"file": f.name}])
+    return [*rom, write]
+
+
 def _resolve_cubeprog(sdk_home: Path | None, dry_run: bool) -> str:
     try:
         return tools.find_cubeprog(sdk_home)
@@ -1260,20 +1323,16 @@ def flash_bootloader(project: str = ".", *, board: str, output: str | None = Non
     hand (BOOT0/jumper) on a programmed camera (a virgin one is there already). So there's no
     auto-reset; we print the board's instructions and wait for the system-DFU device.
 
-    ``resident`` (RT only): write the project's bootloader (`build firmware`'s
-    ``<board>-bootloader.bin``) through the running one instead, as firmware is written -- it
-    runs from RAM, so its sector can be rewritten -- with no jumper."""
+    ``resident`` (RT, and an N6 whose project has a boot ROM key table): write the project's
+    bootloader (`build firmware`'s ``<board>-bootloader.bin``) through the running one instead,
+    as firmware is written -- it runs from RAM, so its sector can be rewritten -- with no jumper."""
     cfg = flash_config(board)
     bl = cfg.raw.get("bootloader")
     if not bl:
         raise FlashError("board %r has no bootloader to flash with this tool" % board)
-    if resident:
-        if bl["backend"] != "imx":
-            raise FlashError("--resident is for the i.MX RT boards: %s's bootloader is written "
-                             "from its ROM's DFU" % board)
-        return _imx_flash(project, imx.RESIDENT_SBL_OP, board, cfg, "flash-bootloader",
-                          output=output, sdk_home=sdk_home, dry_run=dry_run, mpremote=mpremote,
-                          serial=serial, enter_bootloader=enter_bootloader)
+    if resident and bl["backend"] not in ("imx", "cubeprog"):
+        raise FlashError("--resident is for the i.MX RT boards and the N6: %s's bootloader is "
+                         "written from its ROM's DFU" % board)
     known = _boards.load_boards().get(board)
     se = known.secure_element if known else None
     if se and se["chip"] == "soft":                  # the keys share the bootloader's sector
@@ -1281,6 +1340,17 @@ def flash_bootloader(project: str = ".", *, board: str, output: str | None = Non
               "end of the bootloader's partition. Afterwards it has a new identity: it is "
               "provisioned again by the next `flash`, and must be registered again.",
               file=sys.stderr)
+    if bl["backend"] == "cubeprog":                  # the N6: one signed for its ROM goes over DFU
+        steps = _bootloader_signed(project, board, cfg, bl, output=output, dfu_util=dfu_util,
+                                   sdk_home=sdk_home, serial=serial, resident=resident,
+                                   mpremote=mpremote, enter_bootloader=enter_bootloader,
+                                   dry_run=dry_run)
+        if steps is not None:
+            return steps
+    if resident:
+        return _imx_flash(project, imx.RESIDENT_SBL_OP, board, cfg, "flash-bootloader",
+                          output=output, sdk_home=sdk_home, dry_run=dry_run, mpremote=mpremote,
+                          serial=serial, enter_bootloader=enter_bootloader)
     backend = bl["backend"]
     if backend not in ("dfu", "cubeprog", "imx", "alif"):
         raise FlashError("bootloader flashing for %r isn't available here: %s"

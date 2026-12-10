@@ -3,6 +3,7 @@ ARM toolchain in CI)."""
 
 from __future__ import annotations
 
+import re
 import subprocess
 from pathlib import Path
 
@@ -2043,6 +2044,105 @@ def test_a_project_with_a_rom_key_table_gets_a_signed_bootloader(make_project, m
         monkeypatch.setattr(secure_boot, "sign_bootloader", boom)
         with pytest.raises(BuildError, match=match):
             fw.build_firmware(root, firmware=repo)
+
+
+# The start of each board's DFU partition table, as openmv has it (2026-12), and where it must
+# end: the boards that keep the camera's private keys in flash, after the bootloader.
+_BOOT_PARTITION = {
+    "OPENMV2": ("{ .type = PTYPE_AXI_FLASH, .region =  -1, .rdonly = 1, .start = 0x08000000, .limit = 0x08008000, .attr = 0 }, // Boot", "0x08007000"),
+    "OPENMV3": ("{ .type = PTYPE_AXI_FLASH, .region =  -1, .rdonly = 1, .start = 0x08000000, .limit = 0x08008000, .attr = 0 }, // Boot", "0x08007000"),
+    "OPENMV4": ("{ .type = PTYPE_AXI_FLASH, .region =  -1, .rdonly = 1, .start = 0x08000000, .limit = 0x08020000, .attr = 0 }, // Boot", "0x0801F000"),
+    "OPENMV4P": ("{ .type = PTYPE_AXI_FLASH, .region =  -1, .rdonly = 1, .start = 0x08000000, .limit = 0x08020000, .attr = 0 }, // Boot", "0x0801F000"),
+    "OPENMVPT": ("{ .type = PTYPE_AXI_FLASH, .region =  -1, .rdonly = 1, .start = 0x08000000, .limit = 0x08020000, .attr = 0 }, // Boot", "0x0801F000"),
+    "OPENMV_AE3": ("{ .type = PTYPE_AXI_FLASH, .region= 4, .rdonly = 1, .start = 0x80000000, .limit = 0x80020000, .attr = MEMATTR_NORMAL_RA },", "0x8001F000"),
+    "OPENMV_N6": ("{ .type = PTYPE_SPI_FLASH, .region = -1, .rdonly = 1, .start = 0x00000000, .limit = 0x00080000, .attr = 0 }, // Boot", "0x0007F000"),
+}
+
+
+def test_the_boards_that_keep_keys_in_flash_are_the_ones_checked():
+    from openmv_ota.romfs.boards import load_boards
+    assert {n for n, b in load_boards().items()
+            if b.secure_element and b.secure_element["chip"] == "soft"} == set(_BOOT_PARTITION)
+
+
+@pytest.mark.parametrize("name", _BOOT_PARTITION)
+def test_the_bootloader_does_not_give_out_the_cameras_private_keys(tmp_path, name):
+    """A DFU upload of the bootloader's partition read them out over USB, locked camera or not."""
+    entry, keys = _BOOT_PARTITION[name]
+    rest = ("  { .type = PTYPE_AXI_FLASH, .region =  -1, .rdonly = 0, .start = 0x08020000, .limit = 0x08040000, .attr = 0 },\n"
+            "  { .type = PTYPE_SPI_FLASH, .region=-1, .rdonly = 0, .start = 0x00800000, .limit = 0x02000000, .attr = 0 },\n")
+    xip = ("static const partition_t OMV_BOOT_XIP_PARTITIONS[] = {\n"
+           "  { .type = PTYPE_XIP_FLASH, .region = 0, .rdonly = 1, .start = 0x70000000, .limit = 0x78000000, .attr = 0 },\n};\n")
+    text = ("#define X 1\nstatic const partition_t OMV_BOOT_DFU_PARTITIONS[] = {\n  " + entry + "\n" + rest
+            + "};\n" + xip)
+    cfg = tmp_path / "boot_config.h"
+    cfg.write_text(text)
+    fw._bootloader_keeps_keys(name, tmp_path)
+    old = re.search(r"\.limit = (0x\w+)", entry)[1]
+    assert int(old, 16) - int(keys, 16) == 0x1000                 # exactly the key area is cut off
+    assert cfg.read_text() == text.replace(entry, entry.replace(old, keys))
+    fw._bootloader_keeps_keys(name, tmp_path)                     # a tree that already does
+    assert cfg.read_text() == text.replace(entry, entry.replace(old, keys))
+
+
+def test_the_bootloader_key_check_and_its_refusal(tmp_path):
+    fw._bootloader_keeps_keys("OPENMV4", tmp_path)                # a tree with no boot_config.h
+    cfg = tmp_path / "boot_config.h"
+    assert not cfg.exists()
+    cfg.write_text("// no table\n")
+    fw._bootloader_keeps_keys("OPENMV_RT1060", tmp_path)          # keys in a chip of their own
+    with pytest.raises(BuildError, match="OPENMV4: no DFU partitions in boot_config.h"):
+        fw._bootloader_keeps_keys("OPENMV4", tmp_path)
+
+
+def test_an_ota_build_hands_the_bootloader_its_partitions(make_project, monkeypatch):
+    """The copy of the board directory make is given has them, and the tree's own does not."""
+    fake = _fake_make(["bin/firmware.bin"])
+    monkeypatch.setattr(fw, "_ensure_mpy_cross", lambda repo: None)
+    root, repo, _app = make_project(boards=("OPENMV_N6",), ota=True)
+    seen = []
+
+    def spy(repo_, args):
+        for a in args:
+            if a.startswith("OMV_BOARD_CONFIG_DIR="):
+                seen.append((Path(a.split("=", 1)[1]) / "boot_config.h").read_text())
+        return fake(repo_, args)
+    monkeypatch.setattr(fw, "_run_make", spy)
+    fw.build_firmware(root, firmware=repo)
+    assert seen and all(".rdonly = 1, .start = 0x00000000, .limit = 0x0007F000" in t for t in seen)
+    assert ".limit = 0x00080000" in (Path(repo) / "boards" / "OPENMV_N6" / "boot_config.h").read_text()
+
+
+def test_a_rom_signed_bootloader_takes_a_new_one_over_dfu(tmp_path, make_project):
+    """Its own DFU partition is writable; the mapped view of the flash, and the tree, are left
+    alone. Without a table nothing changes."""
+    from types import SimpleNamespace
+
+    from openmv_ota.project import secure_boot
+    root, repo, _app = make_project(ota=True)
+    p = SimpleNamespace(root=root)
+    tree = repo / "boards" / "OPENMV_N6" / "boot_config.h"
+    cfg = tmp_path / "boot_config.h"
+    before = tree.read_text()
+    cfg.write_text(before)
+    fw._bootloader_rewritable(p, "OPENMV_N6", tmp_path)
+    fw._bootloader_rewritable(p, "OPENMV_RT1060", tmp_path)                # HAB's table, not this one
+    assert cfg.read_text() == before
+
+    secure_boot.create(root, "OPENMV_N6")
+    fw._bootloader_rewritable(p, "OPENMV_N6", tmp_path)
+    assert cfg.read_text() == before.replace(".rdonly = 1, .start = 0x00000000", ".rdonly = 0, .start = 0x00000000")
+    assert cfg.read_text().count(".rdonly = 1") == 1                       # the mapped view's
+    assert tree.read_text() == before
+
+    for text in (cfg.read_text(),                                          # already writable
+                 before.replace(".rdonly = 1, .start = 0x00000000", ".start = 0x00000000, .rdonly = 1"), ""):
+        cfg.write_text(text)
+        with pytest.raises(BuildError, match="OPENMV_N6: boot_config.h has no read-only DFU partition"):
+            fw._bootloader_rewritable(p, "OPENMV_N6", tmp_path)
+    secure_boot.table_path(root, "OPENMV_N6").write_text("{")
+    with pytest.raises(BuildError, match="OPENMV_N6: "):
+        fw._bootloader_rewritable(p, "OPENMV_N6", tmp_path)
 
 
 # --- AE3: the TOC signed with the project's Alif keys -----------------------------------------

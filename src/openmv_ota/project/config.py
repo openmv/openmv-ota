@@ -55,10 +55,10 @@ class OtaConfig:
     # board whose stub can read them. "always": every board does, fuses or not -- for a bench
     # that cannot burn them.
     secure_boot: str = "fuses"
-    # Debug on a closed chip. "closed": as the chip's maker leaves it -- a closed N6 boots with
-    # its debug port shut. "open": the bootloader opens it again on every boot, for bringing a
-    # closed chip up with a probe still attached; the chip's debug-lock fuse, the last step of
-    # a lockdown, overrides it.
+    # Debug on a closed chip. "closed": as the chip leaves it, which on a closed N6 is OPEN,
+    # whatever ST's manuals say: only its debug-lock fuse, the last step of a lockdown, shuts
+    # it. "open": the bootloader opens it on every boot, should a chip ever shut it; the fuse
+    # overrides that too.
     debug: str = "closed"
     # PLATFORM MODE. A fleet whose cameras are built with product_id 0 can move them
     # between product lines, so their images cannot be ordered by a per-product version
@@ -282,9 +282,9 @@ def render_config(
             "#                           roots, as they do by themselves on a chip with a secure\n"
             "#                           boot key. For testing that path on a chip without one.\n"
             "\n"
-            "# debug = \"open\"          # a closed N6 boots with its debug port shut; \"open\" has\n"
-            "#                           the bootloader open it again, for bring-up with a probe.\n"
-            "#                           The chip's debug-lock fuse overrides it.\n"
+            "# debug = \"open\"          # have the bootloader open a closed N6's debug port on every\n"
+            "#                           boot. Leaving it out does not shut the port: only the\n"
+            "#                           chip's debug-lock fuse does, and that overrides this.\n"
             "\n"
             "# platform = true         # you build for cameras whose product_id is 0, so they can\n"
             "#                           be moved between product lines. Their images are ordered\n"

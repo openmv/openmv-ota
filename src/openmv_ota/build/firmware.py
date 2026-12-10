@@ -290,6 +290,8 @@ def _build_one(p, repo: Path, name: str, out_dir: Path, *, jobs, incremental,
             overlay = _board_overlay(repo, name, tmp)
             if overlay is not None:
                 _bootloader_checks_stub(p, repo, name, overlay, tmp, jobs)
+                _bootloader_keeps_keys(name, overlay)
+                _bootloader_rewritable(p, name, overlay)
                 build_args.append("OMV_BOARD_CONFIG_DIR=%s/" % overlay.as_posix())
                 genlink = _gen_linker_for_overlay(repo, tmp)
                 if genlink is not None:
@@ -538,7 +540,8 @@ def _board_manifest(repo: Path, name: str, tmp: Path) -> Path:
 
 def _board_overlay(repo: Path, name: str, tmp: Path) -> Path | None:
     """A copy of ``boards/<name>/`` under ``tmp`` with the imlib features this board's OTA
-    firmware drops turned off, or None when it drops nothing.
+    firmware drops turned off, for the build to change what else it must there
+    (:func:`_bootloader_keeps_keys`), or None when it changes nothing.
 
     An OTA firmware carries what a stock one does not -- the frozen boot.py, the recovery
     installer, mbedtls PEM parsing -- and on a board with no room for it (the OpenMV Cam
@@ -552,7 +555,8 @@ def _board_overlay(repo: Path, name: str, tmp: Path) -> Path | None:
     error and not a NameError in the field."""
     board = get_board(name)
     drops, stub = board.ota_firmware_drops, board.stub
-    if not drops and stub is None and not board.ota_firmware_small_tflm:
+    if (not drops and stub is None and not board.ota_firmware_small_tflm
+            and _keys_in_flash(name) is None):
         return None
     src = repo / "boards" / name
     overlay = tmp / "board"
@@ -595,6 +599,66 @@ def _board_overlay(repo: Path, name: str, tmp: Path) -> Path | None:
                              "firmware disagree" % (name, define), exit_code=2)
     cfg.write_text(text, encoding="utf-8")
     return overlay
+
+
+_FLASH_MAP = 0x70000000        # where the N6 maps its flash part: the DFU partitions are offsets in it
+_DFU_TABLE = re.compile(r"OMV_BOOT_DFU_PARTITIONS\[\]\s*=\s*\{.*?\n\};", re.S)
+_DFU_RANGE = re.compile(r"(\.start\s*=\s*)(0x[0-9A-Fa-f]+)(\s*,\s*\.limit\s*=\s*)(0x[0-9A-Fa-f]+)")
+
+
+def _keys_in_flash(name: str) -> int | None:
+    """Where a board that keeps the camera's private keys in its own flash has them."""
+    se = get_board(name).secure_element
+    return se["key_area"] if se and se["chip"] == "soft" else None
+
+
+def _bootloader_keeps_keys(name: str, overlay: Path) -> None:
+    """Have the bootloader this build makes not read the camera's private keys out over USB.
+
+    A DFU upload of a partition gives the host whatever is in it, with no probe and nothing to
+    unlock, and on a board that keeps its keys in flash they are the last 4 KiB of the
+    bootloader's own: end that partition where they begin. The firmware tree is not edited: the
+    partitions are in the overlay's ``boot_config.h``."""
+    key_area = _keys_in_flash(name)
+    cfg = overlay / "boot_config.h"
+    if key_area is None or not cfg.is_file():        # (a tree from before the bootloader had one)
+        return
+    text = cfg.read_text(encoding="utf-8")
+    table = _DFU_TABLE.search(text)
+    if table is None:
+        raise BuildError("%s: no DFU partitions in boot_config.h: whether the bootloader gives out "
+                         "the camera's private keys over USB cannot be told" % name, exit_code=2)
+
+    def end_at_the_keys(m):
+        start, limit = int(m[2], 16), int(m[4], 16)
+        for at in (key_area, key_area - _FLASH_MAP):
+            if start <= at < limit:
+                return "%s%s%s0x%08X" % (m[1], m[2], m[3], at)
+        return m[0]
+    cfg.write_text(text[:table.start()] + _DFU_RANGE.sub(end_at_the_keys, table[0])
+                   + text[table.end():], encoding="utf-8")
+
+
+def _bootloader_rewritable(p, name: str, overlay: Path) -> None:
+    """On a board whose project has a boot ROM key table, have the bootloader this build makes
+    take a new one over DFU. Only then: the ROM of a closed chip runs one the table signs and
+    nothing else, so what is written there is checked before it runs. It runs from RAM, so it
+    can be written under itself. (Its partition ends before the camera's keys:
+    :func:`_bootloader_keeps_keys`.)"""
+    from openmv_ota.project import secure_boot
+    try:
+        if name not in secure_boot.SCHEMES or secure_boot.read(p.root, name) is None:
+            return
+    except ProjectError as e:
+        raise BuildError("%s: %s" % (name, e)) from None
+    cfg = overlay / "boot_config.h"
+    text, n = re.subn(r"(\.rdonly\s*=\s*)1(\s*,\s*\.start\s*=\s*0x0+\s*,)", r"\g<1>0\2",
+                      cfg.read_text(encoding="utf-8"))
+    if n != 1:
+        raise BuildError("%s: boot_config.h has no read-only DFU partition at the start of the flash: "
+                         "the firmware tree's bootloader is not the one this openmv-ota knows how to "
+                         "update over USB" % name, exit_code=2)
+    cfg.write_text(text, encoding="utf-8")
 
 
 def _sign_bootloader_for_rom(p, repo: Path, name: str, out_dir: Path, key_passphrase_file) -> None:

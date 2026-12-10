@@ -6,6 +6,14 @@ follow [Semantic Versioning](https://semver.org/spec/v2.0.0.html).
 
 ## [Unreleased]
 
+### Security
+
+- **A camera's private keys could be read over USB.** On the boards that keep them in flash (the
+  M4, M7, H7, H7 Plus, Pure Thermal, N6 and AE3) they follow the bootloader in its own DFU
+  partition, and an upload of that partition gave them out, on a locked camera too. (The N6's are
+  sealed to its chip; the rest are not.) The bootloader an OTA build makes ends the partition
+  where the keys begin. A camera has it once `flash bootloader` has written it one.
+
 ### Added
 
 - **The AE3's bootloader can be signed for its Secure Enclave: `project keys rom` on
@@ -81,12 +89,20 @@ follow [Semantic Versioning](https://semver.org/spec/v2.0.0.html).
   only with `--confirm` and the camera's id. The hash goes in as ST's own provisioning burns
   it (big-endian words, as STM32CubeProgrammer's `-otp fwrite` writes the hash file): nothing
   on an open chip shows a wrong hash, and a chip closed on one never boots again. On the N6
-  secure node a chip closed this way boots the signed chain, refuses a stub with a flipped
-  signature or code byte, and opens its debug port again under `[ota].debug = "open"`.
+  secure node a chip closed this way boots the signed chain, and refuses a bootloader that is
+  altered, unsigned or signed with another table's keys, and a stub with a flipped signature or
+  code byte. Its debug port stays open: only the chip's debug-lock fuse shuts it, and no step
+  burns that.
 
-- **`[ota].debug = "open"`.** A locked N6 boots with its debug port shut; with `"open"` the
-  bootloader opens it again on every boot, for bringing a locked chip up with a probe. The
-  chip's debug-lock fuse overrides it.
+- **A closed N6 can be given a bootloader over USB.** `flash bootloader` had the boot ROM load
+  ST's own loader, which is not signed and a closed chip refuses. With a boot ROM key table the
+  ROM is sent the project's bootloader instead, to run from RAM, and that writes itself to the
+  flash. With `--resident` the one in the camera does, with no jumper. The bootloader of such a
+  build takes a download to its own DFU partition. The camera's keys go with the old bootloader,
+  as on the other boards.
+
+- **`[ota].debug = "open"`.** The bootloader opens a closed N6's debug port on every boot. On the
+  N6 secure node the boot ROM leaves it open already, so leaving this out does not shut it.
 
 - **On an RT1062 with a secure boot key, the bootloader runs only a stub sealed under the
   project's roots, and answers only what flashing takes.** `build firmware` links the RT's

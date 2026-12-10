@@ -20,12 +20,10 @@ file's own history has the longer design notes behind each line.
   the stub (N6, RT1062, AE3), the ROM keys and signed bootloaders (`project keys rom`), and
   `flash lockdown` (N6, RT1062; on the AE3 it only reads); the three secure nodes are closed and
   boot the signed chain. Left:
-  - Debug shut on the N6 and the RT1062 (provisioning the AE3 shuts its own): the N6's bootloader
-    without `[ota].debug = "open"`, then the N6's debug-lock and RMA password fuses and the
-    RT1062's JTAG fuses, each permanent.
+  - Debug shut on the N6 and the RT1062 (provisioning the AE3 shuts its own): the N6's debug-lock
+    and RMA password fuses and the RT1062's JTAG fuses, each permanent.
   - The ways into a closed camera that are not the debug port, before it is handed to a red team:
-    the bootloader's DFU reads flash back over USB (on the AE3, the camera's private keys with
-    it); the REPL and the IDE's protocol over USB; the `/flash` drive; and the AE3's SE-UART,
+    the bootloader's DFU reads flash back over USB (the keys aside); the REPL and the IDE's protocol over USB; the `/flash` drive; and the AE3's SE-UART,
     where an image sent with another image's signature is refused only once it is written.
   - `flash lockdown` provisioning an AE3. The secure node's was done with a script of its own.
 

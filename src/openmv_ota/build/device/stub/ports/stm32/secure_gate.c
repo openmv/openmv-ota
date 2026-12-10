@@ -37,10 +37,10 @@ void port_boot_note(void) {
     BSEC->SCRATCHRx[0] = BOOT_NOTE_TAG | (*(volatile uint32_t *) ROM_AUTH_STATUS & 0xFFFFU);
 }
 
-// Debug stays open on a closed chip ([ota].debug = "open"): the boot ROM closes it there and
-// leaves the decision to signed code, which may reopen it once per power cycle (RM0486 4.3.11;
-// these are the values the ROM itself writes on a chip it leaves open). Burning the debug_lock
-// fuse makes both writes do nothing.
+// Debug stays open on a closed chip ([ota].debug = "open"). RM0486 4.3.11 has the boot ROM leave
+// it shut there, for signed code to open once per power cycle; on the N6 secure node the ROM
+// leaves these same values behind, so debug is open before this runs. Burning the debug_lock
+// fuse is what shuts it, and makes both writes do nothing.
 void port_debug_open(void) {
     LL_APB4_GRP2_EnableClock(LL_APB4_GRP2_PERIPH_BSEC);
     BSEC->DBGCR = 0xB4B4B400U;
