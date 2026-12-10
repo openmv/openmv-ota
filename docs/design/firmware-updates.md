@@ -510,6 +510,12 @@ left 0x4F4D4C05: it booted the signed stub, which booted the signed slot; with o
 stub flipped (an interrupt vector at 0x200, inside the signed image) it held in DFU, 45 s and
 counting against its usual 1.5 s window, until the good stub went back over that DFU.
 
+The stub's gate, on the same node with no slot that verifies (slot B's app body damaged, slot A
+blank) and the flash unchanged between boots: under the bootloader that leaves 0x4F4D4C01 the
+stub ran the installed firmware (boot journal reason 5), and under the bench build it booted
+nothing and logged the refusal (reason 6, event 0x400). The bootloader's DFU window comes first
+on every power-on, so a camera that refuses this way is still recovered over USB.
+
 The TOC also names the HP and HE images, as `deferred` entries: the SE skips them at boot and
 the firmware starts the HE core by address (`se_services_boot_cpu`), not through its entry, so
 an image the stub installs is never checked against the TOC's hash of the factory one.
