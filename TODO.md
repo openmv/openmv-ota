@@ -21,9 +21,7 @@ file's own history has the longer design notes behind each line.
   `flash lockdown` (N6, RT1062; on the AE3 it only reads); the three secure nodes are closed and
   boot the signed chain. Left:
   - Debug shut on the N6 and the RT1062 (provisioning the AE3 shuts its own): the N6's debug-lock
-    and RMA password fuses and the RT1062's JTAG fuses, each permanent. Before the N6's, its
-    bootloader written to the closed chip over USB (ST's loader, signed): nothing but a probe has
-    written it there yet.
+    and RMA password fuses and the RT1062's JTAG fuses, each permanent.
   - The ways into a closed camera that are not the debug port, before it is handed to a red team:
     the bootloader's DFU reads flash back over USB (on the AE3, the camera's private keys with
     it); the REPL and the IDE's protocol over USB; the `/flash` drive; and the AE3's SE-UART,

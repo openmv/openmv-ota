@@ -435,6 +435,22 @@ bootloader writes anything to the BSEC (BSEC_SCRATCHR0, which that code sets and
 clears, reads 0), BSEC_DBGCR already reads 0xB4B4B400 and BSEC_AP_UNLOCK 0xB4, and J-Link halts
 the core. So `[ota].debug` does not decide it: the debug_lock fuses do (word 18, bits 22 to 25).
 
+A closed N6's bootloader is written by the bootloader, over USB. With a boot ROM key table
+`build firmware` makes the bootloader's own DFU partition writable, in the overlay's
+`boot_config.h`, and ends it at the key area, so that a download does not reach the camera's
+keys and an upload does not read them. What is written there runs only if the ROM accepts its
+signature. `flash bootloader --resident` downloads it to the one in the flash. When that one
+does not run the ROM finds no bootloader it accepts and comes up in its own DFU (0483:df11), as it
+does with BOOT0 held: `flash bootloader` sends it the same signed file to run from RAM, and
+downloads to that. Measured on the closed N6 secure node (2026-12-09): both ways, the second eight
+times running from a bootloader with its signature broken. J-Link does not attach while the ROM
+is in its DFU.
+
+ST's loader (OpenBootloader), which CubeProgrammer has the ROM load on an open chip, is unsigned,
+and the closed one refused it. Signed with the project's key it ran, and gave the host the whole
+flash part and the fuses over DFU. A file that does that on every camera a key signs for is
+not one to make, so `build firmware` does not sign it.
+
 On the RT1062 the bootloader is NXP's MCU flashloader as openmv_rt_bootloader keeps it,
 which the ROM boots from flash at 0x60001000, with two hooks this package adds. The package
 carries it as one relocatable object (`data/flashloaders/OPENMV_RT1060/flashloader.o`) and its

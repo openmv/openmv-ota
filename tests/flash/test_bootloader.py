@@ -181,6 +181,9 @@ def test_n6_signed_bootloader_resident_needs_no_jumper(n6_signed, capsys, monkey
     monkeypatch.setattr(fl.runner, "run", lambda argv, **k: (_ for _ in ()).throw(FlashError("flashing failed")))
     with pytest.raises(FlashError, match="flashing failed -- .* does not rewrite itself: run it without --resident"):
         fl.flash_bootloader(str(root), board="OPENMV_N6", resident=True)
+    # ...which one the ROM was sent never is
+    monkeypatch.setattr(fl.runner, "run", lambda argv, **k: None if "0483:df11" in argv
+                        else (_ for _ in ()).throw(FlashError("flashing failed")))
     with pytest.raises(FlashError, match="^flashing failed$"):
         fl.flash_bootloader(str(root), board="OPENMV_N6")
 
