@@ -518,8 +518,8 @@ on every power-on, so a camera that refuses this way is still recovered over USB
 
 What a provisioned SE does with the rest of the TOC (Alif's toolkit guide, v1.112): secure boot
 is mandatory, with an error for an entry that is not signed, and the chip's firewall is on, so
-that a core reaches only the memory and peripherals the TOC's DEVICE entry opens. openmv's AE3 device config opens nothing, which
-makes no difference before provisioning. So with the project's keys `build firmware` signs the
+that a core reaches only the memory and peripherals the TOC's DEVICE entry opens. openmv's AE3
+device config opens nothing, which makes no difference before provisioning. So with the project's keys `build firmware` signs the
 DEVICE entry as well, with the rules Alif ships (every master, all of the SRAMs and peripherals:
 what a chip that is not provisioned allows), and leaves out the HP and HE images' `deferred`
 entries: the SE skips those, the firmware starts the HE core by address
@@ -527,7 +527,15 @@ entries: the SE skips those, the firmware starts the HE core by address
 node (2026-12-09, DM): the SE listed the unsigned DEVICE entry as skipped (`s`) and the signed
 one as verified (`V`), with regions in firewall components 4, 5, 11 and 12 that the stock TOC
 does not set up; under them the camera booted, and its sensor's DMA, Wi-Fi, flash and HE core
-worked. That a provisioned chip runs on these rules is not measured.
+worked.
+
+Provisioned (2026-12-09, SE firmware 1.112, HBK1 the node's own), the same node runs on those
+rules, the HE core still starts by address, and the bootloader leaves 0x4F4D4C05 for the stub. A
+TOC signed whole with another root's keys, one whose bootloader entry is not signed, and one
+whose bootloader signature is damaged each booted nothing; a stub one bit different held the
+bootloader in DFU. J-Link, which attached before, finds the debug port and no core behind it. A
+debug request signed with the node's keys over the SE's challenge opens it until the next reset;
+one with a damaged signature does not.
 
 The way back from a TOC that does not boot is the SE-UART, where the board then comes up, and
 there a provisioned SE takes only signed writes. So `build firmware` leaves a signature beside
@@ -538,7 +546,16 @@ measured on the secure node: with the TOC's bootloader signature damaged the boa
 SE-UART, `flash bootloader` (but for its update of the SE firmware, left out) wrote all three,
 and the board booted; with one image's signature altered the SE refused that image. The toolkit
 exits 0 on that refusal, and 1 on the write that went well (the board boots, and its bootloader
-takes the USB port from the SE-UART), so the flash reads what it printed.
+takes the USB port from the SE-UART), so the flash reads what it printed. SE firmware 1.112 does
+not answer at the 55000 baud the toolkit opens the port at, so a run it never answered is tried
+again at 57600.
+
+Provisioned, the node took the three signed images the same way. An unsigned write is refused
+before any of it is written (`ISP_NOT_ALLOWED`). A write with a signature that is the project's
+but another image's is refused after: the bytes are in the MRAM by then. What boots is checked
+from there on, so it does not run as the bootloader or the stub. The write blanks the key area,
+and a closed stub boots nothing it cannot verify, so a provisioned camera's app does not start
+again until `flash factory` writes it one.
 
 ## Stub algorithm
 
