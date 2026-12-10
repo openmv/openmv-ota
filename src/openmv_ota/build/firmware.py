@@ -305,6 +305,7 @@ def _build_one(p, repo: Path, name: str, out_dir: Path, *, jobs, incremental,
             if toc_config is not None:
                 build_args.append("ALIF_TOC_CONFIG=%s" % toc_config.as_posix())
                 toc_signer = _alif_toc_signer(p, repo, name, key_passphrase_file)
+                _alif_open_firewall(name, toc_signer, overlay or repo / "boards" / name, toc_config)
         if ota:
             carried = carry.apply(repo)
         digest = _inputs_digest(tmp, build_args, [cmod, kmod, xmod, wmod] + [f for _, f in carried])
@@ -622,9 +623,14 @@ def _sign_bootloader_for_rom(p, repo: Path, name: str, out_dir: Path, key_passph
 
 def _alif_signed_toc_config(p, repo: Path, name: str, overlay: Path | None, tmp: Path) -> Path | None:
     """On an Alif board whose project has secure boot keys (``project keys rom create``), the
-    firmware tree's TOC config with the bootloader's entry signed, written under ``tmp`` for
+    firmware tree's TOC config with every entry the SE takes signed, written under ``tmp`` for
     ``ALIF_TOC_CONFIG``; None otherwise. The tree keeps the config in the board directory (the
-    overlay's copy, when there is one), or, before that, in ``ports/alif``."""
+    overlay's copy, when there is one), or, before that, in ``ports/alif``.
+
+    A provisioned SE runs signed entries only, so the DEVICE entry is signed as the bootloader's
+    is: its firewall rules are what lets the cores reach their memory there. The ``deferred``
+    entries are left out: the SE skips them, the firmware starts the HE core by address, and an
+    update replaces the images they name, which no signature in the TOC can follow."""
     from openmv_ota.project import alif_keys
     if not alif_keys.is_alif_board(name):
         return None
@@ -642,10 +648,11 @@ def _alif_signed_toc_config(p, repo: Path, name: str, overlay: Path | None, tmp:
                          "the TOC the SE boots cannot be signed" % (name, name), exit_code=2)
     try:
         cfg = json.loads(src.read_text(encoding="utf-8"))
-        boot = cfg["HP_BOOT"]
-        boot["signed"] = True
-    except (OSError, ValueError, KeyError, TypeError) as e:
-        raise BuildError("%s: %s has no HP_BOOT entry to sign (%s)" % (name, src, e),
+        cfg = {k: {**e, "signed": True} for k, e in cfg.items()
+               if "deferred" not in e.get("flags", ())}
+        cfg["DEVICE"]["binary"], cfg["HP_BOOT"]
+    except (OSError, ValueError, KeyError, TypeError, AttributeError) as e:
+        raise BuildError("%s: %s has no DEVICE and HP_BOOT entries to sign (%s)" % (name, src, e),
                          exit_code=2) from None
     out = tmp / "alif_cfg.json"
     out.write_text(json.dumps(cfg, indent=2) + "\n", encoding="utf-8")
@@ -667,6 +674,43 @@ def _alif_toc_signer(p, repo: Path, name: str, key_passphrase_file) -> Path:
     except ProjectError as e:
         shutil.rmtree(work, ignore_errors=True)
         raise BuildError("%s: %s" % (name, e)) from None
+
+
+def _alif_open_firewall(name: str, toolkit: Path, board_dir: Path, toc_config: Path) -> None:
+    """Give the TOC's device config the firewall rules a provisioned chip runs on.
+
+    Once the SE is provisioned the chip's firewall is on and closed, and a core reaches only what
+    the TOC's DEVICE entry opens; openmv's AE3 config opens nothing, which nobody notices on a
+    chip that is not provisioned. The rules are the ones Alif ships for this (the toolkit's
+    ``app-device-config.json``: every master, all of the SRAMs and peripherals), which is what
+    a chip that is not provisioned allows; the SE's own regions stay its own. Written into the
+    private toolkit copy ``toolkit``. A board directory with a device config of its own (the
+    firmware's TOC rule takes that one) must have rules in it."""
+    configs = toolkit / "build" / "config"
+    default, own = configs / "app-device-config.json", board_dir / "app-device-config.json"
+    try:
+        if own.exists():
+            if not _firewall_rules(json.loads(own.read_text(encoding="utf-8"))):
+                raise BuildError("%s: %s has no firewall rules: a camera provisioned with it could "
+                                 "not reach its own memory" % (name, own), exit_code=2)
+            return
+        target = configs / json.loads(toc_config.read_text(encoding="utf-8"))["DEVICE"]["binary"]
+        device = json.loads(target.read_text(encoding="utf-8"))
+        if _firewall_rules(device):
+            return
+        opened = json.loads(default.read_text(encoding="utf-8"))
+        if not _firewall_rules(opened):
+            raise ValueError("%s has no firewall rules" % default.name)
+        device["firewall"] = opened["firewall"]
+        target.write_text(json.dumps(device, indent=2) + "\n", encoding="utf-8")
+    except (OSError, ValueError, KeyError, TypeError, AttributeError) as e:
+        raise BuildError("%s: no firewall rules for the TOC's device config: %s" % (name, e),
+                         exit_code=2) from None
+
+
+def _firewall_rules(device: dict) -> list:
+    """The firewall components an Alif device config sets up."""
+    return device.get("firewall", {}).get("firewall_components", [])
 
 
 def _check_alif_signed_toc(p, name: str, out_dir: Path) -> None:
