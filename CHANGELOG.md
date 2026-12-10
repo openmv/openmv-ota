@@ -6,6 +6,14 @@ follow [Semantic Versioning](https://semver.org/spec/v2.0.0.html).
 
 ## [Unreleased]
 
+### Security
+
+- **A camera's private keys could be read over USB.** On the boards that keep them in flash (the
+  M4, M7, H7, H7 Plus, Pure Thermal, N6 and AE3) they follow the bootloader in its own DFU
+  partition, and an upload of that partition gave them out, on a locked camera too. (The N6's are
+  sealed to its chip; the rest are not.) The bootloader an OTA build makes ends the partition
+  where the keys begin. A camera has it once `flash bootloader` has written it one.
+
 ### Added
 
 - **The AE3's bootloader can be signed for its Secure Enclave: `project keys rom` on
@@ -90,7 +98,7 @@ follow [Semantic Versioning](https://semver.org/spec/v2.0.0.html).
   ST's own loader, which is not signed and a closed chip refuses. With a boot ROM key table the
   ROM is sent the project's bootloader instead, to run from RAM, and that writes itself to the
   flash. With `--resident` the one in the camera does, with no jumper. The bootloader of such a
-  build takes a download to its own DFU partition, which now ends where the camera's keys begin.
+  build takes a download to its own DFU partition.
 
 - **`[ota].debug = "open"`.** The bootloader opens a closed N6's debug port on every boot. On the
   N6 secure node the boot ROM leaves it open already, so leaving this out does not shut it.
