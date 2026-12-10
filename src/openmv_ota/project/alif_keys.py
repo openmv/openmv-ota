@@ -56,6 +56,9 @@ CONTENT_CERT_TOKEN = 0x53426363       # "ccBS"
 CERT_VERSION = 0x00010000
 KEY_CERT_SIGNED = 456                 # header, N, Np, NV counter, the next key's hash
 KEY_CERT_SIZE = KEY_CERT_SIGNED + KEY_BYTES
+CONTENT_CERT_SIGNED = 476             # header, N, Np, the image's hash, load address and size
+CONTENT_CERT_FLAGS = 0x0001010F       # one image, verified where it is
+SE_MRAM_OFFSET = 0x10000000           # where the SE sees the MRAM, past where the cores do
 HBK_ID = 1                            # HBK1: the OEM's root, in the chip's OTP
 KEYS = ("rot", "sbkey", "content")
 CERTS = ("key1", "key2")
@@ -300,6 +303,35 @@ def require(root: Path, board: str) -> AlifKeys:
     return keys
 
 
+def content_key(root: Path, board: str, *, key_passphrase_file=None):
+    """The project's content key (private): what signs the TOC, and a write to the MRAM."""
+    from openmv_ota.ota.keys import load_private_key_pem
+
+    from . import passphrase as passphrase_mod
+    from .project import ProjectPaths
+
+    phrase, _ = passphrase_mod.resolve_passphrase(root, passphrase_file=key_passphrase_file)
+    pem = ProjectPaths(root).private_keys_dir / private_name(board, "content")
+    try:
+        return load_private_key_pem(pem.read_bytes(), phrase)
+    except OSError:
+        raise ProjectError("no %s: the key that signs the %s TOC" % (pem, board)) from None
+
+
+def mram_signature(keys: AlifKeys, content, data: bytes, addr: int) -> bytes:
+    """What the SE wants before it writes ``data`` to the MRAM at ``addr`` over its SE-UART: the
+    toolkit's ``<image>.sign``, which ``app-write-mram -a`` sends. Key1, Key2, and a content
+    certificate by ``content`` (the private key); a chip that is not provisioned checks them
+    when they are sent, a provisioned one writes nothing without them."""
+    body = (struct.pack("<4I", CONTENT_CERT_TOKEN, CERT_VERSION, CONTENT_CERT_SIGNED // 4,
+                        CONTENT_CERT_FLAGS)
+            + n_and_np(content.public_key()) + bytes(12) + hashlib.sha256(data).digest()
+            # no load address; and the size the way the toolkit has it, its decimal digits as hex
+            + struct.pack("<III", 0xFFFFFFFF, int(str(len(data)), 16), 0))
+    return (keys.certs["key1"] + keys.certs["key2"] + body + _sign(content, body)
+            + struct.pack("<II", addr + SE_MRAM_OFFSET, len(data)) + bytes(12))
+
+
 def toolkit_with_keys(root: Path, board: str, toolkit: Path, dest: Path, *,
                       key_passphrase_file=None) -> Path:
     """A copy of Alif's toolkit at ``dest`` that signs with this project's keys: the content
@@ -308,18 +340,8 @@ def toolkit_with_keys(root: Path, board: str, toolkit: Path, dest: Path, *,
     ships are taken out. ``dest`` is made private (0700); the caller removes it."""
     from cryptography.hazmat.primitives import serialization
 
-    from openmv_ota.ota.keys import load_private_key_pem
-
-    from . import passphrase as passphrase_mod
-    from .project import ProjectPaths
-
     keys = require(root, board)
-    phrase, _ = passphrase_mod.resolve_passphrase(root, passphrase_file=key_passphrase_file)
-    pem = ProjectPaths(root).private_keys_dir / private_name(board, "content")
-    try:
-        content = load_private_key_pem(pem.read_bytes(), phrase)
-    except OSError:
-        raise ProjectError("no %s: the key that signs the %s TOC" % (pem, board)) from None
+    content = content_key(root, board, key_passphrase_file=key_passphrase_file)
     shutil.copytree(toolkit, dest, ignore=shutil.ignore_patterns(
         ".git", "__pycache__", "*.pdf", "bin"))
     os.chmod(dest, 0o700)

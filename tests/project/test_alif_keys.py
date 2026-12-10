@@ -354,6 +354,26 @@ def test_check_signed_toc(keys, fast):
         ak.check_signed_toc(alif_toc.build(chain, fast[0], entries), digest, k)  # the root key
 
 
+def test_mram_signature_is_the_toolkits(keys):
+    """The .sign file the toolkit's app-sign-image writes: compared with two it made on the AE3
+    secure node (a 26752-byte bootloader, an 8192-byte padded TOC), which its SE took."""
+    root, k = keys
+    content = ak.content_key(root, BOARD)
+    chain = k.certs["key1"] + k.certs["key2"]
+    for size, addr, body_end, cert_end in (
+            (26752, 0x80000000, "ffffffff5267020000000000", "0000009080680000"),
+            (8192, 0x8057E000, "ffffffff9281000000000000", "00e0579000200000")):
+        data = bytes(i % 251 for i in range(size))
+        sig = ak.mram_signature(k, content, data, addr)
+        assert len(sig) == 2560 and sig.startswith(chain)
+        cert = sig[len(chain):]
+        assert struct.unpack_from("<4I", cert) == (0x53426363, 0x10000, 0x77, 0x1010F)
+        assert cert[16:420] == ak.n_and_np(k.key("content")) and cert[420:432] == bytes(12)
+        assert cert[432:464] == hashlib.sha256(data).digest() and cert[464:476].hex() == body_end
+        assert ak._verifies(k.key("content"), cert[:476], cert[476:860])
+        assert cert[860:].hex() == cert_end + "00" * 12
+
+
 def test_rom_cli_for_the_ae3(tmp_path, fast, capsys):
     root = tmp_path / "proj"
     root.mkdir()

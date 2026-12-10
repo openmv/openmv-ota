@@ -45,6 +45,14 @@ def test_argv_builders_and_images_string():
     assert w[-2:] == ["--images", images] and "--erase" not in w
 
 
+def test_signed_images_are_written_authenticated():
+    se = alif.SeUart("/dev/ttyUSB0", "AE302F80F55D5AE", "SBL")
+    w = alif.write_bootloader_argv("py", "/TK", se, "B4", "/o/b.bin 0x80000000", signed=True)
+    assert w[-4:] == ["-a", "--pad", "--images", "/o/b.bin 0x80000000"]
+    assert alif.signature_path(Path("/o/b.bin")) == Path("/o/b.bin.sign")     # where the toolkit looks
+    assert alif.padded(b"x" * 33) == b"x" * 33 + bytes(15) and alif.padded(b"x" * 32) == b"x" * 32
+
+
 def test_find_alif_toolkit_prefers_board_path_then_micropython(tmp_path):
     with pytest.raises(FlashError, match="not found"):
         tools.find_alif_toolkit(tmp_path, "tools/alif/toolkit")
@@ -138,3 +146,66 @@ def test_ae3_missing_artifact_fails_fast(tmp_path, monkeypatch):
                         lambda: [Port("/dev/ttyUSB0", 0x0403, 0x6015, None)])
     with pytest.raises(FlashError, match="OPENMV_AE3-bootloader.bin"):
         fl.flash_bootloader(str(tmp_path), board="OPENMV_AE3")
+
+
+# --- a project with Alif keys: the images are signed ----------------------------------------
+
+@pytest.fixture
+def signed_project(ae3_project, monkeypatch):
+    root, ran = ae3_project
+    out = root / "build"
+    (out / "OPENMV_AE3-bootloader.bin").write_bytes(b"B" * 33)
+    for image in ("bootloader.bin", "firmware_pad.toc", "key_area.bin"):
+        (out / ("OPENMV_AE3-%s.sign" % image)).write_bytes(b"signature of " + image.encode())
+    built.record(root, *(out / ("OPENMV_AE3-" + f) for f in (
+        "bootloader.bin", "bootloader.bin.sign", "firmware_pad.toc", "firmware_pad.toc.sign",
+        "key_area.bin.sign")))
+    monkeypatch.setattr(fl.device, "_comports", lambda: [Port("/dev/ttyUSB0", 0x0403, 0x6015, None)])
+    monkeypatch.setattr("builtins.input", lambda *a: "")
+    wrote: list = []
+
+    def run_unless(argv, said, why):
+        images = argv[argv.index("--images") + 1].split(" ")[::2]
+        wrote.append((argv, {Path(i).name: (Path(i).read_bytes(), Path(i + ".sign").read_bytes())
+                             for i in images}, said, why))
+    monkeypatch.setattr(fl.runner, "run_unless", run_unless)
+    return root, ran, wrote
+
+
+def test_ae3_signed_images_go_with_their_signatures(signed_project):
+    """Each with its signature where the toolkit reads it, the image in the whole lines it was
+    signed as; and the toolkit's output is watched, because it exits 0 on a refusal."""
+    root, ran, wrote = signed_project
+    fl.flash_bootloader(str(root), board="OPENMV_AE3")
+    assert [Path(a[1]).name for a in ran] == ["updateSystemPackage.py"]
+    [(argv, images, said, why)] = wrote
+    assert argv[1].endswith("app-write-mram.py") and "-a" in argv
+    assert images["OPENMV_AE3-bootloader.bin"] == (b"B" * 33 + bytes(15), b"signature of bootloader.bin")
+    assert images["OPENMV_AE3-key_area.bin"] == (bytes(4096), b"signature of key_area.bin")
+    assert images["OPENMV_AE3-firmware_pad.toc"][1] == b"signature of firmware_pad.toc"
+    assert said == "VERIFICATION_FAILED" and "refused the bootloader" in why
+    assert (root / "build" / "OPENMV_AE3-bootloader.bin").read_bytes() == b"B" * 33    # the build's is as it was
+
+
+def test_ae3_signed_dry_run_shows_the_signed_write(signed_project):
+    root, ran, wrote = signed_project
+    steps = fl.flash_bootloader(str(root), board="OPENMV_AE3", dry_run=True)
+    assert "-a" in steps[1].argv and ran == [] and wrote == []
+    assert (root / "build" / "OPENMV_AE3-bootloader.bin").read_bytes() == b"B" * 33
+
+
+@pytest.mark.parametrize("gone", ["bootloader.bin", "firmware_pad.toc", "key_area.bin"])
+def test_ae3_a_signature_missing_is_refused(signed_project, gone):
+    root, ran, wrote = signed_project
+    (root / "build" / ("OPENMV_AE3-%s.sign" % gone)).unlink()
+    with pytest.raises(FlashError, match="missing OPENMV_AE3-%s.sign -- run `build firmware` again" % gone):
+        fl.flash_bootloader(str(root), board="OPENMV_AE3")
+    assert ran == [] and wrote == []
+
+
+def test_ae3_a_planted_signature_is_refused(signed_project):
+    root, ran, wrote = signed_project
+    (root / "build" / "OPENMV_AE3-bootloader.bin.sign").write_bytes(b"planted")
+    with pytest.raises(FlashError, match="bootloader.bin.sign"):
+        fl.flash_bootloader(str(root), board="OPENMV_AE3")
+    assert ran == [] and wrote == []

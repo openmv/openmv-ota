@@ -3,6 +3,7 @@
 from __future__ import annotations
 
 import subprocess
+import sys
 
 import pytest
 
@@ -121,3 +122,32 @@ def test_run_quiet_is_bounded(monkeypatch, _real_run_quiet):
     monkeypatch.setattr(runner.subprocess, "run", lambda argv, **k: (_ for _ in ()).throw(
         subprocess.TimeoutExpired(argv, 1, output=None)))
     assert runner.run_quiet(["mpremote"])[0] == 124
+
+
+# --- run_unless: a tool that exits 0 on a failure it only prints ----------------------------
+
+def _tool(code: str) -> list[str]:
+    return [sys.executable, "-c", code]
+
+
+def test_run_unless_streams_and_passes(capsys):
+    runner.run_unless(_tool("print('0%\\r50%\\r100%\\nDone')"), "REFUSED", "why")
+    assert capsys.readouterr().out.split() == ["0%", "50%", "100%", "Done"]
+
+
+def test_run_unless_fails_on_what_the_tool_said_though_it_exits_0(capsys):
+    with pytest.raises(FlashError, match="^the chip refused it$"):
+        runner.run_unless(_tool("print('error= IMAGE_REFUSED\\nDone')"), "IMAGE_REFUSED", "the chip refused it")
+    assert "Done" in capsys.readouterr().out                      # shown, as it came
+    # ...split across two reads, and on stderr
+    split = ("import sys, time\nfor s in ('error= IMAGE_REF', 'USED'):\n"
+             "    sys.stderr.write(s); sys.stderr.flush(); time.sleep(0.3)")
+    with pytest.raises(FlashError, match="the chip refused it"):
+        runner.run_unless(_tool(split), "IMAGE_REFUSED", "the chip refused it")
+
+
+def test_run_unless_failures():
+    with pytest.raises(FlashError, match="exit 3"):
+        runner.run_unless(_tool("raise SystemExit(3)"), "REFUSED", "why")
+    with pytest.raises(FlashError, match="no-such-tool not found"):
+        runner.run_unless(["no-such-tool"], "REFUSED", "why")

@@ -6,6 +6,7 @@ argv the backends build without touching hardware.
 
 from __future__ import annotations
 
+import os
 import subprocess
 import sys
 
@@ -44,6 +45,27 @@ def run_quiet(argv: list[str]) -> tuple[int, str]:
         out = e.output.decode("utf-8", "replace") if isinstance(e.output, bytes) else (e.output or "")
         return 124, out + "\n(timed out after %d s)" % QUIET_TIMEOUT_S
     return p.returncode, p.stdout or ""
+
+
+def run_unless(argv: list[str], said: str, why: str) -> None:
+    """:func:`run`, for a tool that exits 0 on a failure it only prints: ``FlashError(why)`` if
+    ``said`` is in its output, which is streamed as it comes."""
+    try:
+        p = subprocess.Popen(argv, stdout=subprocess.PIPE, stderr=subprocess.STDOUT,
+                             env={**os.environ, "PYTHONUNBUFFERED": "1"})   # a Python tool's progress
+    except FileNotFoundError:
+        raise FlashError("%s not found -- is it installed?" % argv[0], exit_code=1) from None
+    heard, tail = False, b""
+    with p:
+        while chunk := p.stdout.read1(4096):
+            sys.stdout.write(chunk.decode("utf-8", "replace"))
+            sys.stdout.flush()
+            tail = tail[-len(said):] + chunk
+            heard = heard or said.encode() in tail
+    if heard:
+        raise FlashError(why, exit_code=1)
+    if p.returncode:
+        raise FlashError("flashing failed (%s): exit %d" % (argv[0], p.returncode), exit_code=1)
 
 
 def run(argv: list[str], *, tolerate_fail: bool = False) -> None:

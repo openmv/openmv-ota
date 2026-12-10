@@ -10,7 +10,9 @@ maintenance mode. The toolkit ships as Python source in the openmv firmware tree
   unplug/replug between the two steps and re-finds the port.
 * ``app-write-mram.py`` -- writes the SBL ``bootloader.bin`` to the MRAM base and the padded
   ``firmware_pad.toc`` to the TOC region (``--images "<file> <addr> ..."``). No ``--erase`` --
-  the APP mass-erase bricks the board (it's why the IDE keeps that step commented out).
+  the APP mass-erase bricks the board (it's why the IDE keeps that step commented out). With
+  ``-a`` when the build signed the images (a project with Alif keys): a provisioned SE writes
+  nothing else, and one that is not provisioned checks what it is sent.
 
 Afterwards the board re-enumerates as the OpenMV DFU bootloader (37c5:96e3); ``flash firmware``
 writes the application over DFU.
@@ -40,6 +42,29 @@ class SeUart:
     port: str
     cfg_part: str
     name: str
+
+
+# The AE3's key area (boards.json ``secure_element``), written as zeros -- MRAM's blank -- with
+# the bootloader. On the STM32 boards erasing the bootloader's sector takes the keys with it; on
+# the AE3 the Alif tools write only the bytes they're given, so the blanking is explicit.
+KEY_AREA = "key_area.bin"
+KEY_AREA_SIZE = 4096
+
+# The signature of an image, beside it: what a provisioned SE wants before it writes it.
+SIGNATURE = ".sign"
+MRAM_LINE = 16                   # the MRAM is written in whole lines
+# The toolkit prints the SE's refusal of a signed write and carries on to its "Done".
+REFUSED = "VERIFICATION_FAILED"
+
+
+def padded(data: bytes) -> bytes:
+    """``data`` as it is written, in whole lines: what its signature is over."""
+    return data + bytes(-len(data) % MRAM_LINE)
+
+
+def signature_path(image: Path) -> Path:
+    """Where the toolkit looks for an image's signature."""
+    return image.with_name(image.name + SIGNATURE)
 
 
 def _ids(spec: str) -> tuple[int, int]:
@@ -78,5 +103,7 @@ def update_system_package_argv(python3: str, toolkit: str, se: SeUart, rev: str)
 
 
 def write_bootloader_argv(python3: str, toolkit: str, se: SeUart, rev: str,
-                          images: str) -> list[str]:
-    return _script(python3, toolkit, "app-write-mram.py", se, rev, "--pad", "--images", images)
+                          images: str, signed: bool = False) -> list[str]:
+    """``signed``: every image has its signature beside it, and the SE is to check them."""
+    return _script(python3, toolkit, "app-write-mram.py", se, rev, *(["-a"] if signed else []),
+                   "--pad", "--images", images)
