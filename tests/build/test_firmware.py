@@ -2055,7 +2055,7 @@ _BOOT_PARTITION = {
     "OPENMV4P": ("{ .type = PTYPE_AXI_FLASH, .region =  -1, .rdonly = 1, .start = 0x08000000, .limit = 0x08020000, .attr = 0 }, // Boot", "0x0801F000"),
     "OPENMVPT": ("{ .type = PTYPE_AXI_FLASH, .region =  -1, .rdonly = 1, .start = 0x08000000, .limit = 0x08020000, .attr = 0 }, // Boot", "0x0801F000"),
     "OPENMV_AE3": ("{ .type = PTYPE_AXI_FLASH, .region= 4, .rdonly = 1, .start = 0x80000000, .limit = 0x80020000, .attr = MEMATTR_NORMAL_RA },", "0x8001F000"),
-    "OPENMV_N6": ("{ .type = PTYPE_SPI_FLASH, .region = -1, .rdonly = 1, .start = 0x00000000, .limit = 0x00080000, .attr = 0 }, // Boot", "0x0007F000"),
+    "OPENMV_N6": ("{ .type = PTYPE_SPI_FLASH, .region = -1, .rdonly = 1, .start = 0x00000000, .limit = 0x00080000, .attr = 0 }, // Boot", "0x00070000"),
 }
 
 
@@ -2079,7 +2079,8 @@ def test_the_bootloader_does_not_give_out_the_cameras_private_keys(tmp_path, nam
     cfg.write_text(text)
     fw._bootloader_keeps_keys(name, tmp_path)
     old = re.search(r"\.limit = (0x\w+)", entry)[1]
-    assert int(old, 16) - int(keys, 16) == 0x1000                 # exactly the key area is cut off
+    # the key area is cut off, and on the N6's flash part the rest of the block it is erased with
+    assert int(old, 16) - int(keys, 16) == (0x10000 if name == "OPENMV_N6" else 0x1000)
     assert cfg.read_text() == text.replace(entry, entry.replace(old, keys))
     fw._bootloader_keeps_keys(name, tmp_path)                     # a tree that already does
     assert cfg.read_text() == text.replace(entry, entry.replace(old, keys))
@@ -2109,7 +2110,7 @@ def test_an_ota_build_hands_the_bootloader_its_partitions(make_project, monkeypa
         return fake(repo_, args)
     monkeypatch.setattr(fw, "_run_make", spy)
     fw.build_firmware(root, firmware=repo)
-    assert seen and all(".rdonly = 1, .start = 0x00000000, .limit = 0x0007F000" in t for t in seen)
+    assert seen and all(".rdonly = 1, .start = 0x00000000, .limit = 0x00070000" in t for t in seen)
     assert ".limit = 0x00080000" in (Path(repo) / "boards" / "OPENMV_N6" / "boot_config.h").read_text()
 
 
