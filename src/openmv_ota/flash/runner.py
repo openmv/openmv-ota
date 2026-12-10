@@ -6,6 +6,7 @@ argv the backends build without touching hardware.
 
 from __future__ import annotations
 
+import os
 import subprocess
 import sys
 
@@ -44,6 +45,23 @@ def run_quiet(argv: list[str]) -> tuple[int, str]:
         out = e.output.decode("utf-8", "replace") if isinstance(e.output, bytes) else (e.output or "")
         return 124, out + "\n(timed out after %d s)" % QUIET_TIMEOUT_S
     return p.returncode, p.stdout or ""
+
+
+def run_shown(argv: list[str]) -> tuple[int, str]:
+    """Run ``argv``, streaming its output as it comes, and return ``(exit code, output)``: for a
+    tool whose exit code does not say how it went. ``FlashError`` on a missing binary."""
+    try:
+        p = subprocess.Popen(argv, stdout=subprocess.PIPE, stderr=subprocess.STDOUT,
+                             env={**os.environ, "PYTHONUNBUFFERED": "1"})   # a Python tool's progress
+    except FileNotFoundError:
+        raise FlashError("%s not found -- is it installed?" % argv[0], exit_code=1) from None
+    out = b""
+    with p:
+        while chunk := p.stdout.read1(4096):
+            sys.stdout.write(chunk.decode("utf-8", "replace"))
+            sys.stdout.flush()
+            out += chunk
+    return p.returncode, out.decode("utf-8", "replace")
 
 
 def run(argv: list[str], *, tolerate_fail: bool = False) -> None:

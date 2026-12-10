@@ -326,6 +326,8 @@ def _build_one(p, repo: Path, name: str, out_dir: Path, *, jobs, incremental,
             _sign_bootloader_for_rom(p, repo, name, out_dir, key_passphrase_file)
         if toc_signer is not None:
             _check_alif_signed_toc(p, name, out_dir)
+        outputs += _alif_signatures(p, name, out_dir, key_passphrase_file,
+                                    signed=toc_signer is not None)
         outputs += _copy_wifi_blobs(repo, name, out_dir)
         from . import stub as stub_mod                  # a stub board's firmware ships with its stub
         outputs += stub_mod.build_for_firmware(p, name, out_dir, jobs,
@@ -725,6 +727,37 @@ def _check_alif_signed_toc(p, name: str, out_dir: Path) -> None:
         alif_keys.check_signed_toc(toc, hashlib.sha256(boot).digest(), alif_keys.require(p.root, name))
     except ProjectError as e:
         raise BuildError("%s: %s" % (name, e)) from None
+
+
+def _alif_signatures(p, name: str, out_dir: Path, key_passphrase_file, *, signed: bool) -> list[Path]:
+    """The signatures ``flash bootloader`` sends an AE3's SE with the images it writes over the
+    SE-UART, one beside each (a project with Alif keys). A provisioned SE writes nothing without
+    them, and the SE-UART is the way back for a camera whose TOC no longer boots. Made here, where
+    the content key is, so that a flash needs no key. Without keys, what an earlier build left is
+    removed."""
+    from openmv_ota.flash import alif
+    from openmv_ota.flash.targets import flash_config
+    from openmv_ota.project import alif_keys
+    if not alif_keys.is_alif_board(name):
+        return []
+    images = {out_dir / ("%s-%s" % (name, i["file"])): i
+              for i in flash_config(name).raw["bootloader"]["images"]}
+    for image in images:
+        alif.signature_path(image).unlink(missing_ok=True)
+    if not signed:
+        return []
+    try:
+        keys = alif_keys.require(p.root, name)
+        content = alif_keys.content_key(p.root, name, key_passphrase_file=key_passphrase_file)
+    except ProjectError as e:
+        raise BuildError("%s: %s" % (name, e)) from None
+    out = []
+    for image, i in images.items():
+        data = bytes(alif.KEY_AREA_SIZE) if i["file"] == alif.KEY_AREA else image.read_bytes()
+        sig = alif.signature_path(image)
+        sig.write_bytes(alif_keys.mram_signature(keys, content, alif.padded(data), int(i["addr"], 16)))
+        out.append(sig)
+    return out
 
 
 def _define_int(path: Path, name: str) -> int | None:

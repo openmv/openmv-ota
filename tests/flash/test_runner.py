@@ -3,6 +3,7 @@
 from __future__ import annotations
 
 import subprocess
+import sys
 
 import pytest
 
@@ -121,3 +122,24 @@ def test_run_quiet_is_bounded(monkeypatch, _real_run_quiet):
     monkeypatch.setattr(runner.subprocess, "run", lambda argv, **k: (_ for _ in ()).throw(
         subprocess.TimeoutExpired(argv, 1, output=None)))
     assert runner.run_quiet(["mpremote"])[0] == 124
+
+
+# --- run_shown: a tool whose exit code does not say how it went -------------------------------
+
+def _tool(code: str) -> list[str]:
+    return [sys.executable, "-c", code]
+
+
+def test_run_shown_streams_and_returns_what_it_said(capsys):
+    rc, out = runner.run_shown(_tool("print('0%\\r50%\\r100%\\nDone')"))
+    assert rc == 0 and out.split() == ["0%", "50%", "100%", "Done"]
+    assert capsys.readouterr().out == out
+    code = ("import sys, time\nfor s in ('on std', 'err'):\n"
+            "    sys.stderr.write(s); sys.stderr.flush(); time.sleep(0.3)\nraise SystemExit(3)")
+    assert runner.run_shown(_tool(code)) == (3, "on stderr")
+    assert capsys.readouterr().out == "on stderr"
+
+
+def test_run_shown_missing_binary_is_a_flash_error():
+    with pytest.raises(FlashError, match="no-such-tool not found"):
+        runner.run_shown(["no-such-tool"])

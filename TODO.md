@@ -23,11 +23,10 @@ file's own history has the longer design notes behind each line.
   - The AE3 (Alif SE secure boot): its TOC is signed (`project keys rom`), with the firewall rules
     a provisioned chip needs, its SE checks it before anything is burned, `flash lockdown --step
     status` reads the SE, and the bootloader checks the stub, gated on the SE's life cycle (run
-    on the AE3 secure node, in DM). Left: `flash bootloader` on a provisioned chip, whose SE takes
-    an MRAM write over the SE-UART only with its signature (Alif's `app-write-mram -a`): the way
-    back from a bad TOC, so before any chip is provisioned; then provisioning (HBK1 and the SE
-    life cycle), which closes debug and so comes last, and with it what only a provisioned chip
-    can show: that it runs on those firewall rules, and starts the HE core by address.
+    on the AE3 secure node, in DM), and `flash bootloader` sends the signed writes a provisioned
+    SE wants. Left: provisioning (HBK1 and the SE life cycle), which closes debug and so comes
+    last, and with it what only a provisioned chip can show: that it runs on those firewall
+    rules, starts the HE core by address, and takes `flash bootloader`.
   - The debug fuses on all three, last.
 
 ## Before the hosted cloud goes live (required)

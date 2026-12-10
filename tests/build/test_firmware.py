@@ -2142,6 +2142,8 @@ def test_an_ae3_build_signs_the_toc_with_the_projects_keys(
     config whose every entry is signed and a private copy of the toolkit holding the content key
     and the firewall rules; the TOC it collects is checked against the project's keys, and the
     copy is gone when the build ends. The firmware tree's own toolkit is left as it was. The copy's path is not an input: a second build is still incremental."""
+    from openmv_ota.flash import alif
+    from openmv_ota.project import alif_keys
     root, repo, _app = make_project(ota=True, boards=("OPENMV_AE3",))
     alif_keys_for(root)
     _alif_tree(repo)
@@ -2157,6 +2159,18 @@ def test_an_ae3_build_signs_the_toc_with_the_projects_keys(
         repo / "tools/alif/toolkit/build/config/app-device-config-ae3.json").read_text()
     assert not seen["toolkit"].parent.exists()                    # the signing copy is removed
     assert "OPENMV_AE3-firmware_pad.toc" in {o.name for o in r.outputs}
+    # ...and the signature a provisioned SE wants with each image `flash bootloader` writes
+    out, keys = root / "build", alif_keys.read(root, "OPENMV_AE3")
+    content = alif_keys.content_key(root, "OPENMV_AE3")
+    for image, data, addr in (
+            ("bootloader.bin", (out / "OPENMV_AE3-bootloader.bin").read_bytes(), 0x80000000),
+            ("key_area.bin", bytes(4096), 0x8001F000),
+            ("firmware_pad.toc", (out / "OPENMV_AE3-firmware_pad.toc").read_bytes(), 0x8057E000)):
+        sig = out / ("OPENMV_AE3-%s.sign" % image)
+        assert sig in r.outputs
+        unsigned = len(sig.read_bytes()) - 20 - alif_keys.KEY_BYTES     # what comes before the RSA
+        want = alif_keys.mram_signature(keys, content, alif.padded(data), addr)
+        assert sig.read_bytes()[:unsigned] == want[:unsigned] and sig.read_bytes()[-20:] == want[-20:]
     stamp = repo / "build" / "OPENMV_AE3" / fw._INPUTS_STAMP
     first = stamp.read_text()
     fw.build_firmware(root, firmware=repo, keep_build_dir=False, incremental=True)
@@ -2268,6 +2282,36 @@ def test_the_ae3_toc_signer_and_its_refusals(tmp_path, alif_keys_for):
     with pytest.raises(BuildError, match="the key that signs the OPENMV_AE3 TOC"):
         fw._alif_toc_signer(p, repo, "OPENMV_AE3", None)
     assert set(Path(tempfile.gettempdir()).glob("openmv-ota-alif-*")) == before   # nothing left
+
+
+def test_the_ae3_image_signatures(tmp_path, alif_keys_for):
+    from types import SimpleNamespace
+
+    from openmv_ota.project import alif_keys
+    from openmv_ota.project.project import ProjectPaths
+    root, out = tmp_path / "proj", tmp_path / "out"
+    root.mkdir()
+    out.mkdir()
+    p = SimpleNamespace(root=root)
+    assert fw._alif_signatures(p, "OPENMV_N6", out, None, signed=False) == []
+    # what an earlier build signed is not left beside the images of one that did not
+    stale = out / "OPENMV_AE3-bootloader.bin.sign"
+    stale.write_bytes(b"old")
+    assert fw._alif_signatures(p, "OPENMV_AE3", out, None, signed=False) == []
+    assert not stale.exists()
+    # an image that is not a whole number of MRAM lines is signed as it is written: padded
+    keys = alif_keys_for(root)
+    (out / "OPENMV_AE3-bootloader.bin").write_bytes(b"B" * 33)
+    (out / "OPENMV_AE3-firmware_pad.toc").write_bytes(bytes(8192))
+    sigs = fw._alif_signatures(p, "OPENMV_AE3", out, None, signed=True)
+    assert sorted(s.name for s in sigs) == ["OPENMV_AE3-bootloader.bin.sign", "OPENMV_AE3-firmware_pad.toc.sign",
+                                            "OPENMV_AE3-key_area.bin.sign"]
+    import hashlib
+    assert hashlib.sha256(b"B" * 33 + bytes(15)).digest() in stale.read_bytes()
+    assert keys.certs["key1"] in stale.read_bytes()
+    ProjectPaths(root).private_keys_dir.joinpath(alif_keys.private_name("OPENMV_AE3", "content")).unlink()
+    with pytest.raises(BuildError, match="the key that signs the OPENMV_AE3 TOC"):
+        fw._alif_signatures(p, "OPENMV_AE3", out, None, signed=True)
 
 
 def test_the_ae3_signed_toc_check_wants_both_files(tmp_path, alif_keys_for):

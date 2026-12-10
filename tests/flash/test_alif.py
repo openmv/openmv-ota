@@ -45,6 +45,35 @@ def test_argv_builders_and_images_string():
     assert w[-2:] == ["--images", images] and "--erase" not in w
 
 
+def test_signed_images_are_written_authenticated():
+    se = alif.SeUart("/dev/ttyUSB0", "AE302F80F55D5AE", "SBL")
+    w = alif.write_bootloader_argv("py", "/TK", se, "B4", "/o/b.bin 0x80000000", signed=True)
+    assert w[-4:] == ["-a", "--pad", "--images", "/o/b.bin 0x80000000"]
+    assert alif.signature_path(Path("/o/b.bin")) == Path("/o/b.bin.sign")     # where the toolkit looks
+    assert alif.padded(b"x" * 33) == b"x" * 33 + bytes(15) and alif.padded(b"x" * 32) == b"x" * 32
+
+
+# What the toolkit printed on the AE3 secure node: three signed images written to a camera whose
+# TOC did not boot, then the port lost as the new one did (exit 1); and the same with the first
+# image's signature altered (the toolkit still says Done for it).
+_OK = "Verify Image\nDone\n       1.82 seconds\n"
+_REFUSED = ("Verify Image\nRX<--  length=   4 command= COMMAND_NAK            chksum= 0xc error= "
+            "ISP_IMAGE_VERIFICATION_FAILED\nDone\n       0.59 seconds\n")
+_GONE = "[ERROR] /dev/ttyUSB1 readSerial reporting disconnected\n"
+
+
+def test_check_written_reads_what_the_toolkit_said():
+    alif.check_written(0, _OK * 3, 3)
+    alif.check_written(1, _OK * 3 + _GONE, 3)                     # the repaired camera started
+    for rc, out in ((1, _OK * 2 + _GONE),                         # lost before the last image
+                    (1, _OK * 3), (1, ""), (2, "[ERROR] Command NAK\n")):
+        with pytest.raises(FlashError, match="flashing failed .app-write-mram.py.: exit %d" % rc):
+            alif.check_written(rc, out, 3)
+    for rc, tail in ((0, ""), (1, _GONE)):                        # a refusal is one however it ends
+        with pytest.raises(FlashError, match="Secure Enclave refused what was written"):
+            alif.check_written(rc, _REFUSED + _OK * 2 + tail, 3)
+
+
 def test_find_alif_toolkit_prefers_board_path_then_micropython(tmp_path):
     with pytest.raises(FlashError, match="not found"):
         tools.find_alif_toolkit(tmp_path, "tools/alif/toolkit")
@@ -60,6 +89,28 @@ def test_find_alif_toolkit_prefers_board_path_then_micropython(tmp_path):
     assert tools.find_alif_toolkit(p2, "tools/alif/toolkit") == str(mp)
 
 
+def test_the_toolkit_is_the_firmware_checkouts(tmp_path):
+    """A project is not the firmware tree: the toolkit is in the checkout it builds from."""
+    bl = {"toolkit": "tools/alif/toolkit"}
+    proj, repo = tmp_path / "proj", tmp_path / "openmv"
+    proj.mkdir()
+    with pytest.raises(FlashError, match="Alif Security Toolkit not found under .*proj "):
+        fl._alif_toolkit(str(proj), bl, dry_run=False)
+    local = proj / "openmv-ota.local.toml"
+    local.write_text('[firmware]\npath = "%s"\n[sdk]\nhome = ""\n' % repo.as_posix())
+    with pytest.raises(FlashError, match="Alif Security Toolkit not found under .*openmv "):
+        fl._alif_toolkit(str(proj), bl, dry_run=False)
+    assert fl._alif_toolkit(str(proj), bl, dry_run=True) == str(repo / "tools/alif/toolkit")
+    for where in (repo, proj):                                    # a tree named itself comes first
+        tk = where / "tools/alif/toolkit"
+        tk.mkdir(parents=True)
+        (tk / "app-write-mram.py").write_text("")
+        assert fl._alif_toolkit(str(proj), bl, dry_run=False) == str(tk)
+    local.write_text("not toml [")
+    with pytest.raises(FlashError):
+        fl._alif_toolkit(str(proj), bl, dry_run=False)
+
+
 # --- orchestration --------------------------------------------------------------------------
 
 @pytest.fixture
@@ -71,6 +122,7 @@ def ae3_project(tmp_path, monkeypatch):
     built.record(out.parent, out / "OPENMV_AE3-bootloader.bin", out / "OPENMV_AE3-firmware_pad.toc")
     ran: list = []
     monkeypatch.setattr(fl.runner, "run", lambda argv, **k: ran.append(argv))
+    monkeypatch.setattr(fl.runner, "run_shown", lambda argv: ran.append(argv) or (0, "Done\n" * 3))
     monkeypatch.setattr(fl.tools, "find_alif_toolkit", lambda project, rel: "/TK")
     monkeypatch.setattr(fl.history, "record", lambda *a, **k: None)
     return tmp_path, ran
@@ -138,3 +190,76 @@ def test_ae3_missing_artifact_fails_fast(tmp_path, monkeypatch):
                         lambda: [Port("/dev/ttyUSB0", 0x0403, 0x6015, None)])
     with pytest.raises(FlashError, match="OPENMV_AE3-bootloader.bin"):
         fl.flash_bootloader(str(tmp_path), board="OPENMV_AE3")
+
+
+# --- a project with Alif keys: the images are signed ----------------------------------------
+
+@pytest.fixture
+def signed_project(ae3_project, monkeypatch):
+    root, ran = ae3_project
+    out = root / "build"
+    (out / "OPENMV_AE3-bootloader.bin").write_bytes(b"B" * 33)
+    for image in ("bootloader.bin", "firmware_pad.toc", "key_area.bin"):
+        (out / ("OPENMV_AE3-%s.sign" % image)).write_bytes(b"signature of " + image.encode())
+    built.record(root, *(out / ("OPENMV_AE3-" + f) for f in (
+        "bootloader.bin", "bootloader.bin.sign", "firmware_pad.toc", "firmware_pad.toc.sign",
+        "key_area.bin.sign")))
+    monkeypatch.setattr(fl.device, "_comports", lambda: [Port("/dev/ttyUSB0", 0x0403, 0x6015, None)])
+    monkeypatch.setattr("builtins.input", lambda *a: "")
+    wrote: list = []
+
+    def run_shown(argv):
+        images = argv[argv.index("--images") + 1].split(" ")[::2]
+        wrote.append((argv, {Path(i).name: (Path(i).read_bytes(), Path(i + ".sign").read_bytes())
+                             for i in images}))
+        return 0, "Done\n" * 3
+    monkeypatch.setattr(fl.runner, "run_shown", run_shown)
+    return root, ran, wrote
+
+
+def test_ae3_signed_images_go_with_their_signatures(signed_project):
+    """Each with its signature where the toolkit reads it, the image in the whole lines it was
+    signed as."""
+    root, ran, wrote = signed_project
+    fl.flash_bootloader(str(root), board="OPENMV_AE3")
+    assert [Path(a[1]).name for a in ran] == ["updateSystemPackage.py"]
+    [(argv, images)] = wrote
+    assert argv[1].endswith("app-write-mram.py") and "-a" in argv
+    assert images["OPENMV_AE3-bootloader.bin"] == (b"B" * 33 + bytes(15), b"signature of bootloader.bin")
+    assert images["OPENMV_AE3-key_area.bin"] == (bytes(4096), b"signature of key_area.bin")
+    assert images["OPENMV_AE3-firmware_pad.toc"][1] == b"signature of firmware_pad.toc"
+    assert (root / "build" / "OPENMV_AE3-bootloader.bin").read_bytes() == b"B" * 33    # the build's is as it was
+
+
+def test_ae3_signed_dry_run_shows_the_signed_write(signed_project):
+    root, ran, wrote = signed_project
+    steps = fl.flash_bootloader(str(root), board="OPENMV_AE3", dry_run=True)
+    assert "-a" in steps[1].argv and ran == [] and wrote == []
+    assert (root / "build" / "OPENMV_AE3-bootloader.bin").read_bytes() == b"B" * 33
+
+
+@pytest.mark.parametrize("gone", ["bootloader.bin", "firmware_pad.toc", "key_area.bin"])
+def test_ae3_a_signature_missing_is_refused(signed_project, gone):
+    root, ran, wrote = signed_project
+    (root / "build" / ("OPENMV_AE3-%s.sign" % gone)).unlink()
+    with pytest.raises(FlashError, match="missing OPENMV_AE3-%s.sign -- run `build firmware` again" % gone):
+        fl.flash_bootloader(str(root), board="OPENMV_AE3")
+    assert ran == [] and wrote == []
+
+
+def test_ae3_a_planted_signature_is_refused(signed_project):
+    root, ran, wrote = signed_project
+    (root / "build" / "OPENMV_AE3-bootloader.bin.sign").write_bytes(b"planted")
+    with pytest.raises(FlashError, match="bootloader.bin.sign"):
+        fl.flash_bootloader(str(root), board="OPENMV_AE3")
+    assert ran == [] and wrote == []
+
+
+def test_ae3_a_refused_write_fails_the_flash(signed_project, monkeypatch):
+    root, ran, wrote = signed_project
+    monkeypatch.setattr(fl.runner, "run_shown", lambda argv: (0, _REFUSED + _OK * 2))
+    noted: list = []
+    monkeypatch.setattr(fl.history, "record", lambda *a, **k: noted.append(a))
+    with pytest.raises(FlashError, match="Secure Enclave refused what was written"):
+        fl.flash_bootloader(str(root), board="OPENMV_AE3")
+    assert noted == []                                            # and is not recorded as one

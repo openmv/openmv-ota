@@ -1121,38 +1121,58 @@ def _bootloader_cubeprog(project, board, bl, f, *, sdk_home, dry_run):
 # --- alif backend (AE3 bootloader) ----------------------------------------------------------
 
 def _alif_toolkit(project: str, bl: dict, dry_run: bool) -> str:
+    """Alif's toolkit, in the firmware checkout: ``project`` when that is what it names, else the
+    one the project builds from (its ``openmv-ota.local.toml``)."""
+    from openmv_ota.project import config as config_mod
+    from openmv_ota.project.errors import ProjectError
+    from openmv_ota.project.project import ProjectPaths
     try:
-        return tools.find_alif_toolkit(project, bl["toolkit"])
-    except FlashError:
-        if not dry_run:
-            raise
-        return str(Path(project) / bl["toolkit"])
-
-
-# The AE3's key area (boards.json ``secure_element``), written as zeros -- MRAM's blank -- with
-# the bootloader. On the STM32 boards erasing the bootloader's sector takes the keys with it; on
-# the AE3 the Alif tools write only the bytes they're given, so the blanking is explicit.
-_ALIF_KEY_AREA = "key_area.bin"
-_KEY_AREA_SIZE = 4096
+        local = config_mod.load_local(ProjectPaths(Path(project)).local)
+    except ProjectError as e:
+        raise FlashError(str(e)) from None
+    tree = Path(project) if local is None else local.firmware_path.expanduser()
+    for where in (project, tree):
+        try:
+            return tools.find_alif_toolkit(where, bl["toolkit"])
+        except FlashError:
+            if where is tree and not dry_run:
+                raise
+    return str(tree / bl["toolkit"])
 
 
 def _alif_files(board: str, bl: dict, out_dir: Path, dry_run: bool = False,
                 built=None) -> dict[str, Path]:
     """The images the Alif tools write, by name. The key area's blank is made here, but not on a
     dry run, which only shows the commands; the rest are ``build firmware``'s, each taken through
-    ``built`` (see :class:`_Built`)."""
+    ``built`` (see :class:`_Built`). An image the build signed has its signature beside it: both
+    are taken, the image in whole lines, as it was signed."""
     files = {i["file"]: out_dir / ("%s-%s" % (board, i["file"])) for i in bl["images"]}
     for name, f in files.items():
-        if name == _ALIF_KEY_AREA:
+        if name == alif.KEY_AREA:
             if dry_run:
                 continue
             f.parent.mkdir(parents=True, exist_ok=True)
-            f.write_bytes(bytes(_KEY_AREA_SIZE))
+            f.write_bytes(bytes(alif.KEY_AREA_SIZE))
         elif not f.exists():
             raise FlashError("missing %s -- run `build firmware` first" % f)
         elif built is not None:
-            files[name] = built.take(f)
+            files[name] = taken = built.take(f)
+            sig = alif.signature_path(f)
+            if sig.exists():
+                built.take(sig)
+                if taken != f:                   # a dry run's is the build's own file
+                    taken.write_bytes(alif.padded(taken.read_bytes()))
     return files
+
+
+def _alif_signed(files: dict[str, Path]) -> bool:
+    """Whether the build signed the images. All of them or none: the toolkit's ``-a`` is for the
+    whole command, and a build that leaves one out is not whole."""
+    missing = [f for f in files.values() if not alif.signature_path(f).exists()]
+    if missing and len(missing) < len(files):
+        raise FlashError("missing %s -- run `build firmware` again"
+                         % alif.signature_path(missing[0]).name)
+    return not missing
 
 
 def _alif_se_uart(bl: dict, dry_run: bool) -> alif.SeUart:
@@ -1179,19 +1199,20 @@ def _alif_flash(project: str, board: str, bl: dict, *, output: str | None,
     rev = bl["cfg_rev"]
     built = _Built(project, private=not dry_run)
     try:
-        images = alif.images_arg(bl["images"],                      # fail fast
-                                 _alif_files(board, bl, out_dir, dry_run, built))
+        files = _alif_files(board, bl, out_dir, dry_run, built)     # fail fast
+        signed = _alif_signed(files)
+        images = alif.images_arg(bl["images"], files)
         se = _alif_se_uart(bl, dry_run)
         usp = alif.update_system_package_argv(sys.executable, toolkit, se, rev)
         if not dry_run:
             runner.run(usp)
             _alif_replug(board)
             se = _alif_se_uart(bl, dry_run)      # the port may re-enumerate after the replug
-        write = alif.write_bootloader_argv(sys.executable, toolkit, se, rev, images)
+        write = alif.write_bootloader_argv(sys.executable, toolkit, se, rev, images, signed)
         steps = [alif.AlifStep("update system package", usp),
                  alif.AlifStep("write bootloader", write)]
         if not dry_run:
-            runner.run(write)
+            alif.check_written(*runner.run_shown(write), len(files))
     finally:
         built.close()
     if not dry_run:
