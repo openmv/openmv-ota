@@ -67,7 +67,7 @@ CFLAGS += -Ilib/aes
 
 # The Secure Enclave's life cycle, which the bootloader's check of the stub asks the SE for and
 # leaves for the stub (secure_gate.c, Makefile target boot_verify).
-CFLAGS += -DSTUB_SECURE_BOOT_FUSES
+CFLAGS += -DSTUB_SECURE_BOOT_FUSES -DSTUB_SECURE_BOOT_DFU
 BOOT_VERIFY_PORT_SRC := $(PORT_DIR)/secure_gate.c
 $(BUILD)/boot/secure_gate.o: CFLAGS += -DSTUB_GATE_IN_BOOTLOADER
 

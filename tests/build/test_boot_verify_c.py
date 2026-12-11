@@ -196,6 +196,59 @@ def test_the_n6_stub_config_names_the_bootloaders_dfu_request():
     assert stub_mod.boot_magic("NO_SUCH_BOARD") is None
 
 
+# A DFU upload, on the host: the harness is the bootloader's own answer and the gate.
+_UPLOAD_HARNESS_C = r"""
+#include <stdio.h>
+#include <stdlib.h>
+#include "stub.h"
+
+static int g_closed;
+bool port_secure_boot(void) { return g_closed; }
+void port_boot_note(void) { }
+uint16_t tud_dfu_upload_cb(uint8_t alt, uint16_t block, uint8_t *data, uint16_t length);
+uint16_t omv_ota_tree_upload(uint8_t alt, uint16_t block, uint8_t *data, uint16_t length) {
+    printf("read alt=%d block=%d length=%d\n", alt, block, length);
+    data[0] = 0x5A;
+    return length;
+}
+
+// <closed>: one upload of 64 bytes -> the bootloader's read of it, if any, then "<sent> <first byte>"
+int main(int argc, char **argv) {
+    uint8_t data[64] = { 0 };
+    if (argc != 2) return 2;
+    g_closed = atoi(argv[1]);
+    printf("%d ", tud_dfu_upload_cb(2, 7, data, sizeof data));
+    printf("%02x\n", data[0]);
+    return 0;
+}
+"""
+
+
+def test_a_closed_bootloader_reads_nothing_back_over_dfu(tmp_path):
+    (tmp_path / "stub_config.h").write_text(
+        _CONFIG_H + "#define STUB_SECURE_BOOT_FUSES 1\n#define STUB_BOOT_MAGIC_ADDR 0x20000000\n"
+        "#define STUB_BOOT_MAGIC_VALUE 1\n")
+    (tmp_path / "stub_keys.h").write_text(stub_mod.stub_keys_header(trust.root_keys(), PRODUCT_ID, 3))
+    (tmp_path / "harness.c").write_text(_UPLOAD_HARNESS_C)
+    # boot_verify.c's own jump is ARM code the host cannot assemble: left out, the rest as built
+    text = (COMMON / "boot_verify.c").read_text()
+    start = text.index("uint32_t omv_ota_boot_check(void) {")
+    end = text.index("\n}\n", start) + 3
+    (tmp_path / "check.c").write_text(text[:start] + text[end:])
+    exe = tmp_path / "upload"
+    subprocess.run(["gcc", "-O1", "-Wall", "-Werror", "-Dsection(x)=aligned(32)",
+                    "-U__ARM_ARCH_PROFILE", "-I", str(tmp_path), "-I", str(COMMON),
+                    "-I", str(LIB / "sha256"), "-I", str(LIB / "p256-m"),
+                    str(tmp_path / "harness.c"), str(tmp_path / "check.c"),
+                    str(LIB / "sha256" / "sha256.c"), str(LIB / "p256-m" / "p256-m.c"),
+                    "-o", str(exe)], check=True)
+
+    def upload(closed):
+        return subprocess.run([str(exe), str(closed)], check=True, capture_output=True, text=True).stdout
+    assert upload(0) == "read alt=2 block=7 length=64\n64 5a\n"     # open: the bootloader answers
+    assert upload(1) == "0 00\n"                                     # closed: it is not even asked
+
+
 # The i.MX RT bootloader's hooks (STUB_BOOT_SBL), on the host: the stub's sector is a buffer
 # the harness fills, the gate a flag it sets, and the flash map the RT1060's.
 _SBL_CONFIG_H = r"""
@@ -209,10 +262,6 @@ extern uint8_t host_flash[];
 #define STUB_FLASH_HEAD_OFFSET      0x2000
 #define STUB_XIP_BASE               0x60000000
 #define STUB_FLASH_SIZE             0x01000000
-#define STUB_FLASH_BLOCK            0x1000
-#define STUB_RECORD_ADDR            0x603FF000
-#define STUB_ROMFS_ORIGIN           0x60800000
-#define STUB_ROMFS_LENGTH           0x00800000
 """
 
 _SBL_HARNESS_C = r"""
@@ -301,6 +350,7 @@ def test_the_rt_bootloader_runs_anything_on_an_open_chip(sbl):
     assert sbl.app(b"\xff" * SECTOR, closed=False) == "run"
     assert sbl.cmd(0x09, 0x20000000, closed=False) == "allowed"     # execute
     assert sbl.cmd(0x0E, 0x06, 4, 0x10, closed=False) == "allowed"  # efuse-program-once
+    assert sbl.cmd(0x03, 0x60040000, 0x10000, closed=False) == "allowed"    # read back the stub
 
 
 @pytest.mark.parametrize("tag, params, verdict", [
@@ -316,12 +366,11 @@ def test_the_rt_bootloader_runs_anything_on_an_open_chip(sbl):
     (0x04, (0x60040000, 0x100, 1), "refused"),                    # another memory id
     (0x04, (0x60040000,), "refused"),                             # no length
     (0x02, (0xFFFFF000, 0x2000), "refused"),                      # wraps
-    (0x03, (0x60040000, 0x10000), "allowed"),                     # read back the stub
-    (0x03, (0x60050000, 0x3AF000), "allowed"),                    # ... and the install window
-    (0x03, (0x60800000, 0x800000), "allowed"),                    # ... and the romfs slots
-    (0x03, (0x60400000, 0x1000), "refused"),                      # not the filesystem
-    (0x03, (0x603FF000, 0x2000), "refused"),                      # ... nor reaching into it
-    (0x03, (0x20200000, 0x100), "refused"),                       # nor RAM
+    (0x03, (0x60040000, 0x10000), "refused"),                     # read the stub
+    (0x03, (0x60001000, 0x8000), "refused"),                      # ... the bootloader
+    (0x03, (0x60800000, 0x800000), "refused"),                    # ... the romfs slots
+    (0x03, (0x60400000, 0x1000), "refused"),                      # ... the filesystem
+    (0x03, (0x20200000, 0x100), "refused"),                       # ... RAM
     (0x05, (0x2000, 4, 0xC0000008), "allowed"),                   # the FlexSPI option word
     (0x05, (0x2000, 4, 0xF000000F), "allowed"),                   # ... the FCB's
     (0x05, (0x2000, 8, 0xC0000008), "refused"),                   # ... not a word more
@@ -355,6 +404,7 @@ _ALIF_CONFIG_H = r"""
 #include <stdint.h>
 extern uint32_t host_note;
 #define STUB_SECURE_BOOT_FUSES      1
+#define STUB_SECURE_BOOT_DFU        1
 #define STUB_BOOT_NOTE_ADDR         ((uintptr_t) &host_note)
 #define STUB_FLASH_ORIGIN           0x80020000
 #define STUB_FLASH_LENGTH           0x8000
@@ -381,10 +431,16 @@ uint32_t SERVICES_system_get_device_data(uint32_t handle, void *data, uint32_t *
     *error = (uint32_t) g_err;
     return (uint32_t) g_rc;
 }
-// boot <lcs> <rc> <error> -> "<secure> <note hex> <times asked> <up> <down>"
+// boot|dfu <lcs> <rc> <error> -> "<secure> <note hex> <times asked> <up> <down>"
 int main(int argc, char **argv) {
     if (argc != 5) return 2;
     g_lcs = atoi(argv[2]); g_rc = atoi(argv[3]); g_err = atoi(argv[4]);
+    if (!strcmp(argv[1], "dfu")) {          // an upload, with the services the bootloader's
+        alif_services_init();
+        bool refused = port_secure_boot_dfu() && port_secure_boot_dfu();
+        if (refused != port_secure_boot_dfu()) return 3;
+        g_up = g_down = 0;                  // ... which it shuts down before it jumps
+    }
     port_boot_note();
     port_debug_open();
     bool secure = port_secure_boot();
@@ -417,7 +473,8 @@ def alif_gate(tmp_path_factory):
                         str(d / "harness.c"), str(gate), "-o", str(exes[where])], check=True)
 
     def run(where, *args):
-        return subprocess.run([str(exes[where]), where, *map(str, args)], check=True,
+        exe = exes["stub" if where == "stub" else "boot"]
+        return subprocess.run([str(exe), where, *map(str, args)], check=True,
                               capture_output=True, text=True).stdout.split()
     return run
 
@@ -436,6 +493,14 @@ def test_the_ae3_bootloader_asks_the_se_once_and_leaves_the_stub_a_note(alif_gat
     want = lcs if rc == 0 and err == 0 else 0xFF
     assert note == "%08x" % (0x4F4D4C00 | want)
     assert (asked, up, down) == ("1", "1", "1")        # one question; the services down again
+
+
+@pytest.mark.parametrize("lcs, rc, secure", [(1, 0, "0"), (5, 0, "1"), (1, 3, "1")])
+def test_the_ae3_bootloader_serving_dfu_asks_with_the_services_it_has(alif_gate, lcs, rc, secure):
+    """A DFU upload asks while the bootloader's own services are up: they stay up. The jump that
+    follows has the answer, and brings nothing up again."""
+    s, note, asked, up, down = alif_gate("dfu", lcs, rc, 0)
+    assert s == secure and (asked, up, down) == ("1", "0", "0")
 
 
 @pytest.mark.parametrize("note, secure", [

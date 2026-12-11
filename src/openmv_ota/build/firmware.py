@@ -846,7 +846,10 @@ def _bootloader_checks_stub(p, repo: Path, name: str, overlay: Path, tmp: Path, 
     turns the bootloader's jump target into a call to it. The firmware tree is not edited. On a
     chip with a secure boot key the bootloader then runs only a stub sealed under the project's
     roots, and asks for DFU otherwise -- with the tree's own request, which must be the one the
-    check was written for."""
+    check was written for. It also gives out nothing over DFU there: the object answers an
+    upload, and passes it on to the bootloader's own answer, which the overlay's
+    ``boot_config.h`` renames, only on an open chip. A tree that answers some other way does not
+    link."""
     from . import stub as stub_mod
     magic = stub_mod.boot_magic(name)
     if magic is None:
@@ -878,6 +881,10 @@ def _bootloader_checks_stub(p, repo: Path, name: str, overlay: Path, tmp: Path, 
                  "// the link script includes this file more than once).\n"
                  "#if defined(LINKER_SCRIPT) && defined(BOOTLOADER) && !defined(OMV_OTA_BOOT_CHECK)\n"
                  "#define OMV_OTA_BOOT_CHECK\nINPUT(%s)\n#endif\n" % obj.as_posix(), encoding="utf-8")
+    c = overlay / "boot_config.h"
+    c.write_text(c.read_text(encoding="utf-8")
+                 + "\n// openmv-ota: a DFU upload goes to boot_verify.o first, which refuses it on a "
+                 "closed chip.\n#define tud_dfu_upload_cb omv_ota_tree_upload\n", encoding="utf-8")
 
 
 _FLASH_ORIGIN_RE = re.compile(

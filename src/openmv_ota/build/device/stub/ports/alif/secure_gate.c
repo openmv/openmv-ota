@@ -23,29 +23,34 @@
 #define NOTE_TAG            (0x4F4D4C00U)   // 'O' 'M' 'L', then the life cycle
 #define DEVICE_DATA_LCS     (136U)          // SERVICES_version_data_t.LCS
 
-static bool lcs_open(uint32_t lcs) {
+static inline bool lcs_open(uint32_t lcs) {
     return lcs == LCS_CM || lcs == LCS_DM;
 }
 
 #if defined(STUB_GATE_IN_BOOTLOADER)
-// The bootloader's, linked into it with this check. It has shut them down by the time it
-// jumps (port_deinit()), so they come up again for the one question and go down after it.
-// The handle is MHU 0's channel 0, the one the bootloader registers (the library computes it).
+// The bootloader's, linked into it with this check. They are up while it serves DFU; by the time
+// it jumps it has shut them down (port_deinit()), so there they come up for the question and go
+// down after it. The SE is asked once. The handle is MHU 0's channel 0, the one the bootloader
+// registers (the library computes it).
 extern void alif_services_init(void);
 extern void alif_services_deinit(void);
 extern uint32_t SERVICES_register_channel(uint32_t mhu_id, uint32_t channel_number);
 extern uint32_t SERVICES_system_get_device_data(uint32_t services_handle, void *device_info,
                                                 uint32_t *error_code);
 
-static uint32_t se_lcs(void) {
+static uint32_t se_lcs(bool up) {
     static bool asked;
     static uint32_t lcs;
     if (!asked) {
         static uint32_t data[64];           // SERVICES_version_data_t (140 bytes), with room
         uint32_t error = 0;
-        alif_services_init();
+        if (!up) {
+            alif_services_init();
+        }
         uint32_t rc = SERVICES_system_get_device_data(SERVICES_register_channel(0, 0), data, &error);
-        alif_services_deinit();
+        if (!up) {
+            alif_services_deinit();
+        }
         lcs = (rc == 0 && error == 0) ? ((const uint8_t *) data)[DEVICE_DATA_LCS] : LCS_UNREAD;
         asked = true;
     }
@@ -54,18 +59,24 @@ static uint32_t se_lcs(void) {
 
 // The note for the stub. DTCM is not cached, and the stub runs on this core after the jump.
 void port_boot_note(void) {
-    *(volatile uint32_t *) STUB_BOOT_NOTE_ADDR = NOTE_TAG | se_lcs();
+    *(volatile uint32_t *) STUB_BOOT_NOTE_ADDR = NOTE_TAG | se_lcs(false);
 }
 
+#if !defined(STUB_SECURE_BOOT_FORCE)
 bool port_secure_boot(void) {
-    return !lcs_open(se_lcs());
+    return !lcs_open(se_lcs(false));
 }
+
+bool port_secure_boot_dfu(void) {
+    return !lcs_open(se_lcs(true));
+}
+#endif
 
 // The SE life cycle closes debug, and only a certificate the SE checks reopens it, one boot at
 // a time: nothing the bootloader can do.
 void port_debug_open(void) {
 }
-#else
+#elif !defined(STUB_SECURE_BOOT_FORCE)
 bool port_secure_boot(void) {
     uint32_t note = *(volatile uint32_t *) STUB_BOOT_NOTE_ADDR;
     return (note & 0xFFFFFF00U) == NOTE_TAG && !lcs_open(note & 0xFFU);

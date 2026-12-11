@@ -13,6 +13,10 @@ follow [Semantic Versioning](https://semver.org/spec/v2.0.0.html).
   partition, and an upload of that partition gave them out, on a locked camera too. (The N6's are
   sealed to its chip; the rest are not.) The bootloader an OTA build makes ends the partition
   where the keys begin. A camera has it once `flash bootloader` has written it one.
+- **A locked camera's flash could be read over USB.** With secure boot closed, the N6's and the
+  AE3's bootloaders still answered a DFU upload of any partition, and the RT1062's a read of the
+  firmware and the app slots. They now give out nothing (`flash read` and `dfu-util -U`
+  included), once `flash bootloader` has written the new one.
 
 ### Added
 
@@ -109,8 +113,8 @@ follow [Semantic Versioning](https://semver.org/spec/v2.0.0.html).
   bootloader (OpenMV's build of NXP's flashloader, carried in the package as an object) with
   the stub's check, as `build/OPENMV_RT1060-bootloader.bin`, which the ROM-side `flash` ops
   write. Before it jumps it checks the stub's footer as the N6 bootloader does; before each
-  host command a closed chip allows only flash erase, write and read-back, get-property and
-  reset (no execute, no RAM, no fuses). The RT stub now reads its secure boot fuses too
+  host command a closed chip allows only flash erase and write, get-property and
+  reset (no reads, no execute, no RAM, no fuses). The RT stub now reads its secure boot fuses too
   (the SRK hash, HAB closed), so a fused RT refuses the unsigned last resort.
 
 - **On an N6 with a secure boot key, the bootloader runs only a stub sealed under the

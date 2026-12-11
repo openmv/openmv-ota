@@ -52,7 +52,9 @@ reading the flash part would get — and not what the running firmware sees.
 The camera is reset into the bootloader and runs again afterwards.
 
 It is for the OPENMV_RT1060, which has no DFU bootloader; on a DFU board
-`dfu-util -U` uploads a partition the same way.
+`dfu-util -U` uploads a partition the same way. A camera whose secure boot is
+closed (`flash lockdown`) gives nothing back over USB: `flash read` fails, and
+`dfu-util -U` writes an empty file.
 
 ```
 $ openmv-ota flash read -b OPENMV_RT1060 --part firmware --to rt-read-firmware.bin
