@@ -323,6 +323,8 @@ def _build_one(p, repo: Path, name: str, out_dir: Path, *, jobs, incremental,
             _relink_text2(repo, name, build_args, layout, p.sdk_home)
         if ota and layout is not None:
             _check_stub_link(repo, name, layout)
+        if ota:
+            _check_dfu_gate_links(repo, name)
         outputs = _collect_outputs(repo, name, out_dir)
         if ota:
             _sign_bootloader_for_rom(p, repo, name, out_dir, key_passphrase_file)
@@ -1529,6 +1531,44 @@ def _check_stub_link(repo: Path, name: str, stub) -> None:
                          "follow the OTA build's board overlay (OMV_BOARD_CONFIG_DIR) -- the "
                          "firmware's build no longer generates it the way this tool expects"
                          % (name, low, stub.firmware_dest), exit_code=1)
+
+
+def _check_dfu_gate_links(repo: Path, name: str) -> None:
+    """On a board whose bootloader gates DFU uploads -- the read block, where a closed chip
+    reads nothing back over USB -- make sure the gate still sits in the DFU stack's path.
+
+    The gate is ``boot_verify.o``'s strong ``tud_dfu_upload_cb``; the overlay renames the tree's
+    own upload callback to ``omv_ota_tree_upload`` (a ``#define`` in ``boot_config.h``) so
+    TinyUSB's weak call binds to the gate and the real reader is reached only through it
+    (:func:`_bootloader_checks_stub`). That holds only while the rename does not reach TinyUSB's
+    own translation unit: ``dfu_device.c`` does not include ``boot_config.h`` today, so its
+    callback is still named ``tud_dfu_upload_cb``. If a firmware tree force-included
+    ``boot_config.h`` there, TinyUSB's callback would be the renamed reader, the gate would be
+    dead code, and a locked camera would hand its flash back over USB. Caught here, after the
+    build: TinyUSB's ``dfu_device`` object must still carry ``tud_dfu_upload_cb`` and never the
+    renamed reader. The symbol names live in the object's string table, so a byte scan sees
+    them without a toolchain ``nm``."""
+    from . import stub as stub_mod
+    if stub_mod.boot_magic(name) is None:        # this board's bootloader has no DFU upload gate
+        return
+    objs = list((repo / "build" / name / "boot").rglob("dfu_device.o"))
+    if not objs:                                 # no TinyUSB DFU class in the bootloader: nothing to gate
+        return
+    for obj in objs:
+        data = obj.read_bytes()
+        if b"omv_ota_tree_upload" in data:
+            raise BuildError(
+                "%s: the bootloader's DFU upload gate is bypassed -- TinyUSB's %s carries the "
+                "renamed reader (omv_ota_tree_upload), so an upload reaches the camera's flash "
+                "without the closed-chip check. boot_config.h's rename leaked into TinyUSB's "
+                "translation unit (a force-include?); a locked camera would read its flash back "
+                "over USB. The gate must stay boot_verify.o's tud_dfu_upload_cb."
+                % (name, obj.name), exit_code=1)
+        if b"tud_dfu_upload_cb" not in data:
+            raise BuildError(
+                "%s: TinyUSB's %s does not reference tud_dfu_upload_cb, the callback the read "
+                "block gates -- the firmware tree's DFU stack is not the one this openmv-ota "
+                "knows how to gate" % (name, obj.name), exit_code=1)
 
 
 def _check_bootloader_room(name: str, boot: Path) -> None:
