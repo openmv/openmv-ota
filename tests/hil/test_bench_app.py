@@ -17,7 +17,11 @@ import pytest  # noqa: E402
 
 import ota_cycle  # noqa: E402  (ci/hil, added to sys.path above)
 
-_APPS = ("confirm", "no_confirm", "wdt", "wdt_bite")
+_APPS = ("confirm", "no_confirm", "wdt", "wdt_bite", "winc_sockets")
+# Apps that do NOT start run() BY DESIGN: winc_sockets drives the WINC's sockets to their limits
+# (fills the send buffers, starves the module on purpose), which check-ins sharing the module
+# would both disturb and be disturbed by. The run()-shaped assertions below leave them out.
+_NO_RUN_APPS = {"winc_sockets"}
 _NETS = ("wifi", "lan")
 
 
@@ -56,7 +60,7 @@ def test_rollback_app_does_not_poll_on_a_trial_boot(net):
 def test_other_apps_still_poll_unconditionally(net):
     # only the rollback app is gated: the happy paths need run() on every boot to install/confirm
     for app in _apps():
-        if app == "no_confirm":
+        if app == "no_confirm" or app in _NO_RUN_APPS:
             continue
         src = ota_cycle.bench_main_py("OPENMV4P", net, app=app)
         assert "if not openmv_ota.status().get('trial'):" not in src
@@ -77,6 +81,8 @@ def test_other_apps_still_poll_unconditionally(net):
 ])
 def test_bench_app_passes_its_bring_up_as_the_recover_hook(board, net):
     for app in _apps():
+        if app in _NO_RUN_APPS:
+            continue
         src = ota_cycle.bench_main_py(board, net, app=app)
         assert "async def _bring_up():" in src, "the bring-up must be a callable to be reusable"
         assert "await _bring_up()" in src, "boot must use the same definition"
@@ -114,6 +120,8 @@ def test_ca_is_read_from_the_romfs():
 def test_the_generated_app_reads_the_ca_from_the_romfs():
     for net in _NETS:
         for app in _apps():
+            if app in _NO_RUN_APPS:                    # no run(), so no CA to point at /rom
+                continue
             src = ota_cycle.bench_main_py("OPENMV4P", net, app=app)
             assert "/rom/" in src and "/flash/bench-ca" not in src, (net, app)
 
