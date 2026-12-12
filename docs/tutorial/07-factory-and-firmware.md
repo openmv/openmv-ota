@@ -146,8 +146,9 @@ The project's OTA flag steers the build automatically:
   build also produces `<board>-stub.bin`, the stub's whole flash sector: its code, then
   a signed footer that names the code's hash, the stub version and the product id under
   the project's factory key — the key that signs the factory image the stub is flashed
-  with. Nothing on the camera checks it yet; it is there for the bootloader that will, on the
-  boards where device lockdown is planned (the N6, the AE3 and the RT1062).
+  with. The bootloader `build firmware` makes checks it before it jumps on the N6, the AE3 and
+  the RT1062, on a chip with a secure boot key ([the
+  design](../design/firmware-updates.md#the-bootloader-checks-the-stub)).
   The same passphrase opens that key, and a `--dev` project's throwaway key is refused
   without `--allow-dev-key`, as for every signing build. `openmv-ota build inspect
   build/<board>-stub.bin` decodes the footer; `build verify` checks it against

@@ -425,7 +425,8 @@ the keys section says.
 **None of it survives physical access.** The keys are in firmware that is identical across
 your fleet. On a camera that stores its firmware in the clear a flash dump recovers them; on
 one that stores it encrypted (the N6, the RT1062) an open debug port does. That is true of
-payload encryption too, and it stays true until device lockdown lands.
+payload encryption too, and it stays true until the debug-port fuse is burned, the last step of
+a lockdown.
 
 ## If you provision accounts as well
 

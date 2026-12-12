@@ -72,12 +72,19 @@ static bool fuse_word(uint32_t w, uint32_t *value) {
     return true;
 }
 
-bool port_secure_boot(void) {
+// Closed: the ROM refuses a bootloader that fails its check (word 18, bits 3:0, which `flash
+// lockdown --step close` burns), or the word cannot be read.
+bool port_secure_closed(void) {
     LL_APB4_GRP2_EnableClock(LL_APB4_GRP2_PERIPH_BSEC);
     uint32_t v;
-    if (!fuse_word(18, &v) || (v & 0xFU)) {
+    return !fuse_word(18, &v) || (v & 0xFU);
+}
+
+bool port_secure_boot(void) {
+    if (port_secure_closed()) {
         return true;
     }
+    uint32_t v;
     for (uint32_t w = 160; w < 168; w++) {
         if (!fuse_word(w, &v) || v) {
             return true;

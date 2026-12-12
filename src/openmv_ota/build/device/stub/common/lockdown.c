@@ -21,11 +21,16 @@
  * through to __real_ -- so dev and unlocked cameras, and all cloud features (csi/logs run over
  * the network relay, not USB), are unchanged.
  *
- * "Am I locked?" is port_secure_boot() -- the very fuse/SE read the boot stub uses to decide a
- * chip is closed (ports/<port>/secure_gate.c), so firmware and bootloader never disagree. It
- * reads the ground truth (the fuses), enables its own clocks, and fails CLOSED: a chip this
- * cannot read is treated as locked. OMV_OTA_LOCKDOWN_FORCE (from [ota].lockdown) forces the
- * locked behavior on an unlocked bench camera so it can be tested without burning fuses.
+ * "Am I locked?" is port_secure_closed() -- the fuse/SE read the boot stub's own gate is built
+ * on (ports/<port>/secure_gate.c), asking for the chip CLOSED: its ROM runs only a bootloader
+ * the project's keys sign (the N6's life cycle bits, the RT1062's SEC_CONFIG[1], the AE3's SE
+ * life cycle). Not the key hash alone, which the stub's gate also takes: with the hash burned
+ * and the ROM open whoever holds the camera reflashes it with firmware of their own, so a
+ * lockdown there would protect nothing -- and `flash lockdown` burns its last fuses over the
+ * REPL this takes away. It reads the ground truth (the fuses), enables its own clocks, and
+ * fails CLOSED: a chip this cannot read is treated as locked. OMV_OTA_LOCKDOWN_FORCE (from
+ * [ota].lockdown) forces the locked behavior on an unlocked bench camera so it can be tested
+ * without burning fuses.
  *
  * RAM BUDGET: the only allocation here is one fixed array of OMV_PROTOCOL_CHANNEL_MAX channel
  * descriptors (the registry's own size), sized by a constant we control -- never by anything
@@ -35,7 +40,7 @@
 #include <stddef.h>
 
 #include "stub.h"
-#include "port.h"                       // port_secure_boot(): the stub's own secure boot read
+#include "port.h"                       // port_secure_closed(): the stub's own fuse/SE read
 #include OMV_OTA_DEVICE_H                // the port's device header: NVIC_SystemReset (Makefile names it)
 #include "omv_protocol.h"               // the firmware's; pulls board_config.h (OMV_BOARD_RESET)
 #include "omv_protocol_channel.h"
@@ -44,7 +49,7 @@ static inline bool omv_lockdown_active(void) {
 #if defined(OMV_OTA_LOCKDOWN_FORCE)
     return true;                        // [ota].lockdown: forced on for a bench test
 #else
-    return port_secure_boot();          // the fuses/SE: the ground truth, failing closed
+    return port_secure_closed();        // the fuses/SE: the ground truth, failing closed
 #endif
 }
 

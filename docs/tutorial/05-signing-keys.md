@@ -468,6 +468,11 @@ hash file. An N6 closed with them boots its signed bootloader, and no other.
 Locking the debug port is not a step: it is the last fuse a chip ever gets. Until then the debug
 port of a closed N6 is open, and whoever holds the camera can read it with a probe.
 
+`close` is the last command a camera takes over its REPL: from its next boot the firmware of a
+closed chip opens no REPL and refuses the IDE protocol's script injection (the device lockdown),
+so `--step status` reads a camera that is not yet closed. `flash` still reflashes it, asking for
+the bootloader over the protocol.
+
 On the RT1062 the same three steps burn HAB's fuses, and the hash is proven before anything
 closes: HAB checks the bootloader on an open chip too, and the bootloader keeps its verdict.
 

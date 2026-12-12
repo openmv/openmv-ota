@@ -716,12 +716,16 @@ def test_imx_sbl_entry_execs_machine_bootloader(monkeypatch):
     monkeypatch.setattr(fl, "_await_line", lambda *a, **k: True)
     monkeypatch.setattr(fl.device, "select",
                         lambda raw, serial: fl.device.Camera("/dev/ttyACM0", "SN"))
+    monkeypatch.setattr(fl.device, "_boot_over_protocol",
+                        lambda port: launched.append(["protocol", port]))
     monkeypatch.setattr(sp, "Popen", lambda argv, **kw: launched.append(argv) or FakeProc())
     fl._imx_catch_and_reset({"blhost": {"usb": "1fc9,0135"}}, "python3", "mpremote", None)
 
     reset_cmd = [a for a in launched if "connect" in a][0]
     assert "exec" in reset_cmd and "machine.bootloader()" in " ".join(reset_cmd)
     assert reset_cmd[-2:] != ["bootloader"], "must not use the bootloader subcommand"
+    # ...and the IDE protocol's SYS_BOOT goes to the camera first: a locked one has no REPL.
+    assert launched.index(["protocol", "/dev/ttyACM0"]) < launched.index(reset_cmd)
 
 
 def test_flash_firmware_on_a_stub_board_writes_the_composed_image(project, monkeypatch):

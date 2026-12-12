@@ -20,6 +20,30 @@ follow [Semantic Versioning](https://semver.org/spec/v2.0.0.html).
 
 ### Added
 
+- **A locked camera's firmware refuses the REPL and script injection over USB.** With secure
+  boot the bootloader of a closed N6, RT1062 or AE3 writes only signed images and reads nothing
+  back, but the firmware it then booted still offered whoever held the USB cable a Python
+  prompt, and the IDE protocol's way of writing a script into the camera and running it. On a
+  closed chip (the N6's life cycle burned, the RT1062's HAB closed, the AE3's SE provisioned)
+  the firmware `build firmware` makes now opens no REPL -- an app that exits restarts the camera
+  -- and answers the protocol's channel writes and ioctls (the stdin channel's `exec`, `stop`
+  and `reset` among them) with `STATUS_INVALID`, while its reads (the frame buffer, stdout,
+  statistics) and `SYS_BOOT` into the bootloader keep working, as does the `/flash` drive (a
+  `boot.py` or `main.py` written there is not run: the firmware's own `boot.py` runs the app
+  from `/rom`). The gate is the chip closed, not the key hash alone: with the hash burned and
+  the ROM still open whoever holds the camera reflashes it anyway, and `flash lockdown` has its
+  `close` step still to run over the REPL. `[ota].lockdown = true` forces it on an open bench
+  camera, apart from `secure_boot = "always"`, so a bench can test secure boot and keep its
+  REPL. The lockdown is one object built from the stub's sources (`stub/common/lockdown.c`,
+  with the port's fuse read) that the firmware's link takes through the overlay's
+  `board_config.h` and `--wrap`s of `pyexec_friendly_repl`, `pyexec_raw_repl`,
+  `omv_protocol_register_channel` and `omv_protocol_init_default`; the build checks all four
+  wrappers survived the link, and refuses a tree without the one hook the flags ride on
+  (`LDFLAGS += $(OMV_OTA_EXTRA_LDFLAGS)` in each port's makefile, carried as
+  `firmware_carry/openmv/lockdown-ldflags-hook.patch` until it is upstream). `flash` now asks a
+  running camera for its bootloader over the IDE protocol first (`SYS_BOOT`), then over the REPL,
+  so a locked camera is reflashed as before. `flash lockdown --step close` is the last command
+  a camera takes over its REPL; `--step status` reads a camera not yet closed.
 - **The AE3's bootloader can be signed for its Secure Enclave: `project keys rom` on
   `OPENMV_AE3`.** `rom create -b OPENMV_AE3` makes the Alif SE's RSA-3072 chain: a root key
   (whose hash, HBK1, provisioning burns), a secure boot key and a content key, and the two key

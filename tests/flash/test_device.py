@@ -133,17 +133,18 @@ def test_open_1200_opens_at_1200_and_closes(monkeypatch):
 
 
 class _Serial:
-    """A camera's port: takes ``ok`` writes, then is gone (it reset into its bootloader)."""
+    """A camera's port: takes ``ok`` writes in all, then is gone (it reset into its
+    bootloader)."""
     opened = []
 
     def __init__(self, port, baud, **kw):
         if port == "/dev/missing":
             raise OSError("no such port")
-        self.port, self.writes, self.closed = port, [], False
+        self.port, self.baud, self.writes, self.closed = port, baud, [], False
         _Serial.opened.append(self)
 
     def write(self, data):
-        if len(self.writes) >= self.ok:
+        if sum(len(s.writes) for s in _Serial.opened) >= self.ok:
             raise OSError("write failed: device disconnected")
         self.writes.append(data)
 
@@ -166,13 +167,33 @@ def real_interrupt(monkeypatch):
 _INTERRUPT_REAL = device._interrupt
 
 
-@pytest.mark.parametrize("ok, port", [(99, "/dev/ttyACM0"), (2, "/dev/ttyACM0"),
-                                      (0, "/dev/bad-close")])
-def test_the_interrupt_is_one_write_repeated_and_never_raises(real_interrupt, ok, port):
+_SYNC_PACKET = bytes.fromhex("aad5000000000000b0ac")      # PROTO_SYNC, as the firmware frames it
+_BOOT_PACKET = bytes.fromhex("aad5000000110000cf2f")      # SYS_BOOT
+
+
+def test_the_protocol_packets_are_framed_as_the_firmware_checks_them():
+    """Header-only packets: the sync word little-endian, sequence 0, channel 0, no flags, the
+    opcode, no payload, then the CRC16 (polynomial 0xF94F, init 0xFFFF) of the eight bytes
+    before it (checked against the table in openmv's common/omv_crc.c)."""
+    assert device._crc16(_SYNC_PACKET[:8]) == 0xACB0
+    assert device._crc16(_BOOT_PACKET[:8]) == 0x2FCF
+    assert device._protocol_packet(device._PROTOCOL_OP_SYNC) == _SYNC_PACKET
+    assert device._protocol_packet(device._PROTOCOL_OP_SYS_BOOT) == _BOOT_PACKET
+    assert device._PROTOCOL_BAUD == 921600
+
+
+@pytest.mark.parametrize("ok, port", [(99, "/dev/ttyACM0"), (4, "/dev/ttyACM0"),
+                                      (1, "/dev/ttyACM0"), (0, "/dev/bad-close")])
+def test_the_interrupt_asks_over_the_protocol_then_the_repl_and_never_raises(real_interrupt,
+                                                                             ok, port):
+    """First the IDE protocol's SYS_BOOT at its magic baud rate (what a locked camera, which has
+    no REPL, takes), then the one REPL write repeated a few times."""
     real_interrupt.ok = ok
     device._interrupt(port)
-    (s,) = real_interrupt.opened
-    assert s.writes == [device._INTERRUPT] * min(ok, device._INTERRUPT_TRIES) and s.closed
+    proto, repl = real_interrupt.opened
+    assert (proto.baud, repl.baud) == (921600, 115200) and proto.closed and repl.closed
+    assert proto.writes == [_SYNC_PACKET, _BOOT_PACKET][:ok]
+    assert repl.writes == [device._INTERRUPT] * max(0, min(ok - 2, device._INTERRUPT_TRIES))
     assert device._INTERRUPT.startswith(b"\r\x03\x03") and b"machine.bootloader()" in \
         device._INTERRUPT
     device._interrupt("/dev/missing")                     # no port to open: nothing to do

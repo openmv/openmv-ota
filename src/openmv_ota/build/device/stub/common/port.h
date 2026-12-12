@@ -99,6 +99,25 @@ static inline bool port_secure_boot_dfu(void) {
 }
 #endif
 
+// Is the chip CLOSED: does its boot ROM now run only a bootloader the project's keys sign (the
+// N6's life cycle in fuse word 18, the RT1062's SEC_CONFIG[1], the AE3's SE life cycle)? That
+// is where the device lockdown (common/lockdown.c) starts, not at the key hash alone: with
+// the hash burned and the ROM still open, whoever holds the camera reflashes it with firmware
+// of their own, so a lockdown there would protect nothing, and `flash lockdown` still has its
+// last fuses to burn over the REPL the lockdown takes away. A chip whose fuses cannot be read
+// counts as closed, as for port_secure_boot. Forced, yes, as port_secure_boot.
+#if defined(STUB_SECURE_BOOT_FORCE)
+static inline bool port_secure_closed(void) {
+    return true;
+}
+#elif defined(STUB_SECURE_BOOT_FUSES)
+bool port_secure_closed(void);
+#else
+static inline bool port_secure_closed(void) {
+    return false;
+}
+#endif
+
 // The bootloader's check of the stub (boot_verify.c), on a port whose bootloader has one: keep
 // the boot ROM's verdict on the bootloader where the firmware can read it, and open debug on a
 // closed chip when the project asks (STUB_BOOT_DEBUG_OPEN).
