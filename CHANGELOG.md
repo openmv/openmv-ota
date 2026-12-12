@@ -152,6 +152,11 @@ follow [Semantic Versioning](https://semver.org/spec/v2.0.0.html).
 
 ### Fixed
 
+- **`build firmware` for a Cortex-M55 board died on the host's own arm gcc.** The firmware
+  tree's toolchain check asks the gcc on the host's PATH for its version (GNU make before 4.4
+  keeps the Makefile's own SDK PATH from `$(shell)`), and refused a host whose arm gcc is not
+  the SDK's. The build now puts the SDK's gcc first for the make calls.
+
 - **`flash lockdown` printed a burning step's status after the burn when piped.** The
   status it reads first goes to stdout and the progress line to stderr; stdout is now flushed
   between them.

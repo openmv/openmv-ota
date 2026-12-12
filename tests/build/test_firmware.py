@@ -3,6 +3,7 @@ ARM toolchain in CI)."""
 
 from __future__ import annotations
 
+import os
 import re
 import subprocess
 from pathlib import Path
@@ -688,6 +689,52 @@ def test_run_make_failed(tmp_path, monkeypatch):
     monkeypatch.setattr(subprocess, "run", boom)
     with pytest.raises(BuildError, match="firmware build failed"):
         fw._run_make(tmp_path, ["TARGET=X"])
+
+
+def test_the_sdk_gcc_leads_path_only_while_make_runs(tmp_path, monkeypatch):
+    """The tree's toolchain check runs ``$(shell arm-none-eabi-gcc -dumpversion)`` on the
+    host's PATH (make 4.3 keeps its own exported PATH from ``$(shell)``): the SDK's gcc goes
+    first for the duration of the make calls, and PATH is what it was afterwards."""
+    gcc = tmp_path / "sdk" / "gcc" / "bin"
+    gcc.mkdir(parents=True)
+    monkeypatch.setenv("PATH", "/usr/bin")
+    with fw._sdk_gcc_first(tmp_path / "sdk"):
+        assert os.environ["PATH"] == "%s%s/usr/bin" % (gcc, os.pathsep)
+    assert os.environ["PATH"] == "/usr/bin"
+    # a host without a PATH at all gets one for the build and none after
+    monkeypatch.delenv("PATH")
+    with fw._sdk_gcc_first(tmp_path / "sdk"):
+        assert os.environ["PATH"] == "%s%s" % (gcc, os.pathsep)
+    assert "PATH" not in os.environ
+
+
+@pytest.mark.parametrize("sdk_home", [None, "no-such-sdk", "sdk-without-gcc"])
+def test_no_sdk_gcc_leaves_path_alone(tmp_path, monkeypatch, sdk_home):
+    if sdk_home == "sdk-without-gcc":
+        (tmp_path / sdk_home / "python").mkdir(parents=True)
+    monkeypatch.setenv("PATH", "/usr/bin")
+    with fw._sdk_gcc_first(None if sdk_home is None else tmp_path / sdk_home):
+        assert os.environ["PATH"] == "/usr/bin"
+    assert fw._sdk_gcc_bin(None if sdk_home is None else tmp_path / sdk_home) is None
+
+
+def test_build_firmware_runs_make_with_the_sdk_gcc_first(make_project, monkeypatch):
+    seen: list[str] = []
+    inner = _fake_make(["bin/firmware.bin"])
+
+    def spy(repo, args):
+        seen.append(os.environ["PATH"])
+        inner(repo, args)
+
+    monkeypatch.setattr(fw, "_run_make", spy)
+    root, repo, _app = make_project()
+    sdk_home = fw.load_project(root).sdk_home
+    gcc = Path(sdk_home) / "gcc" / "bin"
+    gcc.mkdir(parents=True)
+    before = os.environ["PATH"]
+    fw.build_firmware(root, firmware=repo)
+    assert len(seen) == 2 and all(p.startswith(str(gcc) + os.pathsep) for p in seen)
+    assert os.environ["PATH"] == before
 
 
 def test_copy_wifi_blobs_for_arduino(tmp_path):

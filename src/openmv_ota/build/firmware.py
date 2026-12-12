@@ -316,12 +316,14 @@ def _build_one(p, repo: Path, name: str, out_dir: Path, *, jobs, incremental,
         if ota:
             carried = carry.apply(repo)
         digest = _inputs_digest(tmp, build_args, [cmod, kmod, xmod, wmod] + [f for _, f in carried])
-        if not incremental or _stale_inputs(repo, name, digest):
-            _run_make(repo, ["TARGET=%s" % name, "clean"])
-        _ensure_mpy_cross(repo)
-        # The signing toolkit's path is random and its key is not an input: it stays out of the
-        # digest, so a signed build is as incremental as any other.
-        _run_make(repo, build_args + (["ALIF_TOOLS=%s" % toc_signer.as_posix()] if toc_signer else []))
+        with _sdk_gcc_first(p.sdk_home):
+            if not incremental or _stale_inputs(repo, name, digest):
+                _run_make(repo, ["TARGET=%s" % name, "clean"])
+            _ensure_mpy_cross(repo)
+            # The signing toolkit's path is random and its key is not an input: it stays out
+            # of the digest, so a signed build is as incremental as any other.
+            _run_make(repo, build_args
+                      + (["ALIF_TOOLS=%s" % toc_signer.as_posix()] if toc_signer else []))
         _record_inputs(repo, name, digest)
         layout = get_board(name).stub
         if ota and layout is not None and layout.text2_dest is not None:
@@ -1855,8 +1857,8 @@ def _relink_text2(repo: Path, name: str, build_args: list[str], layout, sdk_home
     map_path.with_name(map_path.stem + "_measure" + map_path.suffix).write_text(map_text, encoding="utf-8")
     sizes = _map_text_objects(map_text)
     env = None
-    gcc = Path(sdk_home) / "gcc" / "bin"
-    if gcc.is_dir():                                    # the Makefile put the SDK on its own PATH
+    gcc = _sdk_gcc_bin(sdk_home)
+    if gcc is not None:                                 # the Makefile put the SDK on its own PATH
         env = dict(os.environ, PATH="%s%s%s" % (gcc, os.pathsep, os.environ.get("PATH", "")))
     patched = lds_path.with_name(lds_path.stem + "_text2" + lds_path.suffix)
     script = lds_path.read_text(encoding="utf-8")
@@ -1983,6 +1985,38 @@ def _ensure_mpy_cross(repo: Path) -> None:
     except subprocess.CalledProcessError as e:
         raise BuildError("mpy-cross build failed (make -C %s): exit %d"
                          % (mpy_dir, e.returncode), exit_code=1) from None
+
+
+def _sdk_gcc_bin(sdk_home) -> Path | None:
+    """The SDK's ``gcc/bin`` when the project names an SDK that has one, else None."""
+    if sdk_home is None:
+        return None
+    gcc = Path(sdk_home) / "gcc" / "bin"
+    return gcc if gcc.is_dir() else None
+
+
+@contextlib.contextmanager
+def _sdk_gcc_first(sdk_home):
+    """Put the SDK's gcc at the head of ``PATH`` for the make calls inside.
+
+    The firmware Makefile does this itself (``export PATH := $(SDK_DIR)/gcc/bin:...``), but
+    GNU make before 4.4 does not hand an exported variable to ``$(shell)``, and the tree's
+    toolchain check asks ``$(shell arm-none-eabi-gcc -dumpversion)``: on a host whose own
+    PATH has another arm gcc, a Cortex-M55 build dies on that gcc's version before the SDK's
+    is ever used. Nothing changes when the project names no SDK gcc."""
+    gcc = _sdk_gcc_bin(sdk_home)
+    if gcc is None:
+        yield
+        return
+    old = os.environ.get("PATH")
+    os.environ["PATH"] = "%s%s%s" % (gcc, os.pathsep, old or "")
+    try:
+        yield
+    finally:
+        if old is None:
+            del os.environ["PATH"]
+        else:
+            os.environ["PATH"] = old
 
 
 def _run_make(repo: Path, args: list[str]) -> None:
