@@ -27,24 +27,18 @@
  * cannot read is treated as locked. OMV_OTA_LOCKDOWN_FORCE (from [ota].lockdown) forces the
  * locked behavior on an unlocked bench camera so it can be tested without burning fuses.
  *
- * RAM BUDGET: the only allocation here is one fixed array of OMV_PROTOCOL_MAX_CHANNELS channel
+ * RAM BUDGET: the only allocation here is one fixed array of OMV_PROTOCOL_CHANNEL_MAX channel
  * descriptors (the registry's own size), sized by a constant we control -- never by anything
  * off the wire. Each is a copy of a channel the firmware itself registered.
  */
 #include <stdbool.h>
 #include <stddef.h>
 
-#include "omv_protocol.h"
+#include "stub.h"
+#include "port.h"                       // port_secure_boot(): the stub's own secure boot read
+#include OMV_OTA_DEVICE_H                // the port's device header: NVIC_SystemReset (Makefile names it)
+#include "omv_protocol.h"               // the firmware's; pulls board_config.h (OMV_BOARD_RESET)
 #include "omv_protocol_channel.h"
-
-#if defined(OMV_BOARD_CONFIG)
-#include "omv_boardconfig.h"            // OMV_BOARD_RESET, when the board defines one
-#endif
-#include CMSIS_MCU_H                    // NVIC_SystemReset (the CMSIS core, via the board's MCU)
-
-// The port's secure boot read (ports/<port>/secure_gate.c), shared with the boot stub. Fails
-// CLOSED on a chip it cannot read. Declared here so this file needs none of that port's headers.
-bool port_secure_boot(void);
 
 static inline bool omv_lockdown_active(void) {
 #if defined(OMV_OTA_LOCKDOWN_FORCE)
@@ -85,9 +79,15 @@ int __wrap_pyexec_raw_repl(void) {
 
 /* ---- The IDE protocol: strip behavior-changing ops from channels when locked. ---------- */
 
+// The registry's size: OMV_PROTOCOL_CHANNEL_MAX in openmv today; a tree from before the rename
+// still says OMV_PROTOCOL_MAX_CHANNELS.
+#if !defined(OMV_PROTOCOL_CHANNEL_MAX) && defined(OMV_PROTOCOL_MAX_CHANNELS)
+#define OMV_PROTOCOL_CHANNEL_MAX OMV_PROTOCOL_MAX_CHANNELS
+#endif
+
 // A sanitized copy of a registered channel: the registry keeps the POINTER we pass it, so the
 // copies live for the program. One per channel the registry can hold.
-static omv_protocol_channel_t omv_lockdown_channels[OMV_PROTOCOL_MAX_CHANNELS];
+static omv_protocol_channel_t omv_lockdown_channels[OMV_PROTOCOL_CHANNEL_MAX];
 static size_t omv_lockdown_channels_n;
 
 // Return a copy of channel with the host's write/ioctl/exec paths removed: CHANNEL_WRITE and
@@ -96,7 +96,7 @@ static size_t omv_lockdown_channels_n;
 // kept. On overflow (never: the pool is the registry's size) it refuses by returning NULL,
 // which the real register_channel rejects -- failing closed, not passing a live channel through.
 static const omv_protocol_channel_t *omv_lockdown_sanitize(const omv_protocol_channel_t *channel) {
-    if (omv_lockdown_channels_n >= OMV_PROTOCOL_MAX_CHANNELS) {
+    if (omv_lockdown_channels_n >= OMV_PROTOCOL_CHANNEL_MAX) {
         return NULL;
     }
     omv_protocol_channel_t *s = &omv_lockdown_channels[omv_lockdown_channels_n++];

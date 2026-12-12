@@ -116,9 +116,54 @@ $(BUILD)/boot_verify.o: $(BOOT_VERIFY_OBJS)
 
 boot_verify: $(BUILD)/boot_verify.o
 
+# The firmware's DEVICE LOCKDOWN (common/lockdown.c), for `build firmware` to link into the
+# FIRMWARE, not the bootloader: on a locked chip it refuses the REPL and the IDE protocol's channel
+# writes/ioctls/exec, deciding "locked" with the port's secure boot read -- the one this stub uses,
+# so the two never disagree. One relocatable object, every symbol local but the four wrappers the
+# firmware's --wrap flags name (LOCKDOWN_ENTRY), so nothing in it collides with the firmware. It
+# applies where the port can read its fuses (STUB_SECURE_BOOT_FUSES, put in CFLAGS by port.mk), or
+# when LOCKDOWN_FORCE=1 ([ota].lockdown) forces the locked behaviour on an open bench chip -- which
+# needs no port read at all. Elsewhere the target makes nothing, and `build firmware` adds nothing.
+LOCKDOWN_ENTRY := __wrap_pyexec_friendly_repl __wrap_pyexec_raw_repl \
+                  __wrap_omv_protocol_register_channel __wrap_omv_protocol_init_default
+ifeq ($(LOCKDOWN_FORCE), 1)
+LOCKDOWN_SRC := common/lockdown.c
+LOCKDOWN_APPLIES := 1
+else
+LOCKDOWN_SRC := common/lockdown.c $(BOOT_VERIFY_PORT_SRC)
+LOCKDOWN_APPLIES := $(if $(findstring -DSTUB_SECURE_BOOT_FUSES,$(CFLAGS)),1,)
+endif
+LOCKDOWN_OBJS := $(addprefix $(BUILD)/lockdown/, $(notdir $(LOCKDOWN_SRC:.c=.o)))
+# The wrapper includes the firmware's protocol headers (the channels it sanitizes; they pull the
+# board's config) and the port's device header (its reset), named for it. NOT as STUB_PORT_H --
+# that is common/port.h's include guard, and defining it skips the whole header.
+$(LOCKDOWN_OBJS): CFLAGS += -I$(OMV_DIR)/protocol -I$(OMV_DIR)/common -I$(OMV_DIR)/boards/$(BOARD) \
+                            -I$(PORT_DIR) -Icommon -DOMV_OTA_DEVICE_H='"port_$(PORT).h"'
+ifeq ($(LOCKDOWN_FORCE), 1)
+$(LOCKDOWN_OBJS): CFLAGS += -DOMV_OTA_LOCKDOWN_FORCE -DSTUB_SECURE_BOOT_FORCE
+endif
+
+$(BUILD)/lockdown:
+	mkdir -p $@
+
+$(BUILD)/lockdown/%.o: %.c | $(BUILD)/lockdown
+	@echo "CC $(notdir $<) (device lockdown)"
+	@$(CC) $(CFLAGS) -c -o $@ $<
+
+$(BUILD)/lockdown.o: $(LOCKDOWN_OBJS)
+	$(CC) -mthumb -mcpu=$(CPU) -r -nostdlib -o $(BUILD)/lockdown/combined.o $^
+	$(OBJCOPY) $(addprefix --keep-global-symbol=,$(LOCKDOWN_ENTRY)) $(BUILD)/lockdown/combined.o $@
+
+ifeq ($(LOCKDOWN_APPLIES), 1)
+lockdown: $(BUILD)/lockdown.o
+else
+lockdown:
+	@echo "lockdown: $(BOARD)'s port cannot read its secure boot fuses and nothing forces it -- no object"
+endif
+
 clean:
 	rm -rf $(BUILD)
 
-.PHONY: all clean boot_verify
+.PHONY: all clean boot_verify lockdown
 
--include $(OBJS:%.o=%.d) $(BOOT_VERIFY_OBJS:%.o=%.d)
+-include $(OBJS:%.o=%.d) $(BOOT_VERIFY_OBJS:%.o=%.d) $(LOCKDOWN_OBJS:%.o=%.d)

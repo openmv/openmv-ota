@@ -258,6 +258,41 @@ def build_boot_verify(p, name: str, dest: Path, jobs) -> Path:
         shutil.rmtree(tmp, ignore_errors=True)
 
 
+# The firmware symbols the device lockdown wraps (``common/lockdown.c``): the REPL's two entry
+# points and the IDE protocol's two cross-TU registration seams. ``build firmware`` passes
+# ``-Wl,--wrap=<each>`` to the firmware's link, and checks every ``__wrap_<each>`` survived it.
+LOCKDOWN_WRAPS = ("pyexec_friendly_repl", "pyexec_raw_repl",
+                  "omv_protocol_register_channel", "omv_protocol_init_default")
+
+
+def build_lockdown(p, name: str, dest: Path, jobs) -> Path | None:
+    """The firmware's device lockdown (``common/lockdown.c``) for ``name``: one object, written
+    to ``dest``, built with the port's secure boot read -- the stub's own, so firmware and
+    bootloader never disagree on "closed" -- for ``build firmware`` to link into the FIRMWARE with
+    ``--wrap`` flags for :data:`LOCKDOWN_WRAPS`. ``[ota].lockdown`` forces the locked behaviour
+    (a bench chip whose fuses are open). None when the lockdown does not apply to this board: a
+    port that cannot read its fuses, and nothing forced -- the stub's build then makes no object."""
+    from openmv_ota.ota.errors import OtaError
+    from openmv_ota.ota.keys import read_root_keys
+    try:
+        roots = read_root_keys(ProjectPaths(p.root).root_keys)
+    except OtaError as e:
+        raise BuildError(str(e)) from None
+    tmp = Path(tempfile.mkdtemp(prefix="openmv-ota-lockdown-"))
+    try:
+        args = _make_args(p, name, roots, tmp, jobs) + ["lockdown"]
+        if p.config.lockdown:
+            args.append("LOCKDOWN_FORCE=1")
+        _run_make(args)
+        built = tmp / "build" / "lockdown.o"
+        if not built.is_file():
+            return None
+        shutil.copyfile(built, dest)
+        return dest
+    finally:
+        shutil.rmtree(tmp, ignore_errors=True)
+
+
 def _build_one(p, name: str, roots, out_dir: Path, jobs, signer) -> StubResult:
     from openmv_ota.ota import stub_footer
     from openmv_ota.ota.errors import OtaError
