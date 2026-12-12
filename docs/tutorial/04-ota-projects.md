@@ -155,6 +155,8 @@ enabled = true            # each partition holds two updatable slots (A/B)
 signing_key_id = 256      # current OTA signing key (in keys/trusted_keys.json)
 server_url = "https://ota.cloud.openmv.io"
 max_attempts = 3          # boots a trial gets to confirm (optional; frozen into the firmware)
+# lockdown = true         # force the device lockdown (no REPL, no script injection over USB)
+#                         # on an open bench camera; a closed chip locks down on its own
 # platform = true         # only for a fleet whose cameras are built with product_id 0 and
 #                         # move between products: every build then takes the account's
 #                         # next publish counter from the server (no offline build) -- see

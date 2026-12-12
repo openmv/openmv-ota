@@ -70,6 +70,11 @@ bool port_secure_boot(void) {
 bool port_secure_boot_dfu(void) {
     return !lcs_open(se_lcs(true));
 }
+
+// Provisioning is the AE3's one step: the SE then enforces signatures and shuts debug at once.
+bool port_secure_closed(void) {
+    return port_secure_boot();
+}
 #endif
 
 // The SE life cycle closes debug, and only a certificate the SE checks reopens it, one boot at
@@ -80,5 +85,9 @@ void port_debug_open(void) {
 bool port_secure_boot(void) {
     uint32_t note = *(volatile uint32_t *) STUB_BOOT_NOTE_ADDR;
     return (note & 0xFFFFFF00U) == NOTE_TAG && !lcs_open(note & 0xFFU);
+}
+
+bool port_secure_closed(void) {
+    return port_secure_boot();
 }
 #endif

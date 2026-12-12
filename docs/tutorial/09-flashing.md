@@ -41,8 +41,11 @@ bootloader or half-programmed.
 
 You don't have to put the camera in its bootloader first — `flash` does it. It
 finds a board running its firmware, resets it into the bootloader (OpenMV
-boards via `machine.bootloader()`; Arduino boards via a 1200-baud touch), and
-flashes it once its bootloader is listed on USB. If several of the same board
+boards over the IDE protocol, as OpenMV IDE does, and then via
+`machine.bootloader()` on their REPL; Arduino boards via a 1200-baud touch), and
+flashes it once its bootloader is listed on USB. A locked camera (a closed chip,
+or a project with `[ota].lockdown = true`) has no REPL, and takes the protocol's
+request. If several of the same board
 are connected, pass `--serial <SN>` to pick which one to reset; if the board is
 already in its bootloader, it's flashed as-is — pass `--in-bootloader` to skip
 the detect/reset step entirely.

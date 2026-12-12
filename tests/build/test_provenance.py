@@ -199,6 +199,8 @@ def test_a_board_build_that_fails_at_its_stub_records_nothing(make_project, monk
             Path(kv["BUILD"]).mkdir(parents=True, exist_ok=True)
             (Path(kv["BUILD"]) / "boot_verify.o").write_bytes(b"\x7fELF")
             return
+        if "lockdown" in args:               # the device lockdown's object: "does not apply here"
+            return
         raise BuildError("stub build failed (make): exit 2")
     monkeypatch.setattr(stub_mod, "_run_make", broken)
     out = tmp_path / "out"

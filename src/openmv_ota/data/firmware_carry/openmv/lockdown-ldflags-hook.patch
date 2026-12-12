@@ -1,0 +1,56 @@
+From 0000000000000000000000000000000000000000 Mon Sep 17 00:00:00 2001
+From: "Kwabena W. Agyeman" <kwagyeman@live.com>
+Date: Thu, 11 Dec 2026 00:00:00 -0800
+Subject: [PATCH] ports: Add OMV_OTA_EXTRA_LDFLAGS hook to the firmware link.
+
+The openmv-ota device-lockdown gate wraps a few firmware symbols
+(pyexec_{raw,friendly}_repl, omv_protocol_init_default,
+omv_protocol_register_channel) with -Wl,--wrap on a locked camera, and
+the wrapper object is pulled into the link from the board config. The
+--wrap flags have to reach the app link, whose LDFLAGS is set with ":="
+inside each port and so cannot be appended from the board config or
+overridden on the command line without clobbering it. Add a single
+"LDFLAGS += $(OMV_OTA_EXTRA_LDFLAGS)" per port so "build firmware" can
+pass the flags; it is empty for a normal build, so nothing changes.
+diff --git a/ports/alif/alif.mk b/ports/alif/alif.mk
+index f4c32b5bb..e82f39828 100644
+--- a/ports/alif/alif.mk
++++ b/ports/alif/alif.mk
+@@ -149,6 +149,9 @@ LDFLAGS = -mthumb \
+           -Wl,-Map=$(BUILD)/$(FIRMWARE).map \
+           -Wl,-T$(BUILD)/$(LDSCRIPT).lds
+ 
++# openmv-ota: extra link flags (the device-lockdown --wrap gate) injected by `build firmware`.
++LDFLAGS += $(OMV_OTA_EXTRA_LDFLAGS)
++
+ ifeq ($(MCU_CORE),M55_HP)
+ # Linker Flags
+ LDFLAGS += -Wl,--wrap=mp_hal_stdio_poll \
+diff --git a/ports/mimxrt/port_config.mk b/ports/mimxrt/port_config.mk
+index 561e7f8dc..99a439cd0 100644
+--- a/ports/mimxrt/port_config.mk
++++ b/ports/mimxrt/port_config.mk
+@@ -85,6 +85,9 @@ LDFLAGS = -mthumb \
+           -Wl,-T$(BUILD)/$(LDSCRIPT).lds \
+           -Wl,-Map=$(BUILD)/$(FIRMWARE).map
+ 
++# openmv-ota: extra link flags (the device-lockdown --wrap gate) injected by `build firmware`.
++LDFLAGS += $(OMV_OTA_EXTRA_LDFLAGS)
++
+ OMV_CFLAGS += -I$(TOP_DIR)
+ OMV_CFLAGS += -I$(TOP_DIR)/$(COMMON_DIR)
+ OMV_CFLAGS += -I$(TOP_DIR)/modules
+diff --git a/ports/stm32/port_config.mk b/ports/stm32/port_config.mk
+index e224fd2e6..f0a487cd8 100644
+--- a/ports/stm32/port_config.mk
++++ b/ports/stm32/port_config.mk
+@@ -81,6 +81,9 @@ LDFLAGS = -mthumb \
+           -Wl,-T$(BUILD)/$(LDSCRIPT).lds \
+           -Wl,-Map=$(BUILD)/$(FIRMWARE).map
+ 
++# openmv-ota: extra link flags (the device-lockdown --wrap gate) injected by `build firmware`.
++LDFLAGS += $(OMV_OTA_EXTRA_LDFLAGS)
++
+ ifeq ($(OMV_USB_STACK_TINYUSB), 1)
+ LDFLAGS += -Wl,--wrap=mp_hal_stdio_poll \
+            -Wl,--wrap=mp_hal_stdout_tx_strn

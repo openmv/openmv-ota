@@ -60,6 +60,15 @@ class OtaConfig:
     # it. "open": the bootloader opens it on every boot, should a chip ever shut it; the fuse
     # overrides that too.
     debug: str = "closed"
+    # DEVICE LOCKDOWN. A locked (secure-boot-closed) camera refuses, over USB, the paths that can
+    # change what it runs: the REPL, and the IDE protocol's write/ioctl/exec (script injection,
+    # file writes). Monitoring (framebuffer preview, stdout, stats) still works, and the /flash
+    # drive stays -- boot.py/main.py on it are dead (the frozen boot.py runs /rom). A fused chip
+    # engages this on its own (the firmware reads the same fuses the boot stub does); it is not a
+    # knob you turn off there. "lockdown = true" FORCES it on an unlocked bench camera so it can be
+    # tested without burning fuses -- separate from secure_boot="always" on purpose, so a bench can
+    # test secure boot and keep its REPL.
+    lockdown: bool = False
     # PLATFORM MODE. A fleet whose cameras are built with product_id 0 can move them
     # between product lines, so their images cannot be ordered by a per-product version
     # -- they are ordered by the account's publish counter, which every build has to take
@@ -161,6 +170,7 @@ def parse_config(text: str, default_name: str) -> OtaConfig:
         max_attempts=_max_attempts(ota),
         secure_boot=_secure_boot(ota),
         debug=_debug(ota),
+        lockdown=bool(ota.get("lockdown", False)),
         platform=bool(ota.get("platform", False)),
         per_camera_encryption=bool(ota.get("per_camera_encryption", False)),
         keykeeper_pin=str(ota.get("keykeeper_pin") or ""),
@@ -285,6 +295,11 @@ def render_config(
             "# debug = \"open\"          # have the bootloader open a closed N6's debug port on every\n"
             "#                           boot. Leaving it out does not shut the port: only the\n"
             "#                           chip's debug-lock fuse does, and that overrides this.\n"
+            "\n"
+            "# lockdown = true         # force the device lockdown on an unlocked bench camera: no\n"
+            "#                           REPL and no IDE script injection over USB, as a locked chip\n"
+            "#                           does on its own. Monitoring and the /flash drive stay. For\n"
+            "#                           testing that path on a chip whose fuses are not burnt.\n"
             "\n"
             "# platform = true         # you build for cameras whose product_id is 0, so they can\n"
             "#                           be moved between product lines. Their images are ordered\n"

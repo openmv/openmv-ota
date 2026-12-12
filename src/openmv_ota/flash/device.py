@@ -7,8 +7,10 @@ the USB serial number so the flash command can target that exact board (``dfu-ut
 several are attached.
 
 Two reset paths to the same place:
-- **OpenMV-protocol boards** run ``machine.bootloader()`` via ``mpremote`` -- the firmware
-  writes the OpenMV boot magic and resets into its own DFU (37c5:9xxx), not the ST one.
+- **OpenMV-protocol boards** are asked over the IDE protocol (SYS_BOOT, as the IDE asks), then
+  over the REPL (``machine.bootloader()``, in a raw write and then via ``mpremote``) -- the
+  firmware writes the OpenMV boot magic and resets into its own DFU (37c5:9xxx), not the ST one.
+  A locked camera has no REPL, and takes the protocol's request.
 - **Arduino boards** take a 1200-baud serial touch (the MCUboot reset signal).
 
 A board already in its bootloader isn't a serial port, so it isn't discovered here. Nothing here
@@ -74,14 +76,68 @@ _INTERRUPT_TRIES = 5
 _INTERRUPT_FOR_S = 12    # keep at it across a reboot or two (see _interrupt_until_gone)
 _GONE_WAIT_S = 3         # off USB this long = in its bootloader, not just rebooting
 
+# The IDE protocol (openmv's protocol/omv_protocol.h), which the firmware speaks on the same
+# USB serial port once the host opens it at the magic baud rate: a 10-byte header, SYNC[2]
+# SEQ[1] CHAN[1] FLAGS[1] OPCODE[1] LEN[2] CRC16[2], the CRC (polynomial 0xF94F, init 0xFFFF,
+# not reflected) over the eight bytes before it. PROTO_SYNC puts the camera's parser at
+# sequence 0; SYS_BOOT is what the IDE's own "reset into the bootloader" sends. Both are
+# header-only, so the two packets are constants.
+_PROTOCOL_BAUD = 921600
+_PROTOCOL_SYNC_WORD = 0xD5AA
+_PROTOCOL_OP_SYNC = 0x00
+_PROTOCOL_OP_SYS_BOOT = 0x11
+
+
+def _crc16(data: bytes) -> int:
+    crc = 0xFFFF
+    for b in data:
+        crc ^= b << 8
+        for _ in range(8):
+            crc = ((crc << 1) ^ 0xF94F) & 0xFFFF if crc & 0x8000 else (crc << 1) & 0xFFFF
+    return crc
+
+
+def _protocol_packet(opcode: int) -> bytes:
+    import struct
+    head = struct.pack("<HBBBBH", _PROTOCOL_SYNC_WORD, 0, 0, 0, opcode, 0)
+    return head + struct.pack("<H", _crc16(head))
+
+
+def _boot_over_protocol(port: str) -> None:
+    """Ask for the bootloader the way the IDE does: over the protocol, not the REPL. A LOCKED
+    camera (device lockdown: secure boot closed, or [ota].lockdown) has no REPL to interrupt
+    into -- Ctrl-C only restarts its app -- but takes SYS_BOOT, which lands in the bootloader
+    that on a closed chip writes only signed images. An unlocked camera takes it too, so this
+    goes first; the REPL path below is for firmware without the protocol. Best effort, as
+    _interrupt: the port vanishing is the call working."""
+    import serial
+    try:
+        s = serial.Serial(port, _PROTOCOL_BAUD, timeout=0.05, write_timeout=1)
+    except (OSError, ValueError):
+        return
+    try:
+        s.write(_protocol_packet(_PROTOCOL_OP_SYNC))
+        time.sleep(0.03)
+        s.write(_protocol_packet(_PROTOCOL_OP_SYS_BOOT))
+        time.sleep(0.03)
+    except OSError:                            # the port went: it's on its way to the bootloader
+        pass
+    finally:
+        try:
+            s.close()
+        except OSError:
+            pass
+
 
 def _interrupt(port: str) -> None:
-    """Break into the camera's REPL and ask for the bootloader in ONE write, repeated a few times:
-    Ctrl-C stops the app and the line lands at the REPL it falls into. Faster than mpremote's
-    raw-REPL handshake, so it beats an app whose armed watchdog resets the board ~100 ms after
-    Ctrl-C, and it needs no REPL handshake at all. Best effort: the port vanishing mid-write is
-    the call working."""
+    """Ask the camera for its bootloader: over the IDE protocol first (_boot_over_protocol),
+    then by breaking into its REPL and asking in ONE write, repeated a few times: Ctrl-C stops
+    the app and the line lands at the REPL it falls into. Faster than mpremote's raw-REPL
+    handshake, so it beats an app whose armed watchdog resets the board ~100 ms after Ctrl-C,
+    and it needs no REPL handshake at all. Best effort: the port vanishing mid-write is the
+    call working."""
     import serial
+    _boot_over_protocol(port)
     try:
         s = serial.Serial(port, 115200, timeout=0.05, write_timeout=1)
     except (OSError, ValueError):

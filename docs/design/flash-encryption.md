@@ -2,8 +2,9 @@
 
 **Status: built.** The N6 and the RT1062 keep their firmware and app as ciphertext at rest;
 the AE3, the H7 Plus and the Pure Thermal keep their app as ciphertext. The Arduino boards
-and the M4/M7/H7 are not encrypted, and device lockdown (debug-port and boot protection) is
-not built. This page is in the order the work happened: the survey and the first decisions
+and the M4/M7/H7 are not encrypted. Secure boot and the device lockdown came after this page
+([firmware-updates.md](firmware-updates.md#the-bootloader-checks-the-stub)); the debug-port fuse
+is burned by nothing here. This page is in the order the work happened: the survey and the first decisions
 (2026-11-04, the N6 only) come first and are kept as written, and each "as built" section
 records what a board does. Where the two differ, the "as built" section is the truth.
 
@@ -589,7 +590,8 @@ by design.
   the running slot as mapped as far as its image reaches, and as stored past that.
 - **What this does not protect.** The firmware in MRAM is in the clear, and so is the flash
   key beside it: both are inside the chip, and are as private as the chip's debug port. On an
-  open camera that is not private. Device lockdown, which closes the port, is not built.
+  open camera that is not private. The debug-port fuse, which closes it, is the last step of a
+  lockdown and one no tool here burns.
 
 Measured on an OpenMV AE3 over Wi-Fi, each scenario from a factory flash (2026-11-16):
 

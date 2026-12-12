@@ -60,9 +60,13 @@ void port_debug_open(void) {
 
 #define SEC_CONFIG_CLOSED   (1U << 1)   // fuse word 6 (CFG5): SEC_CONFIG[1]
 
-bool port_secure_boot(void) {
+bool port_secure_closed(void) {
     CCM->CCGR2 |= CCM_CCGR2_CG6_MASK;   // the fuse controller's clock
-    if (OCOTP->CFG5 & SEC_CONFIG_CLOSED) {
+    return (OCOTP->CFG5 & SEC_CONFIG_CLOSED) != 0;
+}
+
+bool port_secure_boot(void) {
+    if (port_secure_closed()) {
         return true;
     }
     const volatile uint32_t *srk[] = {

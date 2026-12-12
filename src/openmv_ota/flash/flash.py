@@ -414,7 +414,9 @@ def _imx_catch_and_reset(raw: dict, python3: str, mpremote: str | None, serial: 
             # /flash, having just failed to write it (OSError 5). A direct exec asks the firmware
             # for the one thing needed. Fire and forget either way -- the call tears down the
             # USB-CDC mid-exec, so there is no exit status worth waiting for; the CATCHER decides
-            # whether it worked.
+            # whether it worked. The IDE protocol's request goes first, as in device.reset(): a
+            # locked camera has no REPL for the exec to reach, and takes that.
+            device._boot_over_protocol(cam.port)
             subprocess.Popen([*_mpremote(mpremote), "connect", cam.port,
                               "exec", "import machine; machine.bootloader()"],
                              stdout=subprocess.DEVNULL, stderr=subprocess.DEVNULL)

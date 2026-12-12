@@ -273,6 +273,7 @@ def _build_one(p, repo: Path, name: str, out_dir: Path, *, jobs, incremental,
     kmod: Path | None = None
     xmod: Path | None = None
     wmod: Path | None = None
+    lockdown_wraps: list[str] = []     # the device lockdown's wrapped symbols, when it applies
     carried: list = []
     toc_signer: Path | None = None     # a private toolkit copy holding the AE3 TOC's signing key
     # A link where the build writes in the firmware tree takes the write where it points: the
@@ -292,6 +293,10 @@ def _build_one(p, repo: Path, name: str, out_dir: Path, *, jobs, incremental,
                 _bootloader_checks_stub(p, repo, name, overlay, tmp, jobs)
                 _bootloader_keeps_keys(name, overlay)
                 _bootloader_rewritable(p, name, overlay)
+                lockdown_wraps = _firmware_lockdown(p, repo, name, overlay, tmp, jobs)
+                if lockdown_wraps:         # the firmware's link redirects these to the lockdown
+                    build_args.append("OMV_OTA_EXTRA_LDFLAGS=" + " ".join(
+                        "-Wl,--wrap=%s" % w for w in lockdown_wraps))
                 build_args.append("OMV_BOARD_CONFIG_DIR=%s/" % overlay.as_posix())
                 genlink = _gen_linker_for_overlay(repo, tmp)
                 if genlink is not None:
@@ -325,6 +330,7 @@ def _build_one(p, repo: Path, name: str, out_dir: Path, *, jobs, incremental,
             _check_stub_link(repo, name, layout)
         if ota:
             _check_dfu_gate_links(repo, name)
+            _check_lockdown_links(repo, name, lockdown_wraps)
         outputs = _collect_outputs(repo, name, out_dir)
         if ota:
             _sign_bootloader_for_rom(p, repo, name, out_dir, key_passphrase_file)
@@ -887,6 +893,64 @@ def _bootloader_checks_stub(p, repo: Path, name: str, overlay: Path, tmp: Path, 
     c.write_text(c.read_text(encoding="utf-8")
                  + "\n// openmv-ota: a DFU upload goes to boot_verify.o first, which refuses it on a "
                  "closed chip.\n#define tud_dfu_upload_cb omv_ota_tree_upload\n", encoding="utf-8")
+
+
+def _firmware_lockdown(p, repo: Path, name: str, overlay: Path, tmp: Path, jobs) -> list[str]:
+    """Have the firmware this build makes refuse, on a locked camera, the USB paths that could
+    change what it runs: the REPL, and the IDE protocol's channel writes/ioctls/exec (script
+    injection) -- the device lockdown (``stub/common/lockdown.c`` carries the design note).
+
+    The lockdown is a relocatable object the stub's build makes with the port's secure boot
+    read (the one the stub itself decides "closed" with), pulled into the FIRMWARE's link by the
+    overlay's ``board_config.h`` (``INPUT``, on the firmware's linker script only: the
+    bootloader's defines ``BOOTLOADER``) and wired by ``--wrap`` flags on the firmware's link,
+    which the tree takes through its ``OMV_OTA_EXTRA_LDFLAGS`` hook (``firmware_carry/openmv/``
+    carries that hook until openmv has it). On an open camera every wrapper calls straight
+    through, so dev cameras are unchanged. Returns the wrapped symbols, for the link check
+    (:func:`_check_lockdown_links`); empty when the lockdown does not apply to this board -- no
+    boot stub, or a port that cannot read its fuses with no ``[ota].lockdown`` to force it."""
+    from . import stub as stub_mod
+    if get_board(name).stub is None:
+        return []
+    obj = stub_mod.build_lockdown(p, name, tmp / "lockdown.o", jobs)
+    if obj is None:                                  # no fuse read on this port, nothing forced
+        return []
+    h = overlay / "board_config.h"
+    h.write_text(h.read_text(encoding="utf-8")
+                 + "\n// openmv-ota: the device lockdown, in the firmware's link only (once: the link\n"
+                 "// script includes this file more than once; the bootloader's defines BOOTLOADER).\n"
+                 "#if defined(LINKER_SCRIPT) && !defined(BOOTLOADER) && !defined(OMV_OTA_LOCKDOWN)\n"
+                 "#define OMV_OTA_LOCKDOWN\nINPUT(%s)\n#endif\n" % obj.as_posix(), encoding="utf-8")
+    return list(stub_mod.LOCKDOWN_WRAPS)
+
+
+def _check_lockdown_links(repo: Path, name: str, wraps: list[str]) -> None:
+    """After the build, make sure the device lockdown really sits in the firmware's path.
+
+    The wrappers guard something only if the firmware's calls were redirected to them -- what
+    ``--wrap`` does, and it needs the ``OMV_OTA_EXTRA_LDFLAGS`` hook in the firmware's port
+    makefile. A tree without the hook still links: the flags are simply never seen, nothing
+    references the object's wrappers, ``--gc-sections`` drops them, and a locked camera keeps its
+    REPL. So every wrapper's symbol must survive into the final ELF, which with sections
+    garbage-collected means something called it. The names live in the ELF's string table, so a
+    byte scan sees them without a toolchain ``nm``. Nothing to check when the lockdown did not
+    apply, or when the build left no ELF."""
+    if not wraps:
+        return
+    bdir = repo / "build" / name / "bin"
+    elf = next((e for e in (bdir / "firmware_M55_HP.elf", bdir / "firmware.elf") if e.is_file()),
+               None)
+    if elf is None:
+        return
+    data = elf.read_bytes()
+    missing = [w for w in wraps if ("__wrap_%s" % w).encode() not in data]
+    if missing:
+        raise BuildError("%s: the device lockdown is not in the firmware's path -- %s did not "
+                         "survive the link, so nothing calls it: the firmware's link did not take "
+                         "the --wrap flags (the tree lacks the OMV_OTA_EXTRA_LDFLAGS hook that "
+                         "firmware_carry/openmv/lockdown-ldflags-hook.patch adds, or its port "
+                         "makefile sets LDFLAGS after it). A locked camera would keep its REPL."
+                         % (name, ", ".join("__wrap_" + m for m in missing)), exit_code=1)
 
 
 _FLASH_ORIGIN_RE = re.compile(

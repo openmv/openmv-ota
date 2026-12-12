@@ -78,6 +78,8 @@ $(BUILD)/mce.o $(BUILD)/secure_gate.o $(BUILD)/stm32n6xx_hal_cryp.o $(BUILD)/stm
 # The bootloader's check of the stub reads the same fuses (Makefile, target boot_verify).
 BOOT_VERIFY_PORT_SRC := $(PORT_DIR)/secure_gate.c
 $(BUILD)/boot/secure_gate.o: CFLAGS += -mcmse
+# ...and the firmware's device lockdown reads them the same way (Makefile, target lockdown).
+$(BUILD)/lockdown/secure_gate.o: CFLAGS += -mcmse
 endif
 
 ifeq ($(HAL_SERIES),h7)

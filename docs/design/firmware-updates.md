@@ -592,6 +592,86 @@ from there on, so it does not run as the bootloader or the stub. The write blank
 and a closed stub boots nothing it cannot verify, so a provisioned camera's app does not start
 again until `flash factory` writes it one.
 
+### The firmware refuses the REPL and script injection
+
+Secure boot decides what a camera boots. It says nothing about what the firmware, once booted,
+does for whoever holds the USB cable, and OpenMV's firmware offers two ways to run code of
+theirs: the REPL on its serial port (friendly, raw and raw-paste: all of Python, which reads and
+writes any memory), and the IDE protocol (`protocol/omv_protocol.c`), whose host writes a script
+into the stdin channel (`CHANNEL_WRITE`, or the channel's `STDIN_EXEC`, `STOP` and `RESET`
+ioctls) and has it run. A closed camera's firmware shuts both: an object `build firmware` links
+into the firmware (`stub/common/lockdown.c`, built from the stub's sources with the port's
+`secure_gate.c` by the stub Makefile's `lockdown` target, for every board whose port reads its
+fuses), under the linker's `--wrap` of four of the firmware's symbols:
+
+- `pyexec_friendly_repl` and `pyexec_raw_repl`: on a locked camera the wrapper resets the board
+  instead. An app that ends, or dies on Ctrl-C, starts the camera over; mpremote's raw-REPL
+  handshake does the same.
+- `omv_protocol_init_default`, which registers the firmware's default channels: the wrapper lets
+  it, then registers over the stdin channel's slot a copy with `write`, `ioctl` and `exec`
+  cleared and the write flag off. `omv_protocol_register_channel`, for a channel the firmware or
+  the app adds later: the same copy, from a fixed pool of `OMV_PROTOCOL_CHANNEL_MAX` descriptors
+  (the registry's own size; a full pool refuses the channel). The transport channel, which the
+  protocol itself reads and writes through, is passed through whole. A host's reads (the frame
+  buffer, stdout, channel lists and statistics) answer; its writes and ioctls get
+  `STATUS_INVALID`. `SYS_RESET` and `SYS_BOOT` are system commands the parser handles itself
+  and are left alone: a reset starts the app over, and the bootloader a closed chip boots into
+  writes only signed images and reads nothing back.
+
+On an open camera every wrapper calls straight through to the symbol it wraps. What stays on a
+locked camera: the `/flash` drive, whose `boot.py` and `main.py` are not run (the firmware's
+frozen `boot.py` runs the app from `/rom`), and everything the cloud SDK does over the network.
+
+"Locked" is `port_secure_closed()`, a read beside the stub's gate in each port's `secure_gate.c`:
+the N6's fuse word 18, bits 3:0 (the life cycle, which `flash lockdown --step close` burns), the
+RT1062's SEC_CONFIG[1], the AE3's SE life cycle past DM, each failing closed when it cannot be
+read. Not `port_secure_boot()`, which the stub's gate also takes on the key hash alone: with the
+hash burned and the ROM still open, whoever holds the camera reflashes it with firmware of their
+own, so a lockdown there protects nothing, and `flash lockdown` has its `close` step still to run
+over the REPL. So `close` is the last command a camera takes over its REPL, and `--step status`
+reads a camera that is not yet closed. `[ota].lockdown = true` builds the object with
+`OMV_OTA_LOCKDOWN_FORCE`, which answers locked on any chip: the bench path, apart from
+`secure_boot = "always"`, so a bench can test secure boot with its REPL and the lockdown without
+fuses.
+
+The link: the overlay's `board_config.h` adds `INPUT(lockdown.o)` under the guards only the
+firmware's link script defines (`LINKER_SCRIPT`, not `BOOTLOADER`: the bootloader keeps its own
+protocol), and the `--wrap` flags ride on one hook in the tree, `LDFLAGS +=
+$(OMV_OTA_EXTRA_LDFLAGS)` in each port's makefile, which `build firmware` carries as
+`firmware_carry/openmv/lockdown-ldflags-hook.patch` until it is upstream (the ports set `LDFLAGS`
+with `=`, so the overlay cannot append to them). An unreferenced `__wrap_` function is dropped by
+`--gc-sections`, so the build reads the final ELF for all four names: a tree whose link went
+around the object fails there.
+
+`flash` asks a running camera for its bootloader over the protocol first (`SYS_BOOT`, framed as
+the firmware checks it: the sync word, a CRC16 over the header, after a `PROTO_SYNC`), then over
+the REPL as before; a locked camera takes the first and is reflashed, erased and read (nothing)
+like an open one.
+
+Measured on the N6 secure node (2026-12-11; the chip closed on 2026-12-08, its firmware built as
+the fuses say, with `debug = "open"`), over the protocol on its USB serial port. Before, with the
+firmware it had: `mpremote exec` answered, and `CHANNEL_WRITE` of a script to the stdin channel,
+then its `EXEC` and `STOP` ioctls, were each acknowledged. `flash factory` wrote the new firmware
+and factory image (2 min 41 s) and the camera booted. After: `SYS_INFO`, `CHANNEL_LIST` and the
+stdout channel's `CHANNEL_SIZE` answered with their data; the channel list showed stdin's write
+flag gone (flags 0x06 before, 0x04 after); the same `CHANNEL_WRITE`, `EXEC` and `STOP` were each
+refused with `STATUS_INVALID`. `mpremote exec` got `Input/output error` from a port that had gone:
+the camera reset, passed through its bootloader's DFU window and was back on USB running its app
+within 3 s. `flash firmware`, which asks over the protocol, put it in its bootloader and wrote
+the firmware (18 s), and it booted.
+
+The same on the RT1062 secure node (HAB closed 2026-12-08) and the AE3 secure node (provisioned
+2026-12-09), each built as its fuses say, the same day: before, the REPL answered and the script
+was taken; after `flash factory` (4 min 11 s through the resident bootloader on the RT1062, 3 min
+51 s over DFU on the AE3) the reads answered, stdin's write flag was gone, the three injection
+requests were refused with `STATUS_INVALID`, and `mpremote exec` got `Input/output error` from a
+port that had gone, the camera coming back through its bootloader (the RT1062's resident
+bootloader, the AE3's DFU window) and running its app. `flash firmware` over the protocol
+landed on both: the RT1062's catcher claimed the resident bootloader it was sent into (53 s in
+all; the camera was back on USB within a minute), the AE3 took both cores' images over DFU
+(23 s) and booted. On the AE3 the gate is the bootloader's note of the SE life cycle in the HP
+core's DTCM, which the firmware still finds.
+
 ## Stub algorithm
 
 1. Read both slots' trailers; parse; verify certificate + signature; check product
