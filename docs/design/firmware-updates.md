@@ -648,6 +648,30 @@ the firmware checks it: the sync word, a CRC16 over the header, after a `PROTO_S
 the REPL as before; a locked camera takes the first and is reflashed, erased and read (nothing)
 like an open one.
 
+Measured on the N6 secure node (2026-12-11; the chip closed on 2026-12-08, its firmware built as
+the fuses say, with `debug = "open"`), over the protocol on its USB serial port. Before, with the
+firmware it had: `mpremote exec` answered, and `CHANNEL_WRITE` of a script to the stdin channel,
+then its `EXEC` and `STOP` ioctls, were each acknowledged. `flash factory` wrote the new firmware
+and factory image (2 min 41 s) and the camera booted. After: `SYS_INFO`, `CHANNEL_LIST` and the
+stdout channel's `CHANNEL_SIZE` answered with their data; the channel list showed stdin's write
+flag gone (flags 0x06 before, 0x04 after); the same `CHANNEL_WRITE`, `EXEC` and `STOP` were each
+refused with `STATUS_INVALID`. `mpremote exec` got `Input/output error` from a port that had gone:
+the camera reset, passed through its bootloader's DFU window and was back on USB running its app
+within 3 s. `flash firmware`, which asks over the protocol, put it in its bootloader and wrote
+the firmware (18 s), and it booted.
+
+The same on the RT1062 secure node (HAB closed 2026-12-08) and the AE3 secure node (provisioned
+2026-12-09), each built as its fuses say, the same day: before, the REPL answered and the script
+was taken; after `flash factory` (4 min 11 s through the resident bootloader on the RT1062, 3 min
+51 s over DFU on the AE3) the reads answered, stdin's write flag was gone, the three injection
+requests were refused with `STATUS_INVALID`, and `mpremote exec` got `Input/output error` from a
+port that had gone, the camera coming back through its bootloader (the RT1062's resident
+bootloader, the AE3's DFU window) and running its app. `flash firmware` over the protocol
+landed on both: the RT1062's catcher claimed the resident bootloader it was sent into (53 s in
+all; the camera was back on USB within a minute), the AE3 took both cores' images over DFU
+(23 s) and booted. On the AE3 the gate is the bootloader's note of the SE life cycle in the HP
+core's DTCM, which the firmware still finds.
+
 ## Stub algorithm
 
 1. Read both slots' trailers; parse; verify certificate + signature; check product
