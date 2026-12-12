@@ -1867,6 +1867,27 @@ def test_stub_link_guard_reads_the_main_core_on_the_ae3(tmp_path):
         fw._check_stub_link(tmp_path, "OPENMV_AE3", stub)
 
 
+def test_dfu_gate_guard_refuses_a_gate_the_tinyusb_object_bypasses(tmp_path):
+    """The read block gates DFU uploads through boot_verify.o's tud_dfu_upload_cb. If the
+    overlay's rename reached TinyUSB's own dfu_device.c, its callback would be the renamed
+    reader (omv_ota_tree_upload) and a locked camera would read its flash back over USB.
+    Refused after the build; a board without a DFU gate, or a build with no TinyUSB DFU object,
+    is nothing to check."""
+    boot = tmp_path / "build" / "OPENMV_N6" / "boot" / "lib" / "tinyusb" / "src" / "class" / "dfu"
+    fw._check_dfu_gate_links(tmp_path, "OPENMV4P")           # no DFU gate on this bootloader
+    fw._check_dfu_gate_links(tmp_path, "OPENMV_N6")          # no object built yet
+    boot.mkdir(parents=True)
+    obj = boot / "dfu_device.o"
+    obj.write_bytes(b"\x7fELF\x00\x00tud_dfu_upload_cb\x00rest")   # the gate's callback, as today
+    fw._check_dfu_gate_links(tmp_path, "OPENMV_N6")
+    obj.write_bytes(b"\x7fELF\x00\x00omv_ota_tree_upload\x00rest")  # the rename leaked into TinyUSB
+    with pytest.raises(BuildError, match="OPENMV_N6: the bootloader's DFU upload gate is bypassed"):
+        fw._check_dfu_gate_links(tmp_path, "OPENMV_N6")
+    obj.write_bytes(b"\x7fELF\x00\x00some_other_cb\x00rest")        # TinyUSB's callback renamed away
+    with pytest.raises(BuildError, match="does not reference tud_dfu_upload_cb"):
+        fw._check_dfu_gate_links(tmp_path, "OPENMV_N6")
+
+
 def test_a_mislinked_ota_build_is_refused_before_anything_is_collected(make_project, monkeypatch):
     from openmv_ota.romfs.boards import get_board
     stub = get_board("OPENMV_N6").stub
