@@ -38,6 +38,7 @@ import threading
 import time
 
 import bench_server                          # ephemeral per-run update server (sibling module)
+import winc_peer                             # the winc_sockets scenario's node-side socket peer (sibling)
 
 HOME = os.path.expanduser("~")
 
@@ -59,6 +60,7 @@ CFG = {
     "ca_board": env("OTA_CA_BOARD", "/rom/bench-ca.pem"),
     "wifi_ssid": env("WIFI_SSID", ""),
     "wifi_pass": env("WIFI_PASSWORD", ""),
+    "winc_peer": "",                     # the node's LAN ip once winc_peer.start() runs (winc_sockets)
     "project": env("PROJECT_DIR", HOME + "/proj"),
     "venv": env("OTA_VENV", HOME + "/ota-venv"),
     "sdk": env("SDK_HOME", HOME + "/openmv-sdk-1.6.0"),
@@ -174,6 +176,7 @@ BOARDS = {
         "flash": "dfu_cli",                  # OpenMV DFU (machine.bootloader() -> 37c5:924a) + `dfu-util -w`,
                                              # via the SAME `openmv-ota flash factory` CLI as the N6
         "jlink_device": "STM32H743VI",       # debug-only name, used ONLY by _ensure_cdc to SWD-reset
+        "winc": True,                        # the ATWINC1500 shield: runs winc_sockets (its socket contract)
     },
     # --- Arduino MCUboot boards ------------------------------------------------------------------
     # Both are STM32H7 like the H7 Plus, but with ONBOARD CYW4343 wifi instead of a WINC1500 shield.
@@ -417,6 +420,10 @@ def _desk_ready():
                    env=env, check=True, timeout=60)
 
 COVERAGE = {
+    # The winc_sockets bench app's own witnesses (built in bench_main_py, said on the UART):
+    "winc: done": "winc.done",          # every test in the battery ran (expected)
+    "winc: FAIL": "winc.fail",          # one of them failed (forbidden)
+    "winc: skip": "winc.skip",          # the firmware's WINC driver predates pollable sockets (skip)
     # v2 HAS NO GOLDEN SLOT, so these no longer name one. boot.py mounts whichever slot is
     # newest and valid (A or B, by install counter), and the interesting distinction is not
     # WHICH slot ran but WHETHER a slot had to be rejected to get there:
@@ -942,6 +949,28 @@ SCENARIOS["watchdog"] = dict(
     forbid=SCENARIOS["delta"]["forbid"] + ["app.wdt_reset"],
 )
 
+# THE WINC1500's SOCKET CONTRACT, on the one fleet board that has the shield (the H7 Plus). The
+# OTA/cloud runtime drives these sockets with poll() and asyncio -- the Oct bench relay wedge WAS
+# poll() reporting a full socket writable -- so the fleet proves them: non-blocking connect,
+# readiness (RD/WR/EOF), asyncio plain + TLS, listen/accept via poll, send into a non-reading peer
+# (EAGAIN, no WR until the module drains, WR back when it does), recv ETIMEDOUT, disconnect/
+# reconnect, and recovery from the two-unread-sockets starve. The battery runs AS the bench app
+# and reports on the marker UART (an armed-watchdog golden makes a REPL-driven test impossible),
+# against winc_peer.py started on the node for the run. No install: publish="none", judged by
+# its own markers. Not inherited from delta -- none of its install markers apply.
+SCENARIOS["winc_sockets"] = dict(
+    desc="WINC1500 stream sockets: the contract the OTA/cloud runtime relies on (non-blocking "
+         "connect, poll readiness, asyncio + TLS, accept, send into full buffers, EOF, timeouts, "
+         "reconnect, starve recovery)",
+    publish="none", app="winc_sockets", end="golden", by_marker=True,
+    expect=["winc.done"],               # every test ran...
+    forbid=["winc.fail"],               # ...and none failed
+    # On a firmware whose WINC driver predates pollable sockets (the socket ioctl answers EIO) the
+    # app says so and the scenario reads as SKIPPED, not failed: it lands ahead of that firmware
+    # and starts asserting the moment the fleet builds it. The only scenario with a skip set.
+    skip=["winc.skip"],
+)
+
 # The watchdog NEGATIVE path: prove the WWDG actually BITES when feeding stops -- and recovers as a
 # SINGLE bite. The wdt_bite app arms + feeds ~1s (steady feeding demonstrably works), STOPS (->
 # wdt.stop); the window expires and the board resets; the next boot sees reset_cause()==3 and logs
@@ -1312,6 +1341,13 @@ def _trial_mark(board):
     return {"boot.marked", "boot.marked_verify"}
 
 
+def scenario_skip(key):
+    """The markers that say a scenario does not APPLY on this firmware -- not that it failed. When
+    one fires the leg stops waiting and scores the scenario as skipped (trace["skipped"]). Only
+    winc_sockets has one: its battery self-skips on a WINC driver that predates pollable sockets."""
+    return frozenset(SCENARIOS[key].get("skip", ()))
+
+
 def scenario_markers(board, key, then=False):
     """(expect, forbid) marker sets for a scenario, with {cov_write}, {sync_idle}, {trial_mark} and
     {checkin_read} resolved per board. ``then``: the sets of the scenario's second phase.
@@ -1484,6 +1520,8 @@ def regression_scenarios(board, network):
                 "watchdog_recover"]                  # ...and survives run() rebuilding the network
     if board == "OPENMV_N6":
         scs.append("watchdog_bite")
+    if BOARDS[board].get("winc"):                      # the WINC1500 shield (H7 Plus): its socket
+        scs.append("winc_sockets")                     # contract, as the OTA/cloud runtime uses it
     if board in FW_CORRUPT_BOARDS:                     # last: their app is the plain confirm one,
         scs += ["fw_corrupt", "blob_corrupt"]          # and they take the REPL to reach DFU
     if board in BODY_CORRUPT_BOARDS:
@@ -1826,6 +1864,203 @@ class UartCapture:
 _GOLDEN_RUN = os.urandom(4).hex()
 
 
+def _winc_sockets_policy():
+    """The ``winc_sockets`` bench app's body: the WINC1500 socket battery run AS the device app
+    (the fleet golden's armed watchdog makes a REPL-driven test impossible) and reported on the
+    marker UART -- one ``winc: T<n> <name> PASS`` line per test, ``winc: FAIL ...`` on a failure
+    (forbidden), ``winc: done <n>/<n>`` at the end (expected). On a firmware whose WINC driver
+    predates pollable sockets (the socket ioctl answers EIO) it says ``winc: skip`` instead, so
+    the scenario reads as skipped, not failed, until that firmware lands. The peer is
+    winc_peer.py on the node at CFG["winc_peer"]; the asyncio tests await inside the app's own
+    loop (no nested asyncio.run). Each test is isolated: one failure never stops the run."""
+    code = r'''
+    import socket, select, errno, time, ssl
+    _PEER = __PEER__
+    _SSID, _PASS = __SSID__, __PASS__
+    _EINPROGRESS = getattr(errno, 'EINPROGRESS', 115)
+    _EAGAIN = getattr(errno, 'EAGAIN', 11)
+    _ETIMEDOUT = getattr(errno, 'ETIMEDOUT', 110)
+    _POLLIN, _POLLOUT = select.POLLIN, select.POLLOUT
+    _POLLHUP = getattr(select, 'POLLHUP', 16)
+    _res = []
+
+    def _rep(n, name, ok, detail=''):
+        if ok:
+            _blog.info('winc: T%d %s PASS %s' % (n, name, detail))
+        else:
+            _blog.error('winc: FAIL T%d %s %s' % (n, name, detail))
+        _res.append(bool(ok))
+
+    def _conn(port, timeout=5):
+        s = socket.socket()
+        s.settimeout(timeout)
+        s.connect((_PEER, port))
+        return s
+
+    async def _aecho(port, ctx=None):
+        r, w = await asyncio.wait_for(asyncio.open_connection(_PEER, port, ssl=ctx), 10)
+        w.write(b'async!')
+        await w.drain()
+        d = await asyncio.wait_for(r.readexactly(6), 10)
+        w.close()
+        await w.wait_closed()
+        return d
+
+    async def _t1():
+        s = _conn(7000); s.send(b'hello'); d = s.recv(5); s.close()
+        return d == b'hello', 'd=%r' % d
+
+    async def _t2():
+        s = socket.socket(); s.setblocking(False)
+        try:
+            s.connect((_PEER, 7000)); inprog = False
+        except OSError as e:
+            inprog = (e.errno == _EINPROGRESS)
+            if not inprog:
+                s.close(); return False, 'connect errno %s, not EINPROGRESS' % e.errno
+        p = select.poll(); p.register(s, _POLLOUT); ev = p.poll(5000)
+        wr = bool(ev) and bool(ev[0][1] & _POLLOUT)
+        s.setblocking(True); s.settimeout(5); s.send(b'nb'); d = s.recv(2); s.close()
+        return wr and d == b'nb', 'inprogress=%s writable=%s d=%r' % (inprog, wr, d)
+
+    async def _t3():
+        s = _conn(7000); p = select.poll(); p.register(s, _POLLIN)
+        pre = p.poll(0); pre_rd = bool(pre) and bool(pre[0][1] & _POLLIN)
+        s.send(b'rd'); ev = p.poll(5000); rd = bool(ev) and bool(ev[0][1] & _POLLIN)
+        d = s.recv(2); s.close()
+        return rd and d == b'rd' and not pre_rd, 'pre_rd=%s rd=%s d=%r' % (pre_rd, rd, d)
+
+    async def _t4():
+        s = _conn(7001); d1 = s.recv(2); d2 = s.recv(2)
+        p = select.poll(); p.register(s, _POLLIN); ev = p.poll(1000)
+        rd = bool(ev) and bool(ev[0][1] & (_POLLIN | _POLLHUP))
+        d3 = s.recv(2); s.close()
+        return d1 == b'hi' and d2 == b'' and rd and d3 == b'', 'd1=%r d2=%r rd_on_eof=%s d3=%r' % (d1, d2, rd, d3)
+
+    async def _t5():
+        d = await _aecho(7000)
+        return d == b'async!', 'd=%r' % d
+
+    async def _t6():
+        ctx = ssl.SSLContext(ssl.PROTOCOL_TLS_CLIENT); ctx.verify_mode = ssl.CERT_NONE
+        d = await _aecho(7443, ctx)
+        return d == b'async!', 'd=%r' % d
+
+    async def _t7():
+        ls = socket.socket(); ls.bind(('0.0.0.0', 7777)); ls.listen(2)
+        c = _conn(7002); c.send(b'dial 7777\n')
+        p = select.poll(); p.register(ls, _POLLIN); ev = p.poll(10000)
+        rd = bool(ev) and bool(ev[0][1] & _POLLIN)
+        ls.settimeout(10)
+        try:
+            a, _ = ls.accept(); a.settimeout(5); d = a.recv(8); a.send(d); a.close()
+        except OSError as e:
+            d = 'accept %r' % (e,)
+        reply = c.recv(64); c.close(); ls.close()
+        return rd and d == b'dialback' and reply.startswith(b'ok'), 'rd_listener=%s d=%r reply=%r' % (rd, d, reply)
+
+    async def _t8():
+        s = _conn(7003); s.setblocking(False); buf = b'x' * 1024
+        sent, eagain, other = 0, False, None
+        t0 = time.ticks_ms()
+        while time.ticks_diff(time.ticks_ms(), t0) < 15000 and sent < 400 * 1024:
+            try:
+                sent += s.send(buf) or 0
+            except OSError as e:
+                if e.errno == _EAGAIN:
+                    eagain = True
+                else:
+                    other = e.errno
+                break
+        p = select.poll(); p.register(s, _POLLOUT)
+        ev = p.poll(0); wr_full = bool(ev) and bool(ev[0][1] & _POLLOUT)
+        ev2 = p.poll(5000); wr_back = bool(ev2) and bool(ev2[0][1] & _POLLOUT)
+        s.close()
+        return eagain and not wr_full and wr_back, 'sent=%dB eagain=%s other=%s poll_WR_while_full=%s wr_returns=%s' % (sent, eagain, other, wr_full, wr_back)
+
+    async def _t9():
+        s = _conn(7000); s.settimeout(1)
+        try:
+            d = s.recv(10); res, ok = 'returned %r' % d, False
+        except OSError as e:
+            res, ok = 'OSError(%d)' % e.errno, (e.errno == _ETIMEDOUT)
+        s.close()
+        return ok, res
+
+    async def _t10():
+        nic = network.WINC()
+        nic.connect(_SSID, key=_PASS)
+        t0 = time.ticks_ms()
+        while not nic.isconnected() and time.ticks_diff(time.ticks_ms(), t0) < 20000:
+            await asyncio.sleep_ms(200)
+        up1 = nic.isconnected()
+        nic.disconnect(); await asyncio.sleep(1); dis = not nic.isconnected()
+        nic.connect(_SSID, key=_PASS)
+        t0 = time.ticks_ms()
+        while not nic.isconnected() and time.ticks_diff(time.ticks_ms(), t0) < 20000:
+            await asyncio.sleep_ms(200)
+        up2 = nic.isconnected()
+        try:
+            s = _conn(7000); s.send(b're'); d = s.recv(2); s.close()
+        except OSError as e:
+            d = 'conn %r' % (e,)
+        return up1 and dis and up2 and d == b're', 'up=%s disconnected=%s reconnected=%s d=%r' % (up1, dis, up2, d)
+
+    async def _t11():
+        held = []
+        for _ in range(2):
+            try:
+                held.append(_conn(7004))
+            except OSError:
+                pass
+        await asyncio.sleep(2)
+        try:
+            s = _conn(7000, 5); s.send(b'ok'); d = s.recv(2); s.close(); during = 'ok d=%r' % d
+        except OSError as e:
+            during = 'OSError(%d) (starved)' % e.errno
+        for h in held:
+            h.close()
+        await asyncio.sleep(1)
+        try:
+            s = _conn(7000, 5); s.send(b'ok'); d = s.recv(2); s.close(); ok, after = (d == b'ok'), 'recovered d=%r' % d
+        except OSError as e:
+            ok, after = False, 'NOT recovered %r' % (e,)
+        return ok, '%d held; during: %s; after close: %s' % (len(held), during, after)
+
+    async def _battery():
+        for n, name, fn in ((1, 'echo_blocking', _t1), (2, 'nonblocking_connect', _t2),
+                            (3, 'poll_rd', _t3), (4, 'eof_latch', _t4), (5, 'asyncio_echo', _t5),
+                            (6, 'asyncio_tls', _t6), (7, 'accept_dialback', _t7),
+                            (8, 'send_eagain', _t8), (9, 'recv_etimedout', _t9),
+                            (10, 'reconnect', _t10), (11, 'unread_starve', _t11)):
+            try:
+                ok, d = await fn()
+            except Exception as e:
+                ok, d = False, 'EXC %r' % (e,)
+            _rep(n, name, ok, d)
+        _blog.info('winc: done %d/%d' % (sum(_res), len(_res)))
+
+    _skip = None
+    if not hasattr(network, 'WINC'):
+        _skip = 'no network.WINC on this firmware'
+    else:
+        try:
+            _s = socket.socket(); _p = select.poll(); _p.register(_s, _POLLOUT); _p.poll(0); _s.close()
+        except OSError as _e:
+            _skip = 'socket poll unsupported (errno %s): firmware predates pollable WINC sockets' % (_e.errno,)
+    if _skip:
+        _blog.warning('winc: skip -- %s' % _skip)
+    else:
+        await _battery()
+    while True:
+        await asyncio.sleep(5)
+'''
+    return (code.lstrip("\n")
+            .replace("__PEER__", repr(CFG["winc_peer"]))
+            .replace("__SSID__", repr(CFG["wifi_ssid"]))
+            .replace("__PASS__", repr(CFG["wifi_pass"])))
+
+
 def bench_main_py(board, net, app="confirm"):
     if net == "wifi":
         # openmv_ota.wifi() picks network.WLAN, or network.WINC on the H7 Plus's ATWINC1500 shield
@@ -1954,6 +2189,12 @@ def bench_main_py(board, net, app="confirm"):
             "    while True:\n"
             "        await asyncio.sleep_ms(500)\n"
         )
+    elif app == "winc_sockets":
+        # The WINC socket battery AS the app. No run(): its check-ins would share the module with a
+        # test that fills the send buffers and starves the module on purpose, disturbing both. The
+        # peer's address (winc_peer.start() on this node) is baked in via CFG["winc_peer"].
+        start_run = ""
+        trial_policy = _winc_sockets_policy()
     else:
         trial_policy = (
             "    confirmed = False\n"
@@ -4653,7 +4894,7 @@ def _after_boot_checkin(cap, publish, timeout_s=180):
 
 
 def run_cycle(devid, golden, target, end, expect, cap, timeout_s, by_marker=False,
-              after_reset=None):
+              after_reset=None, skip=frozenset()):
     """Hard-reset the device and watch the server record + UART until the scenario's end
     state is reached (early exit) or the timeout elapses. Returns the observed state; the
     caller decides PASS/FAIL against the scenario's expect/forbid sets.
@@ -4736,7 +4977,7 @@ def run_cycle(devid, golden, target, end, expect, cap, timeout_s, by_marker=Fals
         log("cycle: %s is not recorded server-side -- scoring the UART markers" % _BOARD)
     deadline = time.time() + timeout_s
     last = None
-    saw_golden = saw_target = False
+    saw_golden = saw_target = skipped = False
     v = slot = None
     hb = 0
     while time.time() < deadline:
@@ -4755,6 +4996,7 @@ def run_cycle(devid, golden, target, end, expect, cap, timeout_s, by_marker=Fals
             saw_target = True
         marks = set(cap.points())
         have = expect <= marks
+        skipped = bool(skip & marks)             # the scenario's own "not applicable here" line
         cur = "%s/%s golden=%s markers=[%s]" % (v, slot, saw_golden, ",".join(sorted(marks)))
         if cur != last:
             log("  device " + devid[:12] + ": " + cur)
@@ -4766,7 +5008,7 @@ def run_cycle(devid, golden, target, end, expect, cap, timeout_s, by_marker=Fals
                 log("  ... still watching (%ds elapsed, %d/%d markers, on %s/%s)"   # erase/download
                     % (int(time.time() - (deadline - timeout_s)), len(marks), len(expect), v, slot))
         if by_marker:
-            if have:
+            if have or skipped:
                 break                        # no server record to corroborate: the device's own
                 #                              markers ARE the evidence, and they are complete
         elif end == "promoted":
@@ -4802,7 +5044,7 @@ def run_cycle(devid, golden, target, end, expect, cap, timeout_s, by_marker=Fals
                ((end == "promoted" and v == target and bool(slot) and have)
                 or (end == "golden" and saw_golden and v == golden)))
     return {"saw_golden": saw_golden, "saw_target": saw_target,
-            "version": v, "slot": slot, "reached_end": reached}
+            "version": v, "slot": slot, "reached_end": reached, "skipped": skipped}
 
 
 def main():
@@ -4857,6 +5099,7 @@ def main():
         trace["phases"][name] = round(time.time() - s, 1)
         return r
 
+    peer = None                               # winc_sockets: the node-side socket peer, if one ran
     try:
         log("board %s, network %s, scenario %s (%s)"
             % (args.board, network, args.scenario, spec["desc"]))
@@ -4874,6 +5117,11 @@ def main():
             CFG["bench_server"] = True
             os.environ["SSL_CERT_FILE"] = CFG["ca_node"]    # `flash factory` registers over TLS
             _desk_ready()
+            if args.scenario == "winc_sockets":
+                # The battery's peer (echo / stall / dial-back / TLS) on this node, BEFORE prepare()
+                # bakes its address into the bench app. Same per-run lifecycle as the update server.
+                peer = winc_peer.start(ota("python"), log=log)
+                CFG["winc_peer"] = peer["ip"]
         if network == "file":
             # No server record and no marker UART: the classic legs score the device's own CDC
             # account. expect/forbid are empty for these scenarios, so the shared scoring below
@@ -4978,7 +5226,8 @@ def main():
             # confirm/promote or fallback). Timing it makes install SPEED a tracked metric too.
             result = phase("install", lambda: run_cycle(
                 devid, "1.0.0", args.target, spec["end"], expect, cap, args.timeout,
-                by_marker=spec.get("by_marker", False), after_reset=publish))
+                by_marker=spec.get("by_marker", False), after_reset=publish,
+                skip=scenario_skip(args.scenario)))
         time.sleep(2)                            # let the last UART lines land
         marks = set(cap.points()) if cap is not None else set()   # file legs run capture-less
         if "app.wdt_reset" in marks and not cap.wdt_reset_after_first_boot():
@@ -4997,7 +5246,13 @@ def main():
         # PASS = the scenario reached its declared end state, hit EVERY expected path, and hit
         # NONE of the forbidden ones. So a dropped/renamed log line (missing), a safety path
         # that stopped running (missing), or a wrong path firing (forbidden) all fail the run.
-        trace["passed"] = result["reached_end"] and not missing and not forbidden
+        # ...unless the scenario said it does not APPLY here (its skip marker fired): then nothing
+        # was asserted and nothing failed -- scored as passed and flagged, never as a failure.
+        trace["skipped"] = bool(result.get("skipped"))
+        if trace["skipped"]:
+            log("note: the scenario SKIPPED itself (its skip marker fired: not applicable on this "
+                "firmware) -- scored as passed, nothing asserted")
+        trace["passed"] = trace["skipped"] or (result["reached_end"] and not missing and not forbidden)
         # THE CONSUMER, NOT JUST THE WRITE: after a green coproc run, boot the helper core and make
         # it read back this run's nonce from the partition sync() just wrote. Scored window is over,
         # so taking the REPL here costs nothing.
@@ -5144,6 +5399,7 @@ def main():
             trace["log_setup"] = cap.setup
         restore_keys()                            # `retire` rewrote the project's key files
         bench_server.stop(srv)                    # tear the per-run server + store down
+        winc_peer.stop(peer)                      # ...and the winc_sockets peer, if one ran
         trace["elapsed_s"] = round(time.time() - t0, 1)
         # CREATE THE TRACE DIRECTORY. A whole scenario -- provision, flash, install, confirm, the
         # lot -- is thrown away here if the parent directory happens not to exist, and it fails

@@ -86,7 +86,7 @@ def test_every_marker_is_expected_or_forbidden_by_some_scenario():
     for name in ota_cycle.SCENARIOS:
         for board in ota_cycle.BOARDS:
             expect, forbid = ota_cycle.scenario_markers(board, name)
-            used |= expect | forbid
+            used |= expect | forbid | ota_cycle.scenario_skip(name)   # a skip marker is a live point too
     dead = sorted(set(ota_cycle.COVERAGE.values()) - used)
     assert not dead, (
         "markers no scenario expects or forbids -- dead coverage points (add them to a "
