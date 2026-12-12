@@ -139,3 +139,39 @@ def test_check_lockdown_links_reads_the_ae3s_hp_core_elf(tmp_path):
     (bdir / "firmware_M55_HP.elf").write_bytes(
         b"\x7fELF" + b"".join(b"\x00__wrap_%s" % w.encode() for w in wraps))
     fw._check_lockdown_links(tmp_path, "OPENMV_AE3", wraps)
+
+
+# --- the whole build, with the lockdown applying ----------------------------------------------
+
+def test_build_firmware_tells_the_link_to_redirect_to_the_lockdown(make_project, monkeypatch, tmp_path):
+    """When the stub's build makes a lockdown object, the firmware's make is handed the --wrap
+    flags that redirect the wrapped symbols to it (through the tree's OMV_OTA_EXTRA_LDFLAGS
+    hook), and the firmware is still recorded. The stub's own build fails afterwards, as in the
+    provenance test, so the run ends where that test's does."""
+    from tests.build.test_firmware import _fake_make
+    fw_make = _fake_make(["bin/firmware.bin"])
+
+    def stub_make(args):
+        kv = dict(a.split("=", 1) for a in args if "=" in a)
+        if "boot_verify" in args or "lockdown" in args:
+            Path(kv["BUILD"]).mkdir(parents=True, exist_ok=True)
+            obj = "lockdown.o" if "lockdown" in args else "boot_verify.o"
+            (Path(kv["BUILD"]) / obj).write_bytes(b"\x7fELF")
+            return
+        raise BuildError("stub build failed (make): exit 2")
+
+    monkeypatch.setattr(fw, "_run_make", fw_make)
+    monkeypatch.setattr(fw, "_relink_text2", lambda *a: None)
+    monkeypatch.setattr(stub_mod, "_run_make", stub_make)
+    root, repo, _app = make_project(ota=True, app_files={
+        "main.py": "print(1)\n",
+        "settings.json": '{"app_version": "1.2.3", "vendor": "Acme"}\n'})
+    (repo / ".git" / "info").mkdir(parents=True, exist_ok=True)
+    (repo / ".git" / "info" / "exclude").write_text("build/\n")
+    with pytest.raises(BuildError, match="stub build failed"):
+        fw.build_firmware(root, firmware=repo, output=tmp_path / "out")
+    build = next(c for c in fw_make.calls if "clean" not in c)
+    flags = next(a for a in build if a.startswith("OMV_OTA_EXTRA_LDFLAGS="))
+    assert flags == "OMV_OTA_EXTRA_LDFLAGS=" + " ".join(
+        "-Wl,--wrap=%s" % w for w in stub_mod.LOCKDOWN_WRAPS)
+    assert (tmp_path / "out" / "OPENMV_N6-firmware.bin").read_bytes() == b"FW"
