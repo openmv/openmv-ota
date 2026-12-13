@@ -783,10 +783,7 @@ def _manifest_parse(data):
     if body_end + 4 > len(data):
         raise ValueError("manifest truncated")
     crc = struct.unpack_from("<I", data, body_end)[0]
-    # The checksum, the body and the region the signature covers are read where they lie: a
-    # copy of each was 8 KB more heap apiece, before the body was parsed, on boards with 40 KB.
-    mv = memoryview(data)
-    if (binascii.crc32(mv[:body_end]) & 0xFFFFFFFF) != crc:
+    if (binascii.crc32(data[:body_end]) & 0xFFFFFFFF) != crc:
         raise ValueError("manifest crc mismatch")
     (cmagic, cversion, kind, root_id, epoch, calg, pubkey, _pad,
      cert_sig) = struct.unpack_from(_MANIFEST_CERT_STRUCT, data, _MANIFEST_HEADER_SIZE)
@@ -794,36 +791,29 @@ def _manifest_parse(data):
     if cmagic != _CERT_MAGIC or cversion != _CERT_VERSION or calg != _ES256 \
             or kind not in (0, 1) or pubkey[0] != 0x04:
         raise ValueError("bad manifest certificate")
-    a = _MANIFEST_BODY_OFFSET
-    z = a + body_size
-    if data.count(b"[", a, z) + data.count(b"{", a, z) > 64 \
-            or _json_cost(mv[a:z]) > _MANIFEST_COST:
+    # The copies are on purpose: parsed from views of ``data`` instead, the body's objects took
+    # the holes the copies had, and on the M7 (OPENMV3) the install's first 4 KB buffer, which
+    # follows, found none (the fleet's file_full leg, MemoryError).
+    region = bytes(data[:_MANIFEST_BODY_OFFSET + body_size])
+    body = bytes(data[_MANIFEST_BODY_OFFSET:_MANIFEST_BODY_OFFSET + body_size])
+    if body.count(b"[") + body.count(b"{") > 64 or _json_cost(body) > _MANIFEST_COST:
         # Nobody has signed for these bytes yet (the caller checks that next), and the parser
         # builds an object for each bracket and each value of them. Refused here and not
         # parsed after the signatures: on the smallest boards the body parsed that late left
         # the heap with no room for the install's first buffer (the M7's file install).
         raise ValueError("manifest body nests too deep or takes too much heap")
-    body = _loads(mv[a:z])
+    body = json.loads(body)
     if not isinstance(body, dict):
         # Vetting reads it with body.get(...): a list or a number would surface as an
         # AttributeError out of install() instead of the documented rejection.
         raise ValueError("manifest body is not an object")
-    signature = bytes(mv[z:body_end])
+    signature = bytes(data[_MANIFEST_BODY_OFFSET + body_size:body_end])
     cert = {"root_id": root_id, "epoch": epoch, "kind": kind, "pubkey": bytes(pubkey),
             "region": bytes(data[_MANIFEST_HEADER_SIZE:
                                  _MANIFEST_HEADER_SIZE + _MANIFEST_CERT_SIGNED]),
             "signature": bytes(cert_sig)}
-    return {"body": body, "sig_alg": sig_alg, "signature": signature, "region": mv[:z],
+    return {"body": body, "sig_alg": sig_alg, "signature": signature, "region": region,
             "cert": cert}
-
-
-def _loads(buf):
-    """``json.loads`` of a memoryview. The device's parser reads any buffer where it lies;
-    CPython's, under the host tests, takes bytes only."""
-    try:
-        return json.loads(buf)
-    except TypeError:
-        return json.loads(bytes(buf))
 
 
 def _update_reject(body, product_id, platform_version, rollback_floor, account_id="",

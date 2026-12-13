@@ -13,8 +13,7 @@ follow [Semantic Versioning](https://semver.org/spec/v2.0.0.html).
   than an M4 (OPENMV2) had free, and the runtime rebooted. The runtime, recovery, the installer
   and the Live client now estimate the heap a parse takes (never less than it takes, measured on
   MicroPython) and refuse a check-in answer over 12 KB of it, a manifest body over 24 KB and a
-  relay message over 2 KB. The installer reads a manifest where it lies instead of in three
-  copies. A release a camera would refuse is refused where it is built.
+  relay message over 2 KB. A release a camera would refuse is refused where it is built.
 - **Two registrations at once could take a camera or a seat.** The server read who held a camera
   and how many seats its account had left, then wrote: another account registering the same
   camera in between was told it was free and took it, and two new cameras registered at once
