@@ -12,19 +12,20 @@ file's own history has the longer design notes behind each line.
   recovered on the bench. The camera now rebuilds its network stack, then reboots, instead of
   sitting dead. Left: find what held sockets open in the field (a bench H7 Plus is soaking on the
   hosted cloud).
-- **Device lockdown** — debug-port and boot protection for the N6, the AE3 and the RT1062
-  (residual-threats: planned; not offered on the STM32H7 boards); until then bench/bus
-  access is accepted. It is also what makes a camera's
-  keys unreadable on the boards that keep them in flash unsealed (the M4, M7, H7, H7 Plus,
-  Pure Thermal and AE3; the N6 seals its keys to the chip). In place: the bootloaders check
-  the stub (N6, RT1062, AE3), the ROM keys and signed bootloaders (`project keys rom`), and
-  `flash lockdown` (N6, RT1062; on the AE3 it only reads); the three secure nodes are closed and
-  boot the signed chain. Left:
+- **Device lockdown** — the debug port on the N6 and the RT1062 (not offered on the STM32H7
+  boards). In place: the bootloaders check the stub (N6, RT1062, AE3); the ROM keys and signed
+  bootloaders (`project keys rom`); `flash lockdown` (N6, RT1062; on the AE3 it only reads); and
+  on a closed chip the bootloader gives out nothing over USB and the firmware refuses the REPL
+  and the IDE protocol's script injection. The three secure nodes are closed and boot the signed
+  chain. A red-team pass on the RT1062's (2026-12-13), without the keys, got in through its open
+  debug port and through nothing else. Left:
   - Debug shut on the N6 and the RT1062 (provisioning the AE3 shuts its own): the N6's debug-lock
     and RMA password fuses and the RT1062's JTAG fuses, each permanent.
-  - The ways into a closed camera that are not the debug port, before it is handed to a red team:
-    the bootloader's DFU reads flash back over USB (the keys aside); the REPL and the IDE's protocol over USB; the `/flash` drive; and the AE3's SE-UART,
-    where an image sent with another image's signature is refused only once it is written.
+  - The bootloader's read block measured on the N6 and the AE3 (the RT1062's is). It needs the
+    board's boot pin driven, which `openmv-hil boot-select` does once each secure node has its
+    MCP2221A.
+  - The AE3's SE-UART, where an image sent with another image's signature is refused only once it
+    is written: whether that can plant anything.
   - `flash lockdown` provisioning an AE3. The secure node's was done with a script of its own.
 
 ## Before the hosted cloud goes live (required)
@@ -32,15 +33,11 @@ file's own history has the longer design notes behind each line.
 The service is pre-launch, so data can be reset when these land. Website parts are in openmv-cloud's `TODO.md`; registrar parts in
 openmv-swd-ids'.
 
-- **WINC firmware PRs to openmv** — the H7 and H7 Plus on the hosted cloud run WINC firmware
-  that isn't in openmv yet: branch `kwabena/winc_poll`, six commits, to send as small reviewable
-  PRs. The big one is async support -- `poll()` and non-blocking stream sockets, which asyncio
-  and the openmv_cloud SDK need -- restructured into steps; with it, a real non-blocking `recv`
-  (on master `setblocking(False)` is a 0 timeout, which the WINC API reads as "wait forever", and
-  `winc_async_request()` never checks its own timeout). The rest are small: SPI transfer errors,
-  DNS error codes, a reset clearing the connection state, and ETIMEDOUT vs EAGAIN. Also to fix
-  there: once the module's send buffer is full, `poll()` still reports the socket writable while
-  `send()` returns EAGAIN, so asyncio spins through every stall. Once they land, drop the
+- **WINC firmware PR to openmv** — the H7 and H7 Plus on the hosted cloud run WINC firmware
+  that isn't in openmv yet. It is sent, from `kwabena/winc_poll`: `poll()` and non-blocking
+  stream sockets (which asyncio and the openmv_cloud SDK need), `poll()` no longer reporting a
+  full socket writable, and the small fixes (SPI transfer errors, DNS error codes, a reset
+  clearing the connection state, ETIMEDOUT vs EAGAIN). Left: openmv merges it; then drop the
   installer's WINC `relax()` around each recv.
 - **Delete `_gen_linker_for_overlay` once no supported openmv predates #3358** — openmv took the
   gen_linker fix on 2026-12-01 (#3358: `tools/gen_linker.py` reads `OMV_BOARD_CONFIG_DIR`). On a
