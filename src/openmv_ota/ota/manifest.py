@@ -79,6 +79,8 @@ _BODY_SIZE_OFFSET = struct.calcsize("<4sI")             # magic, header_version 
 CRC_SIZE = 4
 # Generous cap: a manifest is a little JSON + one signature, never near this.
 MANIFEST_SZ = 8192
+# The heap a camera may give its body parsed (``json_cost``; installer._MANIFEST_COST).
+MANIFEST_COST = 24 * 1024
 
 
 @dataclass
@@ -99,21 +101,28 @@ class Manifest:
         return certificate_mod.parse(self.certificate).key_id
 
 
-def json_values(b: bytes) -> int:
-    """The values a camera's JSON parser builds from ``b`` -- strings, numbers, literals,
-    containers -- counted outside strings, the way the camera counts them (``installer.
-    _json_values``, which this mirrors). It takes ``,`` and ``:`` for blanks, so a count of
-    commas bounds nothing: ``[1 1 1]`` is three elements there."""
-    n = 0
+def json_cost(b: bytes) -> int:
+    """The heap a camera's JSON parser may take, in bytes, to parse ``b``, never less than it
+    takes: the camera's own estimate (``installer._json_cost``, which this mirrors). Each value
+    is a slot in its container, each string and number an object and its bytes, each container
+    an object, and the parser's buffer grows to the longest string or number."""
+    n = 128                                          # the parser's own state
+    top = 0                                          # the longest string or number
+    run = 0                                          # the number being read, so far
     i = 0
     end = len(b)
-    num = False
     while i < end:
         c = b[i]
         i += 1
-        if c == 34:                                  # '"': one value, skipped to its close
-            n += 1
-            num = False
+        if 48 <= c <= 57 or c in b"-." or (run and c in b"+eE"):
+            run += 1                                 # a digit, '-', '.', or '+' 'e' 'E' in one
+            continue
+        if run:                                      # a number ended: its object and its slot
+            n += 32 + (run + 15) // 16 * 16
+            top = max(top, run)
+            run = 0
+        if c == 34:                                  # '"': one string, skipped to its close
+            k = i
             while i < end:                           # unterminated: the parser refuses it
                 c = b[i]
                 i += 1
@@ -123,15 +132,17 @@ def json_values(b: bytes) -> int:
                     # the camera takes the byte after a `\` as the escape, and four more after
                     # `\u`, whatever they are: a quote among them does not end the string
                     i += 1 + 4 * (b[i] == 117)
-        elif 48 <= c <= 57 or c == 45 or c == 46:    # digits, '-', '.': one number a run
-            if not num:
-                n += 1
-                num = True
-        else:
-            num = False
-            if c in b"[{tfn":
-                n += 1
-    return n
+            k = i - k                                # its bytes and its close, never fewer
+            n += 32 + (k + 15) // 16 * 16
+            top = max(top, k)
+        elif c in b"[{":                             # a container and its slot
+            n += 48
+        elif c in b"tfn":                            # a literal: a slot
+            n += 16
+    if run:
+        n += 32 + (run + 15) // 16 * 16
+        top = max(top, run)
+    return n + (top + 15) // 16 * 32                 # the parser's buffer, grown to the longest
 
 
 def _check_certificate(cert: bytes) -> None:
@@ -189,10 +200,11 @@ def pack_manifest(m: Manifest) -> bytes:
     if len(out) > MANIFEST_SZ:
         raise OtaError("manifest is %d bytes, over the %d-byte limit" % (len(out), MANIFEST_SZ))
     text = region[BODY_OFFSET:]
-    if text.count(b"[") + text.count(b"{") > 64 or json_values(text) > 512:
+    if text.count(b"[") + text.count(b"{") > 64 or json_cost(text) > MANIFEST_COST:
         # the camera's own limit (installer._manifest_parse): a release it would refuse is
         # refused here, where it is built
-        raise OtaError("manifest body has more brackets or values than a camera reads")
+        raise OtaError("manifest body has more brackets than a camera reads, or takes more heap "
+                       "parsed than it gives (drop a delta)")
     return out
 
 

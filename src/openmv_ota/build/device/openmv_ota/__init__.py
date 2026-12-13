@@ -293,6 +293,10 @@ _RESP_DEADLINE_MS = 30000    # for the whole answer, status line to last body by
 _RESP_MAX = 8 * 1024         # a check-in reply is grants + version info;
                              # kept roomy on purpose -- rejecting a real
                              # reply breaks OTA, the costlier failure
+_ANSWER_COST = 12 * 1024     # heap the check-in answer may take parsed (_json_cost). The most
+#                              the server sends (eight streams named at the limit, a lockbox,
+#                              a long manifest URL) is under 10 KB; 455 strings of 16
+#                              characters (8 KB sent) are 24 KB, more than an M4 has to give.
 _ASSET_MAX = 256 * 1024      # our own shipped installer.py / ca.pem
 _CHECKIN_TIMEOUT = 15        # socket timeout (s) for the check-in: bounds the TLS handshake and each
                              # recv so a stalled server can't hang the poll loop forever. settimeout
@@ -1698,21 +1702,30 @@ def _apply_server_time(rtc, unix, verified=True):
     return True
 
 
-def _json_values(b):
-    """The values ``json.loads`` builds from ``b`` -- strings, numbers, literals, containers --
-    counted outside strings (never fewer; an exponent counts twice). The device's parser takes
-    ``,`` and ``:`` for blanks, ``[1 1 1]`` is three elements, so counting commas bounds
-    nothing. The installer's ``_json_values``, for the check-in answer."""
-    n = 0
+def _json_cost(b):
+    """The heap ``json.loads`` may take, in bytes, to parse ``b``, never less than it takes
+    (measured on MicroPython: test_installer). Each value is a slot in its container, each
+    string and number an object and its bytes, each container an object, and the parser's
+    buffer grows to the longest string or number. A cap on bytes and not on values: 455
+    strings of 16 characters, 8 KB sent, are few values and take 24 KB parsed.
+    The installer's ``_json_cost``, for the check-in answer."""
+    n = 128                                          # the parser's own state
+    top = 0                                          # the longest string or number
+    run = 0                                          # the number being read, so far
     i = 0
     end = len(b)
-    num = False
     while i < end:
         c = b[i]
         i += 1
-        if c == 34:                                  # '"': one value, skipped to its close
-            n += 1
-            num = False
+        if 48 <= c <= 57 or c == 45 or c == 46 or (run and (c == 43 or c == 69 or c == 101)):
+            run += 1                                 # a digit, '-', '.', or '+' 'e' 'E' in one
+            continue
+        if run:                                      # a number ended: its object and its slot
+            n += 32 + (run + 15) // 16 * 16
+            top = run if run > top else top
+            run = 0
+        if c == 34:                                  # '"': one string, skipped to its close
+            k = i
             while i < end:                           # unterminated: the parser refuses it
                 c = b[i]
                 i += 1
@@ -1722,15 +1735,17 @@ def _json_values(b):
                     # the parser takes the byte after a `\` as the escape, and four more after
                     # `\u`, whatever they are: a quote among them does not end the string
                     i += 1 + 4 * (b[i] == 117)
-        elif 48 <= c <= 57 or c == 45 or c == 46:    # digits, '-', '.': one number a run
-            if not num:
-                n += 1
-                num = True
-        else:
-            num = False
-            if c == 91 or c == 123 or c == 116 or c == 102 or c == 110:   # [ { t f n
-                n += 1
-    return n
+            k = i - k                                # its bytes and its close, never fewer
+            n += 32 + (k + 15) // 16 * 16
+            top = k if k > top else top
+        elif c == 91 or c == 123:                    # '[' '{': a container and its slot
+            n += 48
+        elif c == 116 or c == 102 or c == 110:       # 't' 'f' 'n': a slot
+            n += 16
+    if run:
+        n += 32 + (run + 15) // 16 * 16
+        top = run if run > top else top
+    return n + (top + 15) // 16 * 32                 # the parser's buffer, grown to the longest
 
 
 def _server_date(value, verified=True):  # pragma: no cover  (device: RTC)
@@ -1988,10 +2003,9 @@ def _checkin(server_url, body, ca):  # pragma: no cover  (device network)
             elif line[:5].lower() == b"date:":  # hil-residual: header dispatch; the taken branch is witnessed by the callee's `clock: server date` (every check-in: uvicorn and Cloudflare both send Date)
                 _server_date(line[5:], bool(ca))  # hil-residual: the witness is emitted by the CALLEE (`clock: server date`); the audit cannot see across the call boundary
         resp = _read_capped(ss, _RESP_MAX, clen, deadline)
-        if resp.count(b"[") + resp.count(b"{") > 64 or _json_values(resp) > 512:
-            # each is an object to the parser: 8 KiB of them is hundreds of KB of heap, and
-            # running out here reads as the network stack's own exhaustion (a reboot)
-            raise OSError("check-in answer nests too deep or holds too many values")  # hil-residual: bare raise (a hostile answer; inject-only)
+        if resp.count(b"[") + resp.count(b"{") > 64 or _json_cost(resp) > _ANSWER_COST:
+            # running out of heap here reads as the network stack's own exhaustion (a reboot)
+            raise OSError("check-in answer nests too deep or takes too much heap")  # hil-residual: bare raise (a hostile answer; inject-only)
         resp = json.loads(resp)
         if not isinstance(resp, dict):
             raise OSError("check-in answer is not an object")  # hil-residual: bare raise (a server that answers JSON that is not an object; inject-only)

@@ -40,7 +40,8 @@ class _Keykeeper:
         return self._chain
 
 
-def _app(tmp_path, *, keykeeper=None, sealed=True, registered=True, registrar=True):
+def _app(tmp_path, *, keykeeper=None, sealed=True, registered=True, registrar=True,
+         **settings):
     store = SqliteMetadataStore(str(tmp_path / "ota.db"))
     store.migrate()
     store.set_meta("capability_secret", "x")
@@ -63,9 +64,9 @@ def _app(tmp_path, *, keykeeper=None, sealed=True, registered=True, registrar=Tr
                                registered_by="desk")
     storage = LocalArtifactStorage(str(tmp_path / "blobs"))
     storage.put("m/rel1", b"MANI", "application/octet-stream")
-    settings = ServerSettings(base_url="https://ota.test", poll_jitter=0,
-                              swd_ids_verify_url="u" if registrar else "",
-                              swd_ids_verify_token="t")
+    settings = ServerSettings(**{"base_url": "https://ota.test", "poll_jitter": 0,
+                                 "swd_ids_verify_url": "u" if registrar else "",
+                                 "swd_ids_verify_token": "t", **settings})
     app = create_app(settings, storage=storage, metastore=store, verifier=_Verifier(),
                      keykeeper=keykeeper)
     return TestClient(app), store
@@ -192,3 +193,22 @@ def test_build_keykeeper_follows_the_settings():
     assert bare.url == "http://keykeeper-x:8090"
     assert kk_mod.sealed_of(None) is None
     assert kk_mod.sealed_of({"representations": ["junk", {"enc": None}]}) is None
+
+
+def test_the_largest_answer_a_camera_is_sent_fits_the_heap_it_gives_one(tmp_path):
+    """A camera refuses a check-in answer that would take more heap parsed than ``_ANSWER_COST``
+    (an M4 has about 40 KB in all). The most this server puts in one: the offer and its
+    lockbox, a Live grant for eight streams named at the limit, the datalake grant, under
+    long origins."""
+    from openmv_ota.build.device import openmv_ota as rt
+    from openmv_ota.ota.manifest import json_cost
+    c, _ = _app(tmp_path, keykeeper=_Keykeeper(), base_url="https://ota.cloud.openmv.example",
+                live_relay_url="https://live.cloud.openmv.example", live_token_secret="s" * 64,
+                datalake_url="https://data.cloud.openmv.example", datalake_token_secret="d" * 64)
+    body = json.dumps({"device_id": "dev1", "product_id": BID, "payload_version": 0x01000000,
+                       "board": "OPENMV_N6", "account_id": ACCT,
+                       "streams": ["s%d" % i + "x" * 62 for i in range(8)]}).encode()
+    r = camera.post(c, body, camera.sign(camera.key_for(DEV), body))
+    answer = r.json()
+    assert answer["lockbox"] and len(answer["live"]["streams"]) == 8 and answer["ingest"]
+    assert json_cost(r.content) < rt._ANSWER_COST, json_cost(r.content)

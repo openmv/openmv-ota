@@ -121,11 +121,7 @@ budget for now; these are the free/cheap passes to run first, in order.
     lives 24 h and the camera reconnects with the grant from its latest check-in, so one whose
     check-ins are further apart (an outage, or an app `poll_after_s` near a day) is refused by
     the relay every 5 s per stream, and has no Live, until it checks in again.
-  - Round 21 (host): the camera's JSON caps bound values, not heap. On the M4 (OPENMV2,
-    a 44 KB GC heap) a hostile check-in answer inside the caps (about 455 strings of 16
-    characters, some 24 KB parsed) runs the heap out and the runtime reboots, and the
-    installer holds three copies of a manifest of up to 8 KB (raw, region, body) before it
-    parses one: give each value a byte budget, and parse from memoryviews. In the app, a TLS failure on a clock NTP
+  - Round 21 (host): in the app, a TLS failure on a clock NTP
     set does not end the six-hour hold on NTP (Round 15's "minutes to six hours"): a failed
     check-in does not say whether TLS or the network failed, and dropping the hold on every
     one would put NTP on the wire every five minutes of an outage. The ignored files a build

@@ -8,6 +8,13 @@ follow [Semantic Versioning](https://semver.org/spec/v2.0.0.html).
 
 ### Security
 
+- **A hostile check-in answer could reboot an M4.** A camera capped how many values an answer
+  held, not the heap they took parsed: 455 strings of 16 characters, 8 KB sent, took 24 KB, more
+  than an M4 (OPENMV2) had free, and the runtime rebooted. The runtime, recovery, the installer
+  and the Live client now estimate the heap a parse takes (never less than it takes, measured on
+  MicroPython) and refuse a check-in answer over 12 KB of it, a manifest body over 24 KB and a
+  relay message over 2 KB. The installer reads a manifest where it lies instead of in three
+  copies. A release a camera would refuse is refused where it is built.
 - **A camera's private keys could be read over USB.** On the boards that keep them in flash (the
   M4, M7, H7, H7 Plus, Pure Thermal, N6 and AE3) they follow the bootloader in its own DFU
   partition, and an upload of that partition gave them out, on a locked camera too. (The N6's are

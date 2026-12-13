@@ -694,6 +694,10 @@ _CERT_MAGIC = b"OMVC"
 _CERT_VERSION = 1
 _ES256 = -7
 _MANIFEST_MAX = 8192
+# The heap its body may take parsed (_json_cost): ten deltas, each wrapped under three board
+# keys, fill the 8 KB and take under 24 KB. openmv_ota.ota.manifest refuses at pack what this
+# refuses here.
+_MANIFEST_COST = 24 * 1024
 # COSE alg id -> raw R||S signature length (mirror of openmv_ota.ota.algorithms / boot.py).
 _ALG_SIG_SIZE = {-7: 64, -35: 96, -36: 132}
 # Image trailer header (mirror of openmv_ota.ota.trailer v4) -- only payload_version and
@@ -708,21 +712,30 @@ _CRYPT_GRAIN = 4096                               # the slot cipher's reach is r
 _TRAILER_BODY_SHA = 16                            # field index of body_sha256 (the last field)
 
 
-def _json_values(b):
-    """The values ``json.loads`` builds from ``b`` -- strings, numbers, literals, containers --
-    counted outside strings (never fewer; an exponent counts twice). The device's parser takes
-    ``,`` and ``:`` for blanks, ``[1 1 1]`` is three elements, so counting commas bounds
-    nothing. A mirror of openmv_ota.ota.manifest's, which refuses at pack what this refuses."""
-    n = 0
+def _json_cost(b):
+    """The heap ``json.loads`` may take, in bytes, to parse ``b``, never less than it takes
+    (measured on MicroPython: test_installer). Each value is a slot in its container, each
+    string and number an object and its bytes, each container an object, and the parser's
+    buffer grows to the longest string or number. A cap on bytes and not on values: 455
+    strings of 16 characters, 8 KB sent, are few values and take 24 KB parsed.
+    A mirror of openmv_ota.ota.manifest's, which refuses at pack what this refuses."""
+    n = 128                                          # the parser's own state
+    top = 0                                          # the longest string or number
+    run = 0                                          # the number being read, so far
     i = 0
     end = len(b)
-    num = False
     while i < end:
         c = b[i]
         i += 1
-        if c == 34:                                  # '"': one value, skipped to its close
-            n += 1
-            num = False
+        if 48 <= c <= 57 or c == 45 or c == 46 or (run and (c == 43 or c == 69 or c == 101)):
+            run += 1                                 # a digit, '-', '.', or '+' 'e' 'E' in one
+            continue
+        if run:                                      # a number ended: its object and its slot
+            n += 32 + (run + 15) // 16 * 16
+            top = run if run > top else top
+            run = 0
+        if c == 34:                                  # '"': one string, skipped to its close
+            k = i
             while i < end:                           # unterminated: the parser refuses it
                 c = b[i]
                 i += 1
@@ -732,15 +745,17 @@ def _json_values(b):
                     # the parser takes the byte after a `\` as the escape, and four more after
                     # `\u`, whatever they are: a quote among them does not end the string
                     i += 1 + 4 * (b[i] == 117)
-        elif 48 <= c <= 57 or c == 45 or c == 46:    # digits, '-', '.': one number a run
-            if not num:
-                n += 1
-                num = True
-        else:
-            num = False
-            if c == 91 or c == 123 or c == 116 or c == 102 or c == 110:   # [ { t f n
-                n += 1
-    return n
+            k = i - k                                # its bytes and its close, never fewer
+            n += 32 + (k + 15) // 16 * 16
+            top = k if k > top else top
+        elif c == 91 or c == 123:                    # '[' '{': a container and its slot
+            n += 48
+        elif c == 116 or c == 102 or c == 110:       # 't' 'f' 'n': a slot
+            n += 16
+    if run:
+        n += 32 + (run + 15) // 16 * 16
+        top = run if run > top else top
+    return n + (top + 15) // 16 * 32                 # the parser's buffer, grown to the longest
 
 
 def _manifest_parse(data):
@@ -768,7 +783,10 @@ def _manifest_parse(data):
     if body_end + 4 > len(data):
         raise ValueError("manifest truncated")
     crc = struct.unpack_from("<I", data, body_end)[0]
-    if (binascii.crc32(data[:body_end]) & 0xFFFFFFFF) != crc:
+    # The checksum, the body and the region the signature covers are read where they lie: a
+    # copy of each was 8 KB more heap apiece, before the body was parsed, on boards with 40 KB.
+    mv = memoryview(data)
+    if (binascii.crc32(mv[:body_end]) & 0xFFFFFFFF) != crc:
         raise ValueError("manifest crc mismatch")
     (cmagic, cversion, kind, root_id, epoch, calg, pubkey, _pad,
      cert_sig) = struct.unpack_from(_MANIFEST_CERT_STRUCT, data, _MANIFEST_HEADER_SIZE)
@@ -776,26 +794,36 @@ def _manifest_parse(data):
     if cmagic != _CERT_MAGIC or cversion != _CERT_VERSION or calg != _ES256 \
             or kind not in (0, 1) or pubkey[0] != 0x04:
         raise ValueError("bad manifest certificate")
-    region = bytes(data[:_MANIFEST_BODY_OFFSET + body_size])
-    body = bytes(data[_MANIFEST_BODY_OFFSET:_MANIFEST_BODY_OFFSET + body_size])
-    if body.count(b"[") + body.count(b"{") > 64 or _json_values(body) > 512:
+    a = _MANIFEST_BODY_OFFSET
+    z = a + body_size
+    if data.count(b"[", a, z) + data.count(b"{", a, z) > 64 \
+            or _json_cost(mv[a:z]) > _MANIFEST_COST:
         # Nobody has signed for these bytes yet (the caller checks that next), and the parser
         # builds an object for each bracket and each value of them. Refused here and not
         # parsed after the signatures: on the smallest boards the body parsed that late left
         # the heap with no room for the install's first buffer (the M7's file install).
-        raise ValueError("manifest body nests too deep or holds too many values")
-    body = json.loads(body)
+        raise ValueError("manifest body nests too deep or takes too much heap")
+    body = _loads(mv[a:z])
     if not isinstance(body, dict):
         # Vetting reads it with body.get(...): a list or a number would surface as an
         # AttributeError out of install() instead of the documented rejection.
         raise ValueError("manifest body is not an object")
-    signature = bytes(data[_MANIFEST_BODY_OFFSET + body_size:body_end])
+    signature = bytes(mv[z:body_end])
     cert = {"root_id": root_id, "epoch": epoch, "kind": kind, "pubkey": bytes(pubkey),
             "region": bytes(data[_MANIFEST_HEADER_SIZE:
                                  _MANIFEST_HEADER_SIZE + _MANIFEST_CERT_SIGNED]),
             "signature": bytes(cert_sig)}
-    return {"body": body, "sig_alg": sig_alg, "signature": signature, "region": region,
+    return {"body": body, "sig_alg": sig_alg, "signature": signature, "region": mv[:z],
             "cert": cert}
+
+
+def _loads(buf):
+    """``json.loads`` of a memoryview. The device's parser reads any buffer where it lies;
+    CPython's, under the host tests, takes bytes only."""
+    try:
+        return json.loads(buf)
+    except TypeError:
+        return json.loads(bytes(buf))
 
 
 def _update_reject(body, product_id, platform_version, rollback_floor, account_id="",

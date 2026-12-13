@@ -96,12 +96,12 @@ import json
 import os
 import struct
 
-from ._lib import _UA, _collect, _json_values, _level, _open, _read_capped, _read_head, _split_url, limits
+from ._lib import _UA, _collect, _json_cost, _level, _open, _read_capped, _read_head, _split_url, limits
 
 # The relay's own messages are a handful of values ({"type": "start"}, {"watch": true,
-# "viewers": 3}); a frame or /poll body of more is not one, and is refused before the parser
-# builds an object for each value of it.
-_RELAY_VALUES = 32
+# "viewers": 3}, a few hundred bytes of heap parsed: _json_cost); a frame or /poll body that
+# would take more is not one, and is refused before the parser builds anything of it.
+_RELAY_COST = 2048
 
 try:
     from openmv_log import log
@@ -474,7 +474,7 @@ class _Session:
     def on_text(self, payload):
         """Apply one relay control message; returns its type (or None if the
         message is unparseable -- tolerated, the relay may grow new ones)."""
-        if _json_values(payload) > _RELAY_VALUES:
+        if _json_cost(payload) > _RELAY_COST:
             return None
         try:
             kind = json.loads(payload)["type"]
@@ -768,7 +768,7 @@ def parse_poll_response(body):
     :func:`poll_watch` documents: a wake cycle that catches OSError ("sleep, retry next wake")
     must not be killed by a captive portal's HTML, a truncated body, ``[]``, or a body the heap
     could not hold parsed."""
-    if _json_values(body) > _RELAY_VALUES:
+    if _json_cost(body) > _RELAY_COST:
         raise OSError("poll: malformed reply")
     try:
         obj = json.loads(body)
