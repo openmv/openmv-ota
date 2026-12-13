@@ -152,6 +152,13 @@ follow [Semantic Versioning](https://semver.org/spec/v2.0.0.html).
 
 ### Fixed
 
+- **A camera built with `PRODUCT_ID` 0 could read as behind or ahead of a release when it
+  was not.** The offer orders such a camera by the account's publish counter, since its payload
+  version says nothing about order, but the dashboard's views went by payload version: each
+  camera's rollout state, a rollout's progress (the status read's `on_release` and the list's
+  `up_to_date`), the device list's `older_than_release` and the fleet's behind and up to date.
+  They now order it as the offer does.
+
 - **The `winc_sockets` bench leg ran its battery on a firmware it should have skipped.** The
   skip probe polled a socket that had no NIC yet, which MicroPython answers itself, so the
   fleet's old WINC driver was never asked and the leg failed with EIO on the H7 Plus instead

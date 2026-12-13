@@ -740,6 +740,48 @@ def test_behind_a_release_is_in_the_order_each_camera_is_offered_it(tmp_path):
     assert store.count_devices(product_id=0, reachable_by=(2, 5, 0)) == len(want)
 
 
+def test_every_view_of_a_camera_against_a_release_orders_it_as_the_offer_does(tmp_path):
+    """The offer orders a camera built with PRODUCT_ID 0 by the account's publish counter.
+    Everywhere the dashboard says where a camera stands against a release -- not yet on it, the
+    fleet's behind and up to date, the rollout list's progress, each camera's rollout state --
+    has to be that same order, or a camera the offer still waits on reads as done."""
+    store = ms.SqliteMetadataStore(str(tmp_path / "ota.db"))
+    store.migrate()
+    store.add_release(release_id="rel", product_id=0, product="p", version="2.0.0",
+                      payload_version=2, publish_seq=5, min_platform_version=0,
+                      image_sha256="ab", image_size=1,
+                      representations=[{"format": "full", "size": 9}],
+                      manifest_key="m", image_key="i")
+    store.add_rollout(rollout_id="ro", release_id="rel", product_id=0, cohort="__default__",
+                      percent=10)
+    # each s_ camera's payload version points the other way from its publish counter,
+    # which is the one that orders it
+    for dev, pv, seq, by_seq in (("v_behind", 1, 9, False), ("v_unknown", None, 0, False),
+                                 ("v_on", 2, 0, False), ("v_ahead", 3, 0, False),
+                                 ("s_behind", 7, 4, True), ("s_on", 1, 5, True),
+                                 ("s_ahead", 1, 6, True)):
+        store.upsert_device(device_id=dev, product_id=0, current_payload_version=pv,
+                            publish_seq=seq, orders_by_seq=by_seq)
+    behind = ["s_behind", "v_behind", "v_unknown"]
+    on_or_newer = ["s_ahead", "s_on", "v_ahead", "v_on"]
+
+    def ids(**filters):
+        return sorted(d["device_id"] for d in store.list_devices(product_id=0, **filters))
+
+    assert sorted(store.device_ids(product_id=0, reachable_by=(2, 5, 0))) == behind  # the offer
+    assert ids(older_than=(2, 5)) == behind                 # on_release, older_than_release
+    assert store.count_devices(product_id=0, older_than=(2, 5)) == len(behind)
+    assert ids(behind=True) == behind                       # the fleet's behind / up to date
+    assert ids(up_to_date=True) == on_or_newer
+    assert store.list_rollouts(product_id=0)[0]["up_to_date"] == len(on_or_newer)
+    rows, total, states = store.rollout_devices(store.get_rollout("ro"), (2, 5))
+    assert {r["device_id"]: r["rollout_state"] for r in rows} == {
+        "v_behind": "unoffered", "v_unknown": "unoffered", "s_behind": "unoffered",
+        "v_on": "updated", "s_on": "updated", "v_ahead": "ahead", "s_ahead": "ahead"}
+    assert total == 7
+    assert states == {"failed": 0, "updated": 2, "ahead": 2, "offered": 0, "unoffered": 3}
+
+
 def test_a_rollout_reaches_no_camera_a_pin_holds_or_its_stub_cannot_take(tmp_path):
     """The offer takes a pinned camera (its own pin, or its cohort's) out of every rollout,
     and offers no camera an image its boot stub cannot install; the reach counted them."""

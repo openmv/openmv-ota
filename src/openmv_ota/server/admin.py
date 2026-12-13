@@ -930,8 +930,9 @@ def rollout_status(rollout_id: str, request: Request,
     cohort_devices = ms.cohort_device_count(ro["product_id"], ro["cohort"],
                                             ro.get("account_id", ""))
     rel = ms.get_release(ro["release_id"])
-    behind = ms.count_devices(ro["product_id"], ro.get("account_id", ""), cohort=ro["cohort"],
-                              older_than_pv=rel["payload_version"]) if rel else cohort_devices
+    behind = (ms.count_devices(ro["product_id"], ro.get("account_id", ""), cohort=ro["cohort"],
+                               older_than=(rel["payload_version"], rel["publish_seq"]))
+              if rel else cohort_devices)
     # The current target: percent of the audience. An ESTIMATE -- membership is a hash,
     # not a list, so the true staged count varies around it (and shifts as the cohort does).
     staged = round(cohort_devices * ro["percent"] / 100)
@@ -962,16 +963,17 @@ def rollout_devices(rollout_id: str, request: Request,
                     dir: str = _DIR_Q,
                     principal: Principal = Depends(require_scope("observe"))):
     """The rollout's audience -- the devices of its product and cohort -- each with where it
-    stands against the rollout's release (`rollout_state`, by payload version): `failed`
-    (fell back), `updated`, `ahead` (runs something newer, so it never takes this one),
-    `offered` or `unoffered`. `states` counts each across the whole audience; `q` and `state`
-    narrow the rows. The read behind "why hasn't this camera updated?"."""
+    stands against the rollout's release (`rollout_state`, in the order the offer takes):
+    `failed` (fell back), `updated`, `ahead` (runs something newer, so it never takes this
+    one), `offered` or `unoffered`. `states` counts each across the whole audience; `q` and
+    `state` narrow the rows. The read behind "why hasn't this camera updated?"."""
     ms = request.app.state.metastore
     if state is not None and state not in ms.ROLLOUT_STATES:
         raise HTTPException(status_code=400, detail="state is one of " + ", ".join(ms.ROLLOUT_STATES))
     ro = _owned(ms.get_rollout(rollout_id), principal)
     rel = ms.get_release(ro["release_id"], include_deleted=True)   # a rollout's history
-    rows, total, states = ms.rollout_devices(ro, rel["payload_version"], limit=limit,
+    rows, total, states = ms.rollout_devices(ro, (rel["payload_version"], rel["publish_seq"]),
+                                             limit=limit,
                                              offset=offset, sort=sort, direction=dir, q=q,
                                              state=state)
     return {"devices": _with_fallback_version(rows), "total": total, "states": states}
@@ -2092,19 +2094,20 @@ def devices(request: Request, product_id: _PID_Q = None,
     `up_to_date` for the two halves of the adoption the fleet summary counts, and
     `installed_on` / `failed_on` for one day of the install series as a list."""
     ms = request.app.state.metastore
-    older_pv = None
+    older = None                                    # the release's (payload_version, publish_seq)
     if older_than_release is not None:
-        older_pv = _owned(ms.get_release(older_than_release), principal)["payload_version"]
+        rel = _owned(ms.get_release(older_than_release), principal)
+        older = (rel["payload_version"], rel["publish_seq"])
     return {"devices": _with_fallback_version(ms.list_devices(
                 product_id, limit, account_id=principal.account_id, cohort=cohort, offset=offset,
                 sort=sort, direction=dir, q=q, cohort_not=cohort_not, version=version,
-                older_than_pv=older_pv, fell_back=fell_back or None, unconfirmed=unconfirmed or None,
+                older_than=older, fell_back=fell_back or None, unconfirmed=unconfirmed or None,
                 not_seen_since=not_seen_since, products=principal.scoped(),
                 seen_since=seen_since, behind=behind or None,
                 up_to_date=up_to_date or None, installed_on=installed_on,
                 failed_on=failed_on)),
             "total": ms.count_devices(product_id, principal.account_id, cohort, q, cohort_not,
-                                      version, older_pv, fell_back or None, unconfirmed or None,
+                                      version, older, fell_back or None, unconfirmed or None,
                                       not_seen_since, products=principal.scoped(),
                                       seen_since=seen_since, behind=behind or None,
                                       up_to_date=up_to_date or None,

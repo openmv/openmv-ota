@@ -1992,8 +1992,8 @@ def _audience(store):
 
 
 def test_rollout_devices_says_where_each_camera_stands(tmp_path):
-    """Each audience device against the release, by payload version, with every state's count
-    over the whole audience; q and state narrow the rows, never the counts."""
+    """Each audience device against the release, in the order the offer takes, with every
+    state's count over the whole audience; q and state narrow the rows, never the counts."""
     app, store = _app(tmp_path)
     _seed_release(store)
     _audience(store)
@@ -2017,6 +2017,34 @@ def test_rollout_devices_says_where_each_camera_stands(tmp_path):
     # the status read's progress: on this release or past it
     st = c.get("/api/v1/admin/rollouts/%s/status" % rid, headers=AUTH).json()
     assert st["on_release"] == 2 and st["cohort_devices"] == 6 and st["superseded_by"] is None
+
+
+def test_a_camera_ordered_by_publish_counter_stands_where_the_offer_puts_it(tmp_path):
+    """A camera built with PRODUCT_ID 0 is offered a release by the account's publish counter;
+    its payload version says nothing about order. Its rollout state, the status read's
+    progress and the device list's `older_than_release` go by that counter too."""
+    app, store = _app(tmp_path)
+    store.add_release(release_id="rel1", product_id=BID, product="P", version="2.0.0",
+                      payload_version=0x02000000, publish_seq=5, min_platform_version=0,
+                      image_sha256="ab" * 32, image_size=10,
+                      representations=[{"format": "full", "url": "x.img.gz", "size": 9}],
+                      manifest_key="m/rel1", image_key="i/rel1")
+    # each payload version points the other way from the publish counter that orders it
+    for did, pv, seq in (("s-behind", 0x02000001, 4), ("s-on", 0x01000000, 5),
+                         ("s-ahead", 0x01000000, 6)):
+        store.upsert_device(device_id=did, product_id=BID, current_payload_version=pv,
+                            publish_seq=seq, orders_by_seq=True)
+    c = TestClient(app)
+    rid = c.post("/api/v1/admin/rollouts", headers=AUTH,
+                 json={"release_id": "rel1", "percent": 50}).json()["rollout_id"]
+    b = c.get("/api/v1/admin/rollouts/%s/devices" % rid, headers=AUTH).json()
+    assert {d["device_id"]: d["rollout_state"] for d in b["devices"]} == {
+        "s-behind": "unoffered", "s-on": "updated", "s-ahead": "ahead"}
+    st = c.get("/api/v1/admin/rollouts/%s/status" % rid, headers=AUTH).json()
+    assert st["on_release"] == 2 and st["cohort_devices"] == 3
+    older = c.get("/api/v1/admin/devices", headers=AUTH,
+                  params={"older_than_release": "rel1"}).json()
+    assert [d["device_id"] for d in older["devices"]] == ["s-behind"] and older["total"] == 1
 
 
 def test_a_superseded_rollout_names_the_one_that_took_its_cohort(tmp_path):

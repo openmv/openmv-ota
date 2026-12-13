@@ -1070,7 +1070,8 @@ class SqlMetadataStore:
                "(SELECT COUNT(*) FROM devices d JOIN releases rel ON rel.release_id = r.release_id "
                "WHERE d.product_id = r.product_id AND d.cohort = r.cohort "
                "AND d.account_id = r.account_id "
-               "AND d.current_payload_version >= rel.payload_version) AS up_to_date "
+               "AND ((d.orders_by_seq = 0 AND d.current_payload_version >= rel.payload_version) "
+               "OR (d.orders_by_seq != 0 AND d.publish_seq >= rel.publish_seq))) AS up_to_date "
                "FROM rollouts r " + where
                + _order(sort, direction, self.ROLLOUT_SORTS, "r.created_at DESC", "r.rollout_id"))
         sql, params = _limit(sql, params, limit, offset)
@@ -1384,7 +1385,7 @@ class SqlMetadataStore:
 
     @staticmethod
     def _devices_where(account_id, product_id, cohort, q, cohort_not,
-                       version=None, older_than_pv=None, fell_back=None, unconfirmed=None,
+                       version=None, older_than=None, fell_back=None, unconfirmed=None,
                        not_seen_since=None, products=None, seen_since=None,
                        behind=None, up_to_date=None, installed_on=None,
                        failed_on=None, reachable_by=None) -> tuple[str, tuple]:
@@ -1408,9 +1409,13 @@ class SqlMetadataStore:
         # product has published something -- a product with no release leaves its devices
         # in neither set, exactly as the fleet summary's `measured` counts them.
         # A deleted release is not one a device can be behind: nothing offers it.
+        # "Newer" in the order the offer takes (see reachable_by): by the account's publish
+        # counter for a camera built with PRODUCT_ID 0, by payload version for every other.
         _NEWER = ("EXISTS (SELECT 1 FROM releases r WHERE r.product_id = devices.product_id "
                   "AND r.account_id = devices.account_id AND r.deleted_at IS NULL "
-                  "AND r.payload_version > COALESCE(devices.current_payload_version, -1))")
+                  "AND ((devices.orders_by_seq = 0 "
+                  "AND r.payload_version > COALESCE(devices.current_payload_version, -1)) "
+                  "OR (devices.orders_by_seq != 0 AND r.publish_seq > devices.publish_seq)))")
         _ANY_REL = ("EXISTS (SELECT 1 FROM releases r WHERE r.product_id = devices.product_id "
                     "AND r.account_id = devices.account_id AND r.deleted_at IS NULL)")
         if behind:
@@ -1428,9 +1433,13 @@ class SqlMetadataStore:
                 params = (*params, status, day)
         if version is not None:                      # "running exactly this version"
             where, params = _and(where, "current_version = ?"), (*params, version)
-        if older_than_pv is not None:                # "not yet on (or past) this release"
-            where = _and(where, "(current_payload_version IS NULL OR current_payload_version < ?)")
-            params = (*params, older_than_pv)
+        if older_than is not None:                   # "not yet on (or past) this release"
+            # older_than = the release's (payload_version, publish_seq), compared in the order
+            # the offer takes (see reachable_by)
+            where = _and(where, "((orders_by_seq = 0 AND (current_payload_version IS NULL "
+                                "OR current_payload_version < ?)) "
+                                "OR (orders_by_seq != 0 AND publish_seq < ?))")
+            params = (*params, *older_than)
         if reachable_by is not None:
             # (payload_version, publish_seq, min_stub) of a release: the cameras a rollout of it
             # can offer it to, as the offer decides. Behind it, each compared in the order the
@@ -1462,12 +1471,12 @@ class SqlMetadataStore:
         return where, params
 
     def count_devices(self, product_id=None, account_id=None, cohort=None, q=None,
-                      cohort_not=None, version=None, older_than_pv=None, fell_back=None,
+                      cohort_not=None, version=None, older_than=None, fell_back=None,
                       unconfirmed=None, not_seen_since=None, products=None,
                       seen_since=None, behind=None, up_to_date=None,
                       installed_on=None, failed_on=None, reachable_by=None) -> int:
         where, params = self._devices_where(account_id, product_id, cohort, q, cohort_not,
-                                            version, older_than_pv, fell_back, unconfirmed,
+                                            version, older_than, fell_back, unconfirmed,
                                             not_seen_since, products, seen_since,
                                             behind, up_to_date, installed_on, failed_on,
                                             reachable_by)
@@ -1490,12 +1499,12 @@ class SqlMetadataStore:
 
     def list_devices(self, product_id: int | None = None, limit: int = 100, account_id=None,
                      cohort=None, offset: int = 0, sort=None, direction=None, q=None,
-                     cohort_not=None, version=None, older_than_pv=None,
+                     cohort_not=None, version=None, older_than=None,
                      fell_back=None, unconfirmed=None, not_seen_since=None,
                      products=None, seen_since=None, behind=None,
                      up_to_date=None, installed_on=None, failed_on=None) -> list[dict]:
         where, params = self._devices_where(account_id, product_id, cohort, q, cohort_not,
-                                            version, older_than_pv, fell_back, unconfirmed,
+                                            version, older_than, fell_back, unconfirmed,
                                             not_seen_since, products, seen_since,
                                             behind, up_to_date, installed_on, failed_on)
         rows = self.query_all("SELECT * FROM devices " + where
@@ -1510,22 +1519,27 @@ class SqlMetadataStore:
     # Where a device stands against ONE rollout's release, the first that holds: it fell back
     # (its last boot rejected a slot), it runs the release, it runs something newer (it never
     # takes this one -- anti-rollback -- so it waits on nothing), it was offered it (staged by the
-    # percent and told so), or it sits outside the current offer. By payload version, which is
-    # what orders releases; a version string does not.
+    # percent and told so), or it sits outside the current offer. In the order the offer takes
+    # (see reachable_by): by payload version, or by the account's publish counter for a camera
+    # built with PRODUCT_ID 0, whose payload version says nothing about order. Its placeholders,
+    # in order: the release's payload_version, publish_seq, payload_version, publish_seq, id.
     ROLLOUT_STATES = ("failed", "updated", "ahead", "offered", "unoffered")
     _ROLLOUT_STATE = ("CASE WHEN fallback_reason IS NOT NULL THEN 'failed' "
-                      "WHEN current_payload_version = ? THEN 'updated' "
-                      "WHEN current_payload_version > ? THEN 'ahead' "
+                      "WHEN (orders_by_seq = 0 AND current_payload_version = ?) "
+                      "OR (orders_by_seq != 0 AND publish_seq = ?) THEN 'updated' "
+                      "WHEN (orders_by_seq = 0 AND current_payload_version > ?) "
+                      "OR (orders_by_seq != 0 AND publish_seq > ?) THEN 'ahead' "
                       "WHEN last_offered_release_id = ? THEN 'offered' "
                       "ELSE 'unoffered' END")
 
-    def rollout_devices(self, rollout: dict, release_pv: int, limit: int = 100, offset: int = 0,
+    def rollout_devices(self, rollout: dict, release: tuple, limit: int = 100, offset: int = 0,
                         sort=None, direction=None, q=None, state=None) -> tuple:
         """``(rows, total, states)`` for a rollout's audience -- the devices of its (account,
         product, cohort) -- each row with its ``rollout_state``. ``states`` counts every state
         across the WHOLE audience; ``q`` (name-or-id) and ``state`` narrow the rows and
         ``total`` only."""
-        case = (release_pv, release_pv, rollout["release_id"])
+        pv, seq = release                            # the release's (payload_version, publish_seq)
+        case = (pv, seq, pv, seq, rollout["release_id"])
         where, params = self._devices_where(rollout.get("account_id", ""), rollout["product_id"],
                                             rollout["cohort"], None, None)
         states = dict.fromkeys(self.ROLLOUT_STATES, 0)

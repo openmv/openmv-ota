@@ -190,11 +190,8 @@ budget for now; these are the free/cheap passes to run first, in order.
     products waits for retention unless it checks in again. An
     old instance's create landing between v46's supersede and its index fails that deploy's
     migration (the next start heals it).
-  - Round 18 (server): a rollout's status (`rollout_status.on_release`, `_ROLLOUT_STATE`)
-    still orders a camera by payload version alone, so a camera built with `PRODUCT_ID` 0 can
-    read as behind or ahead on the dashboard (display only; the offer and the auto-pause
-    order it by the publish counter). Datalake objects filed before the catalog knew their
-    product (before 2026-09-14) are read by no route and wait for retention.
+  - Round 18 (server): datalake objects filed before the catalog knew their product (before
+    2026-09-14) are read by no route and wait for retention.
   - Round 17 (server): the datalake's arrival indexes do not
     lead with the account: a new owner reading back past a camera's transfer scans the old
     owner's rows for that topic (slow, not a leak).

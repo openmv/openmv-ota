@@ -236,7 +236,7 @@ def test_rollout_device_states_and_successor_on_postgres(pg):
     pg.upsert_device(device_id="d2", product_id=7, current_payload_version=9, account_id="acct",
                      last_offered_release_id="rel_1")
     ro = pg.get_rollout("ro_1")
-    rows, total, states = pg.rollout_devices(ro, 10, sort="device", state="offered", q="d")
+    rows, total, states = pg.rollout_devices(ro, (10, 0), sort="device", state="offered", q="d")
     assert [r["device_id"] for r in rows] == ["d2"] and total == 1
     assert states == {"failed": 0, "updated": 1, "ahead": 0, "offered": 1, "unoffered": 0}
     assert pg.rollout_successor(ro)["rollout_id"] == "ro_2"
@@ -288,3 +288,34 @@ def test_one_active_rollout_per_cohort_on_postgres(pg):
     assert pg.get_token("h")["account_active"] == 1
     pg.set_account_active("acct", False)
     assert pg.get_token("h")["account_active"] == 0
+
+
+def test_every_view_of_a_camera_against_a_release_orders_it_as_the_offer_does_on_postgres(pg):
+    """The not-yet-on filter, the fleet's behind / up to date, the rollout list's progress and
+    the rollout state each order a camera built with PRODUCT_ID 0 by the publish counter, as
+    the offer does -- on Postgres as on SQLite."""
+    pg.add_release(release_id="rel", product_id=0, product="p", version="2.0.0",
+                   payload_version=2, publish_seq=5, min_platform_version=0, image_sha256="ab",
+                   image_size=1, representations=[{"format": "full", "size": 9}],
+                   manifest_key="m", image_key="i", account_id="acct")
+    pg.add_rollout(rollout_id="ro", release_id="rel", product_id=0, cohort="__default__",
+                   percent=10, account_id="acct")
+    for dev, pv, seq, by_seq in (("v_behind", 1, 9, False), ("v_on", 2, 0, False),
+                                 ("s_behind", 7, 4, True), ("s_on", 1, 5, True),
+                                 ("s_ahead", 1, 6, True)):
+        pg.upsert_device(device_id=dev, product_id=0, current_payload_version=pv,
+                         publish_seq=seq, orders_by_seq=by_seq, account_id="acct")
+
+    def ids(**filters):
+        return sorted(d["device_id"] for d in pg.list_devices(product_id=0, account_id="acct",
+                                                              **filters))
+
+    assert ids(older_than=(2, 5)) == ["s_behind", "v_behind"]
+    assert ids(behind=True) == ["s_behind", "v_behind"]
+    assert ids(up_to_date=True) == ["s_ahead", "s_on", "v_on"]
+    assert pg.list_rollouts(product_id=0, account_id="acct")[0]["up_to_date"] == 3
+    rows, total, states = pg.rollout_devices(pg.get_rollout("ro"), (2, 5))
+    assert {r["device_id"]: r["rollout_state"] for r in rows} == {
+        "v_behind": "unoffered", "s_behind": "unoffered", "v_on": "updated",
+        "s_on": "updated", "s_ahead": "ahead"}
+    assert states == {"failed": 0, "updated": 2, "ahead": 1, "offered": 0, "unoffered": 2}
