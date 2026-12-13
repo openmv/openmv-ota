@@ -15,6 +15,11 @@ follow [Semantic Versioning](https://semver.org/spec/v2.0.0.html).
   MicroPython) and refuse a check-in answer over 12 KB of it, a manifest body over 24 KB and a
   relay message over 2 KB. The installer reads a manifest where it lies instead of in three
   copies. A release a camera would refuse is refused where it is built.
+- **Two registrations at once could take a camera or a seat.** The server read who held a camera
+  and how many seats its account had left, then wrote: another account registering the same
+  camera in between was told it was free and took it, and two new cameras registered at once
+  could each take the account's last seat. The write now refuses a camera another account
+  holds, and counts the account's cameras while it holds the account's row.
 - **A camera's private keys could be read over USB.** On the boards that keep them in flash (the
   M4, M7, H7, H7 Plus, Pure Thermal, N6 and AE3) they follow the bootloader in its own DFU
   partition, and an upload of that partition gave them out, on a locked camera too. (The N6's are

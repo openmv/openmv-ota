@@ -171,9 +171,8 @@ budget for now; these are the free/cheap passes to run first, in order.
     octal mode, and the prescaler rounds down; the H7 stub retries a dead QSPI part on
     every call.
   - Round 7 (server): "is it news" checks are read-then-write, so a burst can audit a few rows
-    instead of one; registration's device-limit check is check-then-write; an unsigned
-    check-in naming a registered camera with a sealed release pending is one keykeeper
-    call.
+    instead of one; an unsigned check-in naming a registered camera with a sealed release
+    pending is one keykeeper call.
   - Rounds 8-10 (server): journal entries the audit budget dropped are not audited later.
   - Round 19 (server): an `accounts` token's customers are filed under its name (`_owner`),
     which is unique only within its account, so two such tokens with one name share one
@@ -195,7 +194,6 @@ budget for now; these are the free/cheap passes to run first, in order.
     stays noted on its registration, so a later move there by itself reads as sent. An
     account can pin a device
     id it has never seen, and the id's later owner cannot pin or unpin until the camera
-    checks in or the owner registers it. Two accounts registering one id at once, or one account registering past
-    its device limit at once, are read-then-write.
+    checks in or the owner registers it.
     Also: the stored capability secret wins over a changed environment value.
 - **When there is budget** — a targeted pentest of the update + signing chain only.

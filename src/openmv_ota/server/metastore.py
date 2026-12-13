@@ -679,6 +679,12 @@ class SqlMetadataStore:
     ``%s`` (postgres); SQL is authored with ``?`` and translated on the way out."""
 
     paramstyle = "?"
+    # What a row lock is written as where the backend takes one (Postgres); SQLite serializes
+    # its writers on the store's lock, so it needs none.
+    _FOR_UPDATE = ""
+    # The cameras an account holds: its fleet rows and its registrations.
+    _CLAIMED = ("SELECT COUNT(*) AS n FROM (SELECT device_id FROM devices WHERE account_id = ? "
+                "UNION SELECT device_id FROM device_registrations WHERE account_id = ?) held")
 
     def __init__(self, connection=None, pool=None):
         self._conn = connection
@@ -2095,25 +2101,47 @@ class SqlMetadataStore:
 
     def put_registration(self, device_id: str, account_id: str, *, record: bytes,
                          signature: str, identity: str, exchange: str, desk_key_id: int,
-                         issued: str, registered_by: str) -> dict | None:
-        """Store a camera's verified registration record (verbatim), replacing any earlier one.
-        Returns the one it replaced, or None."""
-        prev = self.get_registration(device_id)
-        self.execute(
-            "INSERT INTO device_registrations (device_id, account_id, record, signature, "
-            "identity, exchange, desk_key_id, issued, registered_at, registered_by) "
-            "VALUES (?,?,?,?,?,?,?,?,?,?) ON CONFLICT (device_id) DO UPDATE SET "
-            "account_id = excluded.account_id, record = excluded.record, "
-            "signature = excluded.signature, identity = excluded.identity, "
-            "exchange = excluded.exchange, desk_key_id = excluded.desk_key_id, "
-            "issued = excluded.issued, registered_at = excluded.registered_at, "
-            "registered_by = excluded.registered_by, "
-            # Registered again at a desk (reflashed, perhaps as another product of the
-            # account): what it enrols under next is what it now is.
-            "product_id = NULL",
-            (device_id, account_id, record.decode("utf-8"), signature, identity, exchange,
-             desk_key_id, issued, _now_iso(), registered_by))
-        return prev
+                         issued: str, registered_by: str, new: bool = False) -> str | None:
+        """Store a camera's verified registration record (verbatim) for ``account_id``,
+        replacing that account's earlier one. ONE write that another request cannot cut into:
+        read first and written after, two accounts registering one camera at once were both
+        told it was free (the last write won it), and two new cameras registered at once each
+        found the account one seat short of its limit. Returns None when it is stored,
+        ``"taken"`` when another account holds the camera's registration, or ``"full"`` when
+        the camera is ``new`` to the account and the account is at its device limit (the
+        account's row is held while its cameras are counted)."""
+        with self._session() as conn:
+            cur = conn.cursor()
+            if new:
+                self._run(cur, "SELECT device_limit FROM accounts WHERE account_id = ?"
+                          + self._FOR_UPDATE, (account_id,))
+                row = cur.fetchone()
+                limit = row["device_limit"] if row is not None else None
+                if limit is not None:
+                    self._run(cur, self._CLAIMED, (account_id, account_id))
+                    if cur.fetchone()["n"] >= limit:
+                        conn.rollback()
+                        return "full"
+            self._run(cur,
+                      "INSERT INTO device_registrations (device_id, account_id, record, signature, "
+                      "identity, exchange, desk_key_id, issued, registered_at, registered_by) "
+                      "VALUES (?,?,?,?,?,?,?,?,?,?) ON CONFLICT (device_id) DO UPDATE SET "
+                      "record = excluded.record, "
+                      "signature = excluded.signature, identity = excluded.identity, "
+                      "exchange = excluded.exchange, desk_key_id = excluded.desk_key_id, "
+                      "issued = excluded.issued, registered_at = excluded.registered_at, "
+                      "registered_by = excluded.registered_by, "
+                      # Registered again at a desk (reflashed, perhaps as another product of the
+                      # account): what it enrols under next is what it now is.
+                      "product_id = NULL "
+                      "WHERE device_registrations.account_id = excluded.account_id",
+                      (device_id, account_id, record.decode("utf-8"), signature, identity,
+                       exchange, desk_key_id, issued, _now_iso(), registered_by))
+            if cur.rowcount != 1:
+                conn.rollback()
+                return "taken"
+            conn.commit()
+        return None
 
     def get_registration(self, device_id: str) -> dict | None:
         """A camera's registration (``record`` as the exact bytes it was signed as), or None."""
@@ -2603,10 +2631,7 @@ class SqlMetadataStore:
     def claimed_count(self, account_id: str) -> int:
         """The devices an account holds against its limit: its fleet, and the cameras registered
         to it that haven't checked in yet -- a claim takes a seat before the first check-in."""
-        return self.query_one(
-            "SELECT COUNT(*) AS n FROM (SELECT device_id FROM devices WHERE account_id = ? UNION "
-            "SELECT device_id FROM device_registrations WHERE account_id = ?) held",
-            (account_id, account_id))["n"]
+        return self.query_one(self._CLAIMED, (account_id, account_id))["n"]
 
     def over_device_limit(self, account_id: str) -> bool:
         """Whether registering ONE MORE device would exceed the account's limit."""
@@ -3012,6 +3037,7 @@ class SqliteMetadataStore(SqlMetadataStore):
 
 class PostgresMetadataStore(SqlMetadataStore):
     paramstyle = "%s"
+    _FOR_UPDATE = " FOR UPDATE"
 
     _POSTGRES_ONLY = "-- postgres: "
 
