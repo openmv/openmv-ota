@@ -55,6 +55,10 @@ def test_bench_app_is_the_battery_and_does_not_run(monkeypatch):
         assert line in src                                    # the lines the scenario keys on
     assert "openmv_ota.run(" not in src                       # no check-ins sharing the module
     assert "socket poll unsupported" in src                   # the self-skip on an old driver
+    # ...probed on a CONNECTED socket: before a NIC is attached, MicroPython answers poll()
+    # itself and the old driver's EIO is never seen (the fleet ran the battery that way)
+    probe = src.split("_skip = None", 1)[1].split("if _skip:", 1)[0]
+    assert "_conn(7000)" in probe and probe.index("_conn(7000)") < probe.index("_p.poll(0)")
     assert "await _battery()" in src and "asyncio.run(" not in src.split("async def main")[1].split("\ntry:")[0]
 
 

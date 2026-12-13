@@ -2044,10 +2044,19 @@ def _winc_sockets_policy():
     if not hasattr(network, 'WINC'):
         _skip = 'no network.WINC on this firmware'
     else:
+        # The poll ioctl reaches the driver only once the socket has a NIC: a fresh socket
+        # answers poll() itself (writable) on any firmware, so probe a connected one. The
+        # fleet's old driver ran the whole battery past the fresh-socket probe (2026-12-12).
         try:
-            _s = socket.socket(); _p = select.poll(); _p.register(_s, _POLLOUT); _p.poll(0); _s.close()
-        except OSError as _e:
-            _skip = 'socket poll unsupported (errno %s): firmware predates pollable WINC sockets' % (_e.errno,)
+            _s = _conn(7000)
+        except OSError:
+            _s = None                       # no peer: the battery says so itself, test by test
+        if _s is not None:
+            try:
+                _p = select.poll(); _p.register(_s, _POLLOUT); _p.poll(0)
+            except OSError as _e:
+                _skip = 'socket poll unsupported (errno %s): firmware predates pollable WINC sockets' % (_e.errno,)
+            _s.close()
     if _skip:
         _blog.warning('winc: skip -- %s' % _skip)
     else:

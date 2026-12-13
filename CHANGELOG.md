@@ -152,6 +152,11 @@ follow [Semantic Versioning](https://semver.org/spec/v2.0.0.html).
 
 ### Fixed
 
+- **The `winc_sockets` bench leg ran its battery on a firmware it should have skipped.** The
+  skip probe polled a socket that had no NIC yet, which MicroPython answers itself, so the
+  fleet's old WINC driver was never asked and the leg failed with EIO on the H7 Plus instead
+  of reading as skipped. The probe now polls a connected socket.
+
 - **`build firmware` for a Cortex-M55 board died on the host's own arm gcc.** The firmware
   tree's toolchain check asks the gcc on the host's PATH for its version (GNU make before 4.4
   keeps the Makefile's own SDK PATH from `$(shell)`), and refused a host whose arm gcc is not
