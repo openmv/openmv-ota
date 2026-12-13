@@ -1495,7 +1495,16 @@ def register_device(body: RegistrationIn, request: Request,
         raise HTTPException(status_code=404)                # another account's camera
     held = prev is not None or (ms.get_device(got.device_id) or {}).get("account_id") == \
         principal.account_id
-    if not held and ms.over_device_limit(principal.account_id):
+    # The checks above read; the store's write decides, so a request that cut in between
+    # them (another account registering this camera, another new camera taking the last
+    # seat) is refused here and not overwritten.
+    refused = ms.put_registration(
+        got.device_id, principal.account_id, record=record, signature=body.signature,
+        identity=got.identity, exchange=got.exchange, desk_key_id=got.desk, issued=got.issued,
+        registered_by=principal.name, new=not held)
+    if refused == "taken":
+        raise HTTPException(status_code=404)                # another account's camera
+    if refused == "full":
         # The same event a new camera checking in past the limit used to raise: with signed
         # check-ins required, registering is where the limit turns a camera away, and the
         # dashboard's alert and the device.refused webhook count it from here.
@@ -1504,9 +1513,6 @@ def register_device(body: RegistrationIn, request: Request,
                         data={"reason": "device_limit", "at": "registration"},
                         account_id=principal.account_id)
         raise HTTPException(status_code=403, detail="the account is at its device limit")
-    ms.put_registration(got.device_id, principal.account_id, record=record,
-                        signature=body.signature, identity=got.identity, exchange=got.exchange,
-                        desk_key_id=got.desk, issued=got.issued, registered_by=principal.name)
     ms.bind_device_account(got.device_id, principal.account_id, source="admin")
     ms.set_device_account(got.device_id, principal.account_id)
     ms.drop_unclaimed(got.device_id)

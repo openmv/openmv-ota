@@ -221,6 +221,34 @@ def test_unclaimed_boards_and_claims_on_postgres(pg):
     assert pg.get_device("OPENMV4:1") is None and pg.claimed_count("acct") == 1
 
 
+
+def test_a_new_camera_waits_for_the_seat_another_is_taking(pg):
+    """The limit is counted under a lock on the account's row: a registration that starts while
+    another holds the row waits for it, then counts the camera it added, and is refused."""
+    import psycopg
+    kw = dict(record=b"r", signature="s", identity="04", exchange="04", desk_key_id=1,
+              issued="2026-01-01T00:00:00Z", registered_by="d")
+    pg.add_account("acct", "acct")
+    pg.set_device_limit("acct", 1)
+    schema = pg.query_one("SELECT current_schema() AS s")["s"]
+    got = []
+    with psycopg.connect(DSN) as other:                 # the request already taking the seat
+        other.execute("SET search_path TO %s" % schema)
+        other.execute("SELECT device_limit FROM accounts WHERE account_id = 'acct' FOR UPDATE")
+        racer = threading.Thread(
+            target=lambda: got.append(pg.put_registration("OPENMV4:2", "acct", new=True, **kw)))
+        racer.start()
+        time.sleep(1.0)
+        assert got == []                                # held at the account's row
+        other.execute("INSERT INTO device_registrations (device_id, account_id, record, "
+                      "signature, identity, exchange, desk_key_id, issued, registered_at, "
+                      "registered_by) VALUES ('OPENMV4:1', 'acct', 'r', 's', '04', '04', 1, "
+                      "'2026-01-01T00:00:00Z', '2026-01-01T00:00:00Z', 'd')")
+        other.commit()
+        racer.join(10)
+    assert got == ["full"] and pg.get_registration("OPENMV4:2") is None
+    assert pg.put_registration("OPENMV4:1", "other", **kw) == "taken"
+
 def test_rollout_device_states_and_successor_on_postgres(pg):
     """The state CASE carries parameters in the SELECT, the GROUP BY and the WHERE at once --
     each placeholder must land in order on Postgres as it does on SQLite."""

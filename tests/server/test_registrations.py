@@ -194,6 +194,54 @@ def test_one_account_cant_take_another_s_camera(tmp_path):
     assert c.post("/api/v1/admin/registrations", headers=B, json=body_b2).status_code == 404
 
 
+
+def test_a_camera_registered_by_another_account_between_the_check_and_the_write_stays_theirs(
+        tmp_path, monkeypatch):
+    """The endpoint reads who holds the camera, then writes: acctB's request that read it free
+    while acctA's registration landed is refused by the write, not let overwrite it."""
+    c, store = _server(tmp_path)
+    sig_a, pub_a = _desk()
+    sig_b, pub_b = _desk()
+    _push(c, A, pub_a)
+    _push(c, B, pub_b)
+    body_a, identity = _record(sig_a)
+    assert c.post("/api/v1/admin/registrations", headers=A, json=body_a).status_code == 200
+    monkeypatch.setattr(store, "get_registration", lambda device_id: None)   # B's stale read
+    monkeypatch.setattr(store, "device_account", lambda device_id: None)
+    body_b, _ = _record(sig_b, account="acctB")
+    assert c.post("/api/v1/admin/registrations", headers=B, json=body_b).status_code == 404
+    monkeypatch.undo()
+    row = store.get_registration("OPENMV4:01")
+    assert (row["account_id"], row["identity"]) == ("acctA", identity)
+    assert store.device_account("OPENMV4:01") == {"account_id": "acctA", "source": "admin"}
+
+
+def test_new_cameras_take_the_account_s_seats_one_at_a_time(tmp_path):
+    """The limit is counted inside the write: a new camera past it is a 403 and a refusal on
+    the audit trail, a camera the account holds registers again, and the store refuses a new
+    one past the limit itself, whatever its caller read before."""
+    c, store = _server(tmp_path)
+    signer, pub = _desk()
+    _push(c, A, pub)
+    store.set_device_limit("acctA", 1)
+    one, _ = _record(signer)
+    assert c.post("/api/v1/admin/registrations", headers=DESK, json=one).status_code == 200
+    two, _ = _record(signer, device="OPENMV4:02")
+    r = c.post("/api/v1/admin/registrations", headers=DESK, json=two)
+    assert r.status_code == 403 and "device limit" in r.json()["detail"]
+    assert store.get_registration("OPENMV4:02") is None
+    again, _ = _record(signer)                                       # reflashed, new keys
+    assert c.post("/api/v1/admin/registrations", headers=DESK, json=again).status_code == 200
+    events = c.get("/api/v1/admin/audit", headers=A).json()["events"]
+    assert [e["data"] for e in events if e["action"] == "device.refused"] == [
+        {"reason": "device_limit", "at": "registration"}]
+    kw = dict(record=b"r", signature="s", identity="04", exchange="04", desk_key_id=1,
+              issued="2026-01-01T00:00:00Z", registered_by="d")
+    assert store.put_registration("OPENMV4:03", "acctA", new=True, **kw) == "full"
+    assert store.put_registration("OPENMV4:01", "acctB", **kw) == "taken"
+    store.set_device_limit("acctA", None)
+    assert store.put_registration("OPENMV4:03", "acctA", new=True, **kw) is None
+
 def test_registrations_survive_forget_and_go_with_the_account(tmp_path):
     c, store = _server(tmp_path)
     signer, pub = _desk()
