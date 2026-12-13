@@ -3,7 +3,7 @@
 How this stack maps onto the Cyber Resilience Act, RED Article 3.3(d)(e)(f) and
 EN 18031. **Audited against the regulation's published text (EUR-Lex CELEX
 32024R2847, Annex I quoted per requirement) and against the codebase on
-2026-09-02** — every "shipped" claim below was verified to exist; the device-key rows (per-camera keys, registration, signed check-ins, per-camera encryption) were added and verified on 2026-10-15. The tables are
+2026-09-02** — every "shipped" claim below was verified to exist; the device-key rows (per-camera keys, registration, signed check-ins, per-camera encryption) were added and verified on 2026-10-15; (2)(e) and (3), revised since, were checked against the codebase again on 2026-12-13. The tables are
 the **authoritative** version (the checklist template points here).
 
 The Cyber Resilience Act ([Regulation (EU) 2024/2847](https://eur-lex.europa.eu/eli/reg/2024/2847))
@@ -50,7 +50,7 @@ Lettered per the regulation (Annex I Part I point (2)).
 |---|---|
 | (1) Identify and document components; SBOM in a machine-readable format | **Shipped:** `build sbom` renders CycloneDX 1.5 from the lock (firmware commit, every submodule commit at its release version, toolchain versions, the app's own repo commit and license) — deterministic per lock, uploaded with every release and served back byte-exact |
 | (2) Address and remediate vulnerabilities without delay; security updates separable from feature updates | **Shipped:** the server scans the SBOM of every release the fleet still runs against OSV.dev daily and on publish (`client advisories`), records findings in an audited history that clears only when a rescan stops reporting them or the fleet moves past the release — so "without delay" starts at automatic detection, not at someone reading a mailing list. Remediation is OTA delivery with staged rollouts and per-device/cohort pins; a security-only release is ordinary release discipline |
-| (3) Effective and regular tests and reviews | **Shipped:** 2,000+ host tests at *enforced* 100% coverage; `boot.py` and the installer run on real MicroPython under QEMU; the on-device ECDSA shim checked against the firmware's own mbedtls; the update path exercised on a ten-board hardware fleet on every pull request, adversarial cases included |
+| (3) Effective and regular tests and reviews | **Shipped:** 4,800+ host tests at *enforced* 100% coverage; `boot.py` and the installer run on real MicroPython under QEMU; the on-device ECDSA shim checked against the firmware's own mbedtls; the update path exercised on a ten-board hardware fleet on every pull request that changes what runs on the camera, adversarial cases included |
 | (4) Publicly disclose fixed vulnerabilities once an update is available | Disclosure policy template (shipped); the vendor's policy names its own advisory channel |
 | (5) Coordinated vulnerability disclosure policy | `vuln-disclosure-policy` template (shipped) |
 | (6) Facilitate vulnerability reporting; provide a contact address | `security.txt` template (RFC 9116) + the disclosure policy's contact and timeline |

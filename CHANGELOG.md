@@ -152,6 +152,13 @@ follow [Semantic Versioning](https://semver.org/spec/v2.0.0.html).
 
 ### Fixed
 
+- **The CRA conformity checklist a project scaffolds said the device lockdown was planned.**
+  Secure boot and the lockdown shipped for the N6, AE3 and RT1062; only the debug-port fuse is
+  planned, and the checklist (`compliance/conformity-assessment-checklist.md`) now says so. It
+  and the CRA mapping also claimed the hardware fleet runs on every pull request: it runs on
+  every one that changes what runs on the camera. A project made earlier keeps its old copy;
+  compare it with the new template before filing it.
+
 - **A camera built with `PRODUCT_ID` 0 could read as behind or ahead of a release when it
   was not.** The offer orders such a camera by the account's publish counter, since its payload
   version says nothing about order, but the dashboard's views went by payload version: each
