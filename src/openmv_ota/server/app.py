@@ -885,8 +885,8 @@ def _verify(state, req):
 
 def _effective_account(ms, checkin):
     """The device's authoritative account for scoping. A binding (learned on the first valid
-    check-in, or an admin override) is **sticky** and wins -- so a later golden fallback reporting
-    a different/empty account can't strand the device. Absent a binding, the first non-empty report
+    check-in, or an admin override) is **sticky** and wins -- so a later rollback to an older image
+    reporting a different/empty account can't strand the device. Absent a binding, the first non-empty report
     is *learned* (and returned); a device that has only ever reported '' stays in the '' account.
     Only reached for a registered device, so no unregistered id can create a binding."""
     bound = ms.device_account(checkin.device_id)

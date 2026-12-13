@@ -942,7 +942,8 @@ def build_factory_romfs(
 
 def _record_goldens(root: Path, results, signer) -> None:
     """Record each main board's factory image in the ledger so ``build ota-romfs`` can
-    resolve the delta base automatically (the golden every device of that board keeps)."""
+    resolve a default delta base automatically (the factory image, which a device keeps
+    until its updates overwrite it)."""
     from openmv_ota.project import ledger
 
     for r in results:

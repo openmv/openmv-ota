@@ -19,7 +19,7 @@ Wire format (the patch is gzipped for download; these are the decompressed bytes
     magic "OCDL" | target_size:uvarint | op*
     op := extra_len:uvarint  diff_len:uvarint  seek:svarint  extra[extra_len]  diff[diff_len]
 
-Apply (``base`` = golden, ``old`` = base cursor, starts 0)::
+Apply (``base`` = the surviving slot's image, ``old`` = base cursor, starts 0)::
 
     for each op:
         out += extra                       # literal new bytes

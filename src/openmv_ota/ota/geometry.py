@@ -67,8 +67,8 @@ def control_block(erase_size: int = 0) -> int:
 
 
 def front_size(partition_size: int, erase_size: int) -> int:
-    """FRONT slot size: half the partition, aligned **down** to a block so FRONT can
-    be erased without disturbing the golden BACK half."""
+    """FRONT slot size: half the partition, aligned **down** to a block so either slot can
+    be erased without disturbing the other."""
     blk = ota_block(erase_size)
     return (int(partition_size) // 2) & ~(blk - 1)
 
