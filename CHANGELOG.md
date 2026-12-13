@@ -8,6 +8,11 @@ follow [Semantic Versioning](https://semver.org/spec/v2.0.0.html).
 
 ### Security
 
+- **The N6's and the RT1062's flash key stayed in RAM after boot.** Their stubs derive the
+  key that encrypts the firmware and the slots, load it into the cipher engine and lock it,
+  and left their own copy (and the keystream state built from it) in RAM for the firmware,
+  and anything it ran, to read. They now clear both once the engine is locked, as the H7's
+  and the AE3's do. A camera has it once `flash firmware` has written the new stub.
 - **A camera's private keys could be read over USB.** On the boards that keep them in flash (the
   M4, M7, H7, H7 Plus, Pure Thermal, N6 and AE3) they follow the bootloader in its own DFU
   partition, and an upload of that partition gave them out, on a locked camera too. (The N6's are
