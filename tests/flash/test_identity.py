@@ -11,6 +11,7 @@ from cryptography.hazmat.primitives import hashes, serialization
 from cryptography.hazmat.primitives.asymmetric import ec
 from cryptography.hazmat.primitives.asymmetric.utils import Prehashed
 
+from openmv_ota.build.device import boot
 from openmv_ota.cli import main
 from openmv_ota.flash import flash as fl
 from openmv_ota.flash.device import Camera
@@ -48,11 +49,15 @@ class _Console:
         self.closed = True
 
 
-def _signed(made=1, key=KEY, device_id="0036324E4236"):
+def _signed(made=1, key=KEY, device_id="0036324E4236", says=None):
+    """A camera's answer, signed as the camera signs it (boot.keys_report_digest); ``says``
+    overrides what the line carries, ``(identity, exchange, id)``, after the signing."""
     def answer(digest):
-        sig = key.sign(digest, ec.ECDSA(Prehashed(hashes.SHA256())))
-        return "boot noise\r\nSE-ID %s %s %s %d %s\r\n" % (PUB.hex(), KX.hex(), sig.hex(), made,
-                                                         device_id)
+        sig = key.sign(boot.keys_report_digest(digest, PUB, KX, device_id),
+                       ec.ECDSA(Prehashed(hashes.SHA256())))
+        pub, kx, name = says or (PUB, KX, device_id)
+        return "boot noise\r\nSE-ID %s %s %s %d %s\r\n" % (pub.hex(), kx.hex(), sig.hex(), made,
+                                                         name)
     return answer
 
 
@@ -96,13 +101,44 @@ def test_a_giga_says_its_chip_was_configured(camera, capsys):
 
 def test_a_signature_that_does_not_verify_fails_the_flash(camera):
     camera(lambda d: _signed()(bytes(32)))                 # signed something else
-    with pytest.raises(FlashError, match="does not verify"):
+    with pytest.raises(FlashError, match="does not cover"):
         fl.provision_keys(board="OPENMV_RT1060")
+
+
+@pytest.mark.parametrize("says", [
+    (PUB, ec.generate_private_key(ec.SECP256R1()).public_key().public_bytes(
+        serialization.Encoding.X962, serialization.PublicFormat.UncompressedPoint), "0036324E4236"),
+    (PUB, KX, "0036324E4237"),
+])
+def test_a_report_changed_after_the_camera_signed_it_fails_the_flash(camera, says):
+    """Something between the camera and the desk swapped its exchange key, or its id: the
+    signature covers both, so the flash fails and nothing is registered."""
+    camera(_signed(says=says))
+    with pytest.raises(FlashError, match="does not cover this challenge, these keys and this id"):
+        fl.provision_keys(board="OPENMV_RT1060", registrar=lambda *a: pytest.fail("registered"))
+
+
+def test_a_camera_that_signed_only_the_challenge_is_told_to_rebuild(camera):
+    """A factory romfs from before the whole report was signed: the challenge alone."""
+    def answer(digest):
+        sig = KEY.sign(digest, ec.ECDSA(Prehashed(hashes.SHA256())))
+        return "SE-ID %s %s %s 1 0036324E4236\r\n" % (PUB.hex(), KX.hex(), sig.hex())
+    camera(answer)
+    with pytest.raises(FlashError, match="build it again"):
+        fl.provision_keys(board="OPENMV_RT1060")
+
+
+def test_the_tool_and_the_camera_sign_the_same_report():
+    args = (bytes(range(32)), PUB, KX, "0036324E4236")
+    assert fl._keys_report_digest(*args) == boot.keys_report_digest(*args)
+    assert fl._keys_report_digest(*args[:3], "-") == boot.keys_report_digest(*args[:3], "-")
+    # each part after its length: moving a byte from one part to the next is another report
+    assert boot.keys_report_digest(b"ab", b"c", KX, "-") != boot.keys_report_digest(b"a", b"bc", KX, "-")
 
 
 def test_a_key_that_is_not_a_curve_point_fails_the_flash(camera):
     camera(lambda d: "SE-ID 04%s %s 3006020101020101 0\r\n" % ("00" * 64, KX.hex()))
-    with pytest.raises(FlashError, match="does not verify"):
+    with pytest.raises(FlashError, match="does not cover"):
         fl.provision_keys(board="OPENMV_RT1060")
 
 

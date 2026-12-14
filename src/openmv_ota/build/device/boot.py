@@ -730,8 +730,8 @@ last_failure_reason = None    # why the OTHER slot was rejected, if this one is 
 # never by the app, so a camera in the field can't make or change keys, and never by a host
 # breaking into a running app, which on an app that arms a watchdog resets the board. For a
 # short window the flashing tool may ask, with an ``OMVKEYS <challenge>`` line on the console;
-# the camera answers with its keys and a signature over the challenge. Without a request the
-# keys are still made, silently.
+# the camera answers with its keys and its id, signed with the challenge (keys_report_digest).
+# Without a request the keys are still made, silently.
 #
 # The window must not delay a boot nobody is flashing. Where the port can tell (stm32: the host
 # has the console open, DTR), it closes after a short grace unless a host has the console open --
@@ -745,6 +745,23 @@ _KEYS_WINDOW_MS = 2000           # how long a factory boot waits for the flashin
 _KEYS_REQUEST = "OMVKEYS "       # ...followed by 64 hex digits: the 32-byte challenge
 _KEYS_GRACE_MS = 750             # how long it waits for a host to open the console at all
 _KEYS_STEP_MS = 50               # how often it looks, while it waits for one
+
+
+_KEYS_CONTEXT = b"omv-keys-v1\n"  # what a key report's signature covers begins with
+
+
+def keys_report_digest(challenge, identity, exchange, device_id):
+    """The 32-byte SHA-256 a camera's answer to a desk is signed over: a fixed context, then the
+    desk's challenge and all the answer says -- both public keys and the camera's id (``-`` for
+    none) -- each after its length. So nothing between the camera and the desk can swap a key or
+    the id and keep the signature, and the identity key never signs 32 bytes a desk chose (a
+    challenge signed as it came could be a check-in's digest). The tool computes the same
+    (``flash._keys_report_digest``)."""
+    h = hashlib.sha256(_KEYS_CONTEXT)
+    for part in (challenge, identity, exchange, device_id.encode()):
+        h.update(struct.pack("<H", len(part)))
+        h.update(part)
+    return h.digest()
 
 
 def keys_challenge(stream, poll, elapsed, window_ms=_KEYS_WINDOW_MS, attended=None):
@@ -795,10 +812,11 @@ def factory_keys(kind, se, challenge, device_id=""):
         keys, made = r
         if challenge is None:
             return "SE-OK"
-        return "SE-ID %s %s %s %d %s" % (binascii.hexlify(keys.public_key()).decode(),
-                                         binascii.hexlify(keys.ecdh_public_key()).decode(),
-                                         binascii.hexlify(keys.sign(challenge)).decode(), made,
-                                         device_id or "-")
+        pub, kx, name = keys.public_key(), keys.ecdh_public_key(), device_id or "-"
+        sig = keys.sign(keys_report_digest(challenge, pub, kx, name))
+        return "SE-ID %s %s %s %d %s" % (binascii.hexlify(pub).decode(),
+                                         binascii.hexlify(kx).decode(),
+                                         binascii.hexlify(sig).decode(), made, name)
     except Exception as e:                         # damaged keys: say so, never stop the boot
         return "SE-ERROR %s" % e
 
