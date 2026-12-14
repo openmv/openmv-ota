@@ -2723,65 +2723,115 @@ def test_the_decrypt_layer_lets_a_held_block_go_on_its_first_read():
     assert bytes(first) + _drain(stream) == artifact
 
 
-def _values(o):
-    """The values the parser builds for ``o`` (a key is one)."""
-    if isinstance(o, dict):
-        return 1 + sum(1 + _values(v) for v in o.values())
-    if isinstance(o, list):
-        return 1 + sum(_values(v) for v in o)
-    return 1
+# What json.loads took at its peak, in bytes, for each shape: MicroPython v1.29 (openmv's fork),
+# the unix port built for 32 bits (-m32: the cameras' 16-byte heap blocks and 4-byte slots), with
+# a counter in gc.c of blocks allocated and not freed, read after gc.collect() and gc.disable()
+# around the call (so garbage the parse made counts, as it would on a camera that did not
+# collect). The shapes are the ones the estimate comes closest on, and the ones a hostile
+# answer would pick: short strings, numbers, empty containers, one long string.
+_MEASURED = (
+    (b"[" + b" ".join(b'"%s"' % (b"y" * 15) for _ in range(440)) + b"]", 16176),
+    (b"[" + b" ".join(b'"%s"' % (b"x" * k) for k in range(60) for _ in range(3)) + b"]", 10816),
+    (b"[" + b'"" ' * 2600 + b"]", 16416),
+    (b"[" + b"1 " * 3000 + b"]", 16416),
+    (b"[" + b"1.5 " * 1500 + b"]", 32224),
+    (b"[" + b"1e300 " * 1000 + b"]", 20128),
+    (b"[" + b"1073741824 " * 700 + b"]", 26544),
+    (b"[" + b"12345678901234567890 " * 380 + b"]", 20336),
+    (b"[" + (b"9" * 200 + b" ") * 30 + b"]", 7072),
+    (b"[" + b"[]" * 1500 + b"]", 56240),
+    (b"[" + b"{}" * 1500 + b"]", 32240),
+    (b"[" + b"[[]]" * 1500 + b"]", 104240),
+    (b"[" + b'{"a":1}' * 1100 + b"]", 78640),
+    (b"{" + b" ".join(b'"k%d" %d' % (i, i) for i in range(700)) + b"}", 35072),
+    (b"{" + b" ".join(b'"k%d" "%s"' % (i, b"v" * (i % 40)) for i in range(400)) + b"}", 36848),
+    (b'["' + b"a" * 8000 + b'"]', 16064),
+    (b'{"' + b"k" * 4000 + b'":"' + b"v" * 4000 + b'"}', 12112),
+    (b'["' + b"\\u00e9" * 1300 + b'"]', 5264),
+    (b"[" + b"true false null " * 500 + b"]", 12320),
+    (b"[" * 64 + b"1" + b"]" * 64, 2320),
+    (b'{"update":true,"manifest_url":"https://ota.example/m","release_id":"r1",'
+     b'"poll_after_s":300}', 256),
+    # the answer Round 21 measured: 8 KB sent, 455 strings of 16 characters
+    (b"[" + b'"%s"' % (b"x" * 16) * 455 + b"]", 23936),
+)
 
 
-def test_every_json_value_count_is_one_count_and_never_short():
-    """The camera's parser takes `,` and `:` for blanks, so the caps count values; the four
-    device copies and the packer's are one function, and none counts fewer than the parse."""
-    import json
-    import random
-
+def _costs():
     from openmv_ota.build.device import openmv_ota as rt
     from openmv_ota.build.device import openmv_recovery as rec
     from openmv_ota.build.device.openmv_cloud import _lib
-    from openmv_ota.ota.manifest import json_values
-    counts = (inst("_json_values"), rt._json_values, rec._json_values, _lib._json_values,
-              json_values)
+    from openmv_ota.ota.manifest import json_cost
+    return (inst("_json_cost"), rt._json_cost, rec._json_cost, _lib._json_cost, json_cost)
+
+
+def test_the_heap_estimate_is_never_less_than_the_parse_took():
+    """Each cap is a bound on heap only if the estimate never comes in under what the parser
+    takes; the five copies give one figure."""
+    for b, peak in _MEASURED:
+        got = {f(b) for f in _costs()}
+        assert len(got) == 1 and got.pop() >= peak, (b[:40], peak)
+
+
+def test_every_json_cost_is_one_cost():
+    """The four device copies and the packer's are one function, over shapes like the ones
+    json.dumps writes and the ones it doesn't."""
+    import json
+    import random
     rnd = random.Random(7)
-    alphabet = 'ab"\\/[]{},:tfn0123 é\n'
+    alphabet = 'ab"\\/[]{},:tfn0123 eE+-.é\n'
 
     def gen(depth):
         r = rnd.random()
         if depth > 3 or r < 0.3:
             return rnd.choice([rnd.randint(-10 ** 6, 10 ** 6), rnd.uniform(-1e9, 1e9) * 1e-12,
                                True, False, None,
-                               "".join(rnd.choice(alphabet) for _ in range(rnd.randrange(9)))])
+                               "".join(rnd.choice(alphabet) for _ in range(rnd.randrange(40)))])
         if r < 0.65:
             return [gen(depth + 1) for _ in range(rnd.randrange(4))]
         return {"".join(rnd.choice(alphabet) for _ in range(rnd.randrange(5))): gen(depth + 1)
                 for _ in range(rnd.randrange(4))}
     corpus = [json.dumps(gen(0), ensure_ascii=rnd.random() < 0.5).encode() for _ in range(400)]
+    corpus += [b"".join(rnd.choice([b'"', b"\\", b"u", b"1", b"e", b"+", b"-", b".", b"[",
+                                    b"{", b"t", b" ", b"x"]) for _ in range(rnd.randrange(60)))
+               for _ in range(400)]
     for b in corpus:
-        got = {f(b) for f in counts}
-        assert len(got) == 1 and got.pop() >= _values(json.loads(b)), b
-    # the parser takes the four bytes after `\u` unread, a quote or a backslash among them
-    for b, n in ((b"[1 2 3]", 4), (b'{"a" 1 "b" 2}', 5), (b'["a""b"]', 3),
-                 (b'["\\\\" "\\"" 1.5e-3]', 5), (b"[true false null]", 4), (b'["open', 2),
-                 (b'["\\u"abc" 1 1]', 4), (b'["\\uabc\\" 1 1]', 4), (b'["\\u00e9\\"" 1]', 3),
-                 (b'["\\u12', 2), (b'["\\', 2)):
-        assert {f(b) for f in counts} == {n}, b
+        assert len({f(b) for f in _costs()}) == 1, b
 
 
-def _json_values_body(src):
-    """``_json_values`` in a module's source, from the end of its docstring to the next
+def test_the_estimate_reads_strings_and_numbers_as_the_parser_does():
+    """The parser takes the four bytes after `\\u` unread, a quote or a backslash among them,
+    so `"\\uabc\\"` and `"\\u"abc"` are each one string of six bytes to it; `+`, `e` and `E`
+    belong to a number only inside one (the `e` of `true` is no number)."""
+    for f in _costs():
+        six = f(b'["xxxxxx" 1 1 1]')
+        assert f(b'["\\uabc\\" 1 1 1]') == six and f(b'["\\u"abc" 1 1 1]') == six
+        assert f(b'["\\u00e9\\"" 1]') == f(b'["xxxxxxxx" 1]')       # what json.dumps writes
+        assert f(b"[true]") == f(b"[null]") and f(b"[1e+300]") == f(b"[1000000]")
+        assert f(b'["open') == f(b'["xxx"]')                    # unended: its bytes, no close
+
+
+def test_the_five_caps_are_the_device_s_own():
+    from openmv_ota.build.device import openmv_ota as rt
+    from openmv_ota.build.device import openmv_recovery as rec
+    from openmv_ota.ota.manifest import MANIFEST_COST
+    assert inst("_MANIFEST_COST") == MANIFEST_COST
+    assert rec._ANSWER_COST == rt._ANSWER_COST
+
+
+def _json_cost_body(src):
+    """``_json_cost`` in a module's source, from the end of its docstring to the next
     top-level definition: the docstrings say where each copy is used, the code is one."""
-    start = src.index("def _json_values(b):")
+    start = src.index("def _json_cost(b):")
     start = src.index('"""', src.index('"""', start) + 3) + 3
     return src[start:src.index("\n\n\n", start)]
 
 
-def test_the_four_device_json_value_counts_are_one_text():
-    """Each cap is as good as its copy of the count: a fix made to one copy alone leaves the
-    other three caps open."""
+def test_the_four_device_json_costs_are_one_text():
+    """Each cap is as good as its copy of the estimate: a fix made to one copy alone leaves
+    the other three caps open."""
     device = _SRC.parents[2]
-    texts = {_json_values_body((device / p).read_text(encoding="utf-8"))
+    texts = {_json_cost_body((device / p).read_text(encoding="utf-8"))
              for p in ("openmv_ota/data/installer.py", "openmv_ota/__init__.py",
                        "openmv_recovery.py", "openmv_cloud/_lib.py")}
     assert len(texts) == 1 and "(b[i] == 117)" in texts.pop()
@@ -2801,20 +2851,21 @@ def _raw_manifest(body):
 
 
 def test_a_manifest_body_of_values_without_commas_is_refused_before_it_is_parsed(monkeypatch):
-    """`[1 1 1 ...]` is a list to the camera's parser: no comma, 2000 elements."""
+    """`[1 1 1 ...]` is a list to the camera's parser: no comma, 2000 elements, 80 KB of heap
+    by the estimate."""
     from openmv_ota.ota.errors import OtaError
     from openmv_ota.ota.manifest import Manifest, pack_manifest
     raw = _raw_manifest(b'{"x":[' + b"1 " * 2000 + b"]}")
     monkeypatch.setattr(_mod.json, "loads",
                         lambda b: pytest.fail("parsed %d bytes" % len(b)))
-    with pytest.raises(ValueError, match="too many values"):
+    with pytest.raises(ValueError, match="too much heap"):
         inst("_manifest_parse")(raw)
     from tests import trust
     from openmv_ota.ota import ES256, algorithm_for
     from openmv_ota.ota.keys import generate_private_key
     m = Manifest(body={"x": ["k"] * 600}, sig_alg=ES256, signature=bytes(64),
                  certificate=trust.certificate(generate_private_key(algorithm_for(ES256))))
-    with pytest.raises(OtaError, match="values than a camera reads"):
+    with pytest.raises(OtaError, match="more heap parsed"):
         pack_manifest(m)
 
 
@@ -2826,7 +2877,7 @@ def test_a_manifest_body_whose_values_follow_a_u_escape_is_refused_before_it_is_
     monkeypatch.setattr(_mod.json, "loads",
                         lambda b: pytest.fail("parsed %d bytes" % len(b)))
     for lead in (b'"\\uabc\\" ', b'"\\u"abc" '):
-        with pytest.raises(ValueError, match="too many values"):
+        with pytest.raises(ValueError, match="too much heap"):
             inst("_manifest_parse")(_raw_manifest(b'{"x":[' + lead + b"1 " * 2000 + b"]}"))
 
 

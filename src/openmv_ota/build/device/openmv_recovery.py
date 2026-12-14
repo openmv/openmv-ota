@@ -110,6 +110,7 @@ def should_rewrite_psk(cfg):
 # runtime's check-in reduced to what a device with no image knows: who it is, from the firmware.
 
 _RESP_MAX = 8 * 1024      # the runtime's check-in reply cap (openmv_ota._RESP_MAX)
+_ANSWER_COST = 12 * 1024  # the heap it may take parsed (openmv_ota._ANSWER_COST)
 
 
 def checkin_request(cfg, host, port, board_id, platform, uid, sign=None):
@@ -172,20 +173,31 @@ def http_date(value):
     return days * 86400 + hh * 3600 + mm * 60 + ss
 
 
-def _json_values(b):
-    """The values ``json.loads`` builds from ``b``, counted outside strings: the runtime's
-    ``openmv_ota._json_values``, duplicated rather than imported because recovery runs when
-    the runtime is the thing that is broken (test_recovery pins the two together)."""
-    n = 0
+def _json_cost(b):
+    """The heap ``json.loads`` may take, in bytes, to parse ``b``, never less than it takes
+    (measured on MicroPython: test_installer). Each value is a slot in its container, each
+    string and number an object and its bytes, each container an object, and the parser's
+    buffer grows to the longest string or number. A cap on bytes and not on values: 455
+    strings of 16 characters, 8 KB sent, are few values and take 24 KB parsed.
+    The runtime's ``openmv_ota._json_cost``, duplicated rather than imported because recovery
+    runs when the runtime is the thing that is broken."""
+    n = 128                                          # the parser's own state
+    top = 0                                          # the longest string or number
+    run = 0                                          # the number being read, so far
     i = 0
     end = len(b)
-    num = False
     while i < end:
         c = b[i]
         i += 1
-        if c == 34:                                  # '"': one value, skipped to its close
-            n += 1
-            num = False
+        if 48 <= c <= 57 or c == 45 or c == 46 or (run and (c == 43 or c == 69 or c == 101)):
+            run += 1                                 # a digit, '-', '.', or '+' 'e' 'E' in one
+            continue
+        if run:                                      # a number ended: its object and its slot
+            n += 32 + (run + 15) // 16 * 16
+            top = run if run > top else top
+            run = 0
+        if c == 34:                                  # '"': one string, skipped to its close
+            k = i
             while i < end:                           # unterminated: the parser refuses it
                 c = b[i]
                 i += 1
@@ -195,24 +207,26 @@ def _json_values(b):
                     # the parser takes the byte after a `\` as the escape, and four more after
                     # `\u`, whatever they are: a quote among them does not end the string
                     i += 1 + 4 * (b[i] == 117)
-        elif 48 <= c <= 57 or c == 45 or c == 46:    # digits, '-', '.': one number a run
-            if not num:
-                n += 1
-                num = True
-        else:
-            num = False
-            if c == 91 or c == 123 or c == 116 or c == 102 or c == 110:   # [ { t f n
-                n += 1
-    return n
+            k = i - k                                # its bytes and its close, never fewer
+            n += 32 + (k + 15) // 16 * 16
+            top = k if k > top else top
+        elif c == 91 or c == 123:                    # '[' '{': a container and its slot
+            n += 48
+        elif c == 116 or c == 102 or c == 110:       # 't' 'f' 'n': a slot
+            n += 16
+    if run:
+        n += 32 + (run + 15) // 16 * 16
+        top = run if run > top else top
+    return n + (top + 15) // 16 * 32                 # the parser's buffer, grown to the longest
 
 
 def _answer(raw):
     """The check-in answer, parsed. It is unsigned, and the parser builds an object for each
-    bracket and each value (it takes commas for blanks, so they bound nothing): an answer
-    made of them is refused, as the runtime refuses it."""
+    bracket and each value: an answer that would take more heap than a real one is refused,
+    as the runtime refuses it."""
     import json
-    if raw.count(b"[") + raw.count(b"{") > 64 or _json_values(raw) > 512:
-        raise OSError("check-in answer nests too deep or holds too many values")
+    if raw.count(b"[") + raw.count(b"{") > 64 or _json_cost(raw) > _ANSWER_COST:
+        raise OSError("check-in answer nests too deep or takes too much heap")
     resp = json.loads(raw)
     if not isinstance(resp, dict):
         raise OSError("check-in answer is not an object")
