@@ -75,8 +75,8 @@ def test_pre_flash_recovery_erases_once_the_board_re_arms_after_a_probe(monkeypa
     asked, pulses, erased, logs = _armed_after_the_first_probe(monkeypatch)
     ota_cycle._ensure_cdc("OPENMV4P", allow_erase=True)
     assert asked == [1] and pulses == ["OPENMV4P"]     # one probe, one pulse, then no more
-    assert erased == ["OPENMV4P"]                      # straight to the erase the flash needs
-    assert any("no more REPL probes; erasing" in m for m in logs)
+    assert erased == ["OPENMV4P"]                      # straight on (recover_erase_romfs decides)
+    assert any("no more REPL probes; on to the golden flash" in m for m in logs)
 
 
 def test_post_flash_recovery_leaves_a_board_that_re_arms_after_a_probe(monkeypatch):
@@ -84,4 +84,4 @@ def test_post_flash_recovery_leaves_a_board_that_re_arms_after_a_probe(monkeypat
     assert ota_cycle._ensure_cdc("OPENMV4P") is None
     assert asked == [1] and pulses == ["OPENMV4P"]
     assert erased == []                                # never post-flash: it would wipe golden
-    assert any("no more REPL probes" in m and "erasing" not in m for m in logs)
+    assert any("no more REPL probes" in m and "golden flash" not in m for m in logs)

@@ -168,6 +168,14 @@ follow [Semantic Versioning](https://semver.org/spec/v2.0.0.html).
 
 ### Fixed
 
+- **The bench's recovery erase broke the H7 Plus's /flash.** To free a board whose app held
+  the port, the harness ran `flash erase`, which off the RT1062 is the /flash disk, not the
+  romfs: the app stayed in its slot, the board formatted a new disk on its next boot, and the
+  harness cut its power seconds into the format. On the H7 Plus that left the root directory
+  erased, every file create on /flash failed, and the `watchdog` legs failed on every run from
+  2026-12-12. The recovery now erases only the RT1062's romfs; the other boards go straight to
+  the golden flash, which reaches their bootloader on its own.
+
 - **The CRA conformity checklist a project scaffolds said the device lockdown was planned.**
   Secure boot and the lockdown shipped for the N6, AE3 and RT1062; only the debug-port fuse is
   planned, and the checklist (`compliance/conformity-assessment-checklist.md`) now says so. It

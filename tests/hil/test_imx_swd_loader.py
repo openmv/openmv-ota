@@ -202,6 +202,20 @@ def test_recover_script_swd_loader_runs_without_a_probe(monkeypatch):
     assert recover.main(["--board", _RT, "--swd-loader"]) == 1
 
 
+def test_recover_script_stops_after_the_reset_on_a_board_without_a_romfs_erase(monkeypatch):
+    """Off the RT1060 the escalation has no erase to try (its `flash erase` is the /flash disk):
+    it pulses, says how to reflash through the DFU window, and fails -- no loader, no erase run."""
+    events, logs = [], []
+    monkeypatch.setattr(recover.oc, "sh", lambda cmd, **k: (1, "no port"))   # every probe fails
+    monkeypatch.setattr(recover.oc, "jlink_reset_pulse", lambda b: events.append("pulse"))
+    monkeypatch.setattr(recover.oc, "imx_swd_loader", lambda b: events.append("loader") or True)
+    monkeypatch.setattr(recover.oc, "log", logs.append)
+    assert recover.main(["--board", "OPENMV4P"]) == 1
+    assert events == ["pulse"]
+    assert any("has no romfs erase" in m for m in logs)
+    assert any("flash factory" in m and "--in-bootloader" in m and "--reset" in m for m in logs)
+
+
 def test_recover_script_escalates_to_the_loader_when_the_erase_cannot_reach_the_sbl(monkeypatch):
     events = []
     monkeypatch.setattr(recover.oc, "sh", lambda cmd, **k: (1, "no port"))   # every probe fails

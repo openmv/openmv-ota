@@ -2475,7 +2475,7 @@ def prepare(board, checkout, network, app="confirm"):
             open(CFG["ca_node"], "rb").read())
     # A prior scenario may have left the AE3 stuck in DFU (no CDC); recover BEFORE the first
     # device op below, since these run ahead of flash_golden's own _ensure_cdc.
-    _ensure_cdc(board, allow_erase=True)   # pre-flash: erasing the romfs is safe, golden follows
+    _ensure_cdc(board, allow_erase=True)   # pre-flash: a golden follows, so an erase (RT1060) is safe
     # NOTHING IS WRITTEN TO /flash. Both bench files are baked into the romfs above, so there is
     # no CDC write to defer, no REPL to take, and nothing to re-deliver after the golden flash.
 
@@ -2940,12 +2940,10 @@ def _flash_dfu_cli(board, bad_romfs=False):
                 _log_cli_tail(rc, out)
                 raise RuntimeError("flash factory failed on both routes rc=%d: %s" % (rc, out[-400:]))
     else:
-        # No CDC, so machine.bootloader() cannot be used to enter DFU -- and this is exactly the
-        # state _ensure_cdc leaves behind when it has to erase the romfs (a board with no bootable
-        # slot never presents a usable CDC, so the erase FREES DFU but cannot restore the port).
-        # Flash through the reset-catch instead: the bootloader's DFU window on every reset is the
-        # one door that does not need the port we don't have. Without this the recovery is a dead
-        # end -- erase frees DFU, then nothing can use it.
+        # No CDC, so machine.bootloader() cannot be used to enter DFU -- the state _ensure_cdc
+        # leaves behind when it gives up on a board whose app holds or breaks the port. Flash
+        # through the reset-catch instead: the bootloader's DFU window on every reset is the one
+        # door that does not need the port we don't have.
         log("flash factory -> %s (no CDC -- via bootloader DFU window)" % board)
         if _board_absent() and ykush_power_cycle(board):
             _await_boot(board, budget=90)    # a board off USB has no DFU window to catch
@@ -3611,32 +3609,36 @@ def recover_firmware(board, firmware=None, timeout=400):
 
 
 def recover_erase_romfs(board):
-    """LAST-RESORT recovery: erase the board over DFU so it boots with NO app.
+    """LAST-RESORT recovery: erase the board's romfs so it boots with NO app. True iff it did.
 
     An app that wedges or owns the CDC (e.g. one polling an unreachable server) makes every
     mpremote fail, which blocks the harness's own reflash -- a deadlock, since flashing needs the
-    CDC to enter the bootloader. Erasing breaks it: with no bootable slot the app never runs, the
-    CDC comes back, and the normal `flash factory` can reprovision. Needs no built artifacts, so it
-    works even before a build.
+    CDC to enter the bootloader. Erasing the romfs breaks it: with no bootable slot the app never
+    runs, the CDC comes back, and the normal `flash factory` can reprovision. Needs no built
+    artifacts, so it works even before a build.
 
-    NOT a deadlock-breaker on the Arduino boards: their configured erase targets are the data
-    flash (0x08020000) and the start of the QSPI filesystem (0x90000000) -- the IDE's "erase
-    onboard data flash" -- and reach neither the firmware (0x08040000) nor the romfs partition
-    (0x90B00000). Measured (run 40427373415, Portenta): `recover: romfs erase rc=0` in 3 s, and the
-    board rebooted straight back into the same app from slot A. What frees an Arduino board from a
-    watchdog-armed app is the CLI's touch loop (flash.py `_touch_into_dfu`), which re-touches the
-    moment the rebooted app's port is back.
+    ONLY THE RT1060 HAS ONE: `flash erase --romfs` is imx-only. Every other board's `flash erase`
+    is the IDE's "erase onboard data flash" -- the /flash DISK (OPENMV4P alt 3, the N6 alt 2, the
+    AE3 alt 5, the M4/M7/H7 alt 1, the Arduino boards' 0x90000000) -- which leaves the app in its
+    slot, so it never broke the deadlock there. It did harm instead: the board boots, finds no
+    filesystem and formats one, and the harness power-cycles or resets it seconds later, mid-format.
+    Measured on the H7 Plus (2026-12-14): the format at 09:57:34, VBUS cut at 09:57:38, and the
+    root directory's sectors left ERASED (0xFF), which FatFs reads as 512 used entries with every
+    attribute set -- every create, append and mkdir on /flash then failed EACCES, the `watchdog`
+    legs lost `boot.net_saved` and `run.held`, and each later recovery tore the format the same
+    way (11 runs). So those boards skip it: the golden flash catches the bootloader's DFU window
+    itself (`dfu_reset_catch`), which is what actually got them reflashed all along.
     """
+    if BOARDS[board].get("flash") != "blhost_imx":
+        log("recover: %s has no romfs erase -- its `flash erase` is the /flash disk, which keeps the "
+            "app and tears a format; the golden flash takes it through the DFU window" % board)
+        return False
+    # The RT1060: `--romfs` (a bare i.MX `erase` wipes the /flash DISK and leaves the app that
+    # breaks the CDC in place), and its SBL is reached by a REPL kick, not a reset window.
     argv = [ota("openmv-ota"), "flash", "erase", CFG["project"], "-b", board,
-            "--sdk-home", CFG["sdk"], "--dfu-util", CFG["dfu"], "--mpremote", ota("mpremote")]
-    if BOARDS[board].get("flash") == "arduino_cli":
-        rc, out = _arduino_dfu_run(board, argv, "recover: erase", timeout=300)
-    elif BOARDS[board].get("flash") == "blhost_imx":
-        # The RT1060: `--romfs` (a bare i.MX `erase` wipes the /flash DISK and leaves the app that
-        # breaks the CDC in place), and its SBL is reached by a REPL kick, not a reset window.
-        rc, out = imx_kick_catch(board, argv + ["--romfs", "--in-bootloader"], timeout=300)
-    else:
-        rc, out = dfu_reset_catch(board, argv + ["--in-bootloader"])
+            "--sdk-home", CFG["sdk"], "--dfu-util", CFG["dfu"], "--mpremote", ota("mpremote"),
+            "--romfs", "--in-bootloader"]
+    rc, out = imx_kick_catch(board, argv, timeout=300)
     log("recover: romfs erase rc=%d%s" % (rc, "" if rc == 0 else " -- %s" % out[-300:]))
     return rc == 0
 
@@ -3754,12 +3756,12 @@ def _ensure_cdc(board, allow_erase=False):
             # The previous probe stopped the feed, the board bit, and it has since rebooted into an
             # app that armed its watchdog AGAIN (its own UART line, since the mark): it is alive and
             # its REPL is spoken for, so another probe only repeats the bite. Before a golden flash
-            # the romfs erase below is the lever that needs no CDC -- go straight to it (the flash
-            # reprovisions); after one the board is simply running, so leave it be. Measured on the
-            # OPENMV4P: the leftover watchdog app from the previous job's last leg ate three probes,
-            # three reset pulses and a minute and a half before the erase that was coming anyway.
+            # go straight on (the RT1060's romfs erase below, then the flash, which needs no CDC);
+            # after one the board is simply running, so leave it be. Measured on the OPENMV4P: the
+            # leftover watchdog app from the previous job's last leg ate three probes, three reset
+            # pulses and a minute and a half before the golden flash that was coming anyway.
             log("recover: %s rebooted into an app that armed its watchdog -- no more REPL probes%s"
-                % (board, "; erasing the romfs for the golden flash" if allow_erase else ""))
+                % (board, "; on to the golden flash" if allow_erase else ""))
             if allow_erase:
                 break
             return
@@ -3830,11 +3832,11 @@ def _ensure_cdc(board, allow_erase=False):
         jlink_reset_pulse(board)                       # see jlink_reset_pulse for why pin THEN core
         time.sleep(8)
     # A reset alone cannot fix a board whose APP is what breaks the CDC -- it just reboots straight
-    # back into it. Erasing the romfs over DFU removes the app, and is the only lever that does not
-    # need the CDC we don't have. It is DELIBERATELY a one-way step: measured on the H7 Plus, a board
-    # with no bootable slot does NOT come back on USB (boot.py has nothing to mount, and the port
-    # never becomes usable), so do NOT probe for the CDC afterwards and do NOT treat its absence as
-    # failure -- the follow-up golden flash over DFU is what restores the port.
+    # back into it. On the RT1060, erasing the romfs removes the app, and is the only lever that does
+    # not need the CDC we don't have. It is DELIBERATELY a one-way step: a board with no bootable slot
+    # does NOT come back on USB, so do NOT probe for the CDC afterwards and do NOT treat its absence as
+    # failure -- the follow-up golden flash is what restores the port. Every other board has no romfs
+    # erase (see recover_erase_romfs) and goes to that flash as it is: it catches the DFU window.
     #
     # allow_erase GATES THIS BECAUSE IT IS DESTRUCTIVE. It is only ever right BEFORE a flash. The
     # post-flash call must never erase: it would wipe the golden that was just written, and did --
@@ -3843,9 +3845,9 @@ def _ensure_cdc(board, allow_erase=False):
         log("recover: %s CDC still gone; not erasing (a post-flash erase would destroy the image "
             "just written) -- caller must handle it" % board)
         return
-    recover_erase_romfs(board)
-    log("recover: %s romfs erased -- the golden flash will reprovision it "
-        "(no CDC expected until then)" % board)
+    if recover_erase_romfs(board):
+        log("recover: %s romfs erased -- the golden flash will reprovision it "
+            "(no CDC expected until then)" % board)
 
 
 def _dfu_leave(board):
