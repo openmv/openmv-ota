@@ -8,6 +8,10 @@ follow [Semantic Versioning](https://semver.org/spec/v2.0.0.html).
 
 ### Security
 
+- **An account's word could keep a camera from its owner.** A `manage` token could bind a
+  camera id nobody had registered, and the camera's own registration was then refused, with
+  nothing to undo it. A desk-signed registration now takes a camera another account has only
+  bound; that account's audit log records `device.released` (reason `registered_elsewhere`).
 - **The N6's and the RT1062's flash key stayed in RAM after boot.** Their stubs derive the
   key that encrypts the firmware and the slots, load it into the cipher engine and lock it,
   and left their own copy (and the keystream state built from it) in RAM for the firmware,

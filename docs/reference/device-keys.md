@@ -187,7 +187,10 @@ the newest usable key); `--no-register` skips registration.
 Registering a camera that is already registered to the account with different keys -- it was
 reflashed with `flash bootloader`, which erases its keys -- replaces its record, and the audit log
 records it as `device.rekeyed` with the old key's fingerprint. A camera registered to one account
-can't be registered by another.
+can't be registered by another. One that another account has only bound (`POST
+/api/v1/admin/devices/{device_id}/account`, which takes the caller's word) is taken by the
+registration, and the other account's audit log records `device.released` with the reason
+`registered_elsewhere`.
 
 `GET /api/v1/admin/devices/{device_id}/registration` returns a camera's record, its identity
 key's fingerprint (the SHA-256 of the key), and how its signed check-ins are going.

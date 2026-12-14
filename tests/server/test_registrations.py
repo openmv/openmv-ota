@@ -188,10 +188,35 @@ def test_one_account_cant_take_another_s_camera(tmp_path):
     body_b, _ = _record(sig_b, account="acctB")
     assert c.post("/api/v1/admin/registrations", headers=B, json=body_b).status_code == 404
     assert store.get_registration("OPENMV4:01")["account_id"] == "acctA"
-    # nor one acctA has admin-bound but never registered
-    store.bind_device_account("OPENMV4:02", "acctA", source="admin")
-    body_b2, _ = _record(sig_b, account="acctB", device="OPENMV4:02")
-    assert c.post("/api/v1/admin/registrations", headers=B, json=body_b2).status_code == 404
+
+
+def test_a_bind_nobody_registered_gives_way_to_a_registration(tmp_path):
+    """acctA's word alone (an admin bind of a camera it never registered) doesn't keep the camera
+    from the account that registers it at a desk; acctA's audit trail says it went, naming no
+    one, and acctA can't bind it back."""
+    c, store = _server(tmp_path)
+    sig_b, pub_b = _desk()
+    _push(c, B, pub_b)
+    assert c.post("/api/v1/admin/devices/OPENMV4:02/account", headers=A).status_code == 200
+    body_b, _ = _record(sig_b, account="acctB", device="OPENMV4:02")
+    r = c.post("/api/v1/admin/registrations", headers=B, json=body_b)
+    assert r.status_code == 200 and r.json()["account_id"] == "acctB"
+    assert store.device_account("OPENMV4:02") == {"account_id": "acctB", "source": "admin"}
+    gone = [e for e in c.get("/api/v1/admin/audit", headers=A).json()["events"]
+            if e["action"] == "device.released"]
+    assert [(e["entity_id"], e["actor"], e["data"]) for e in gone] == [
+        ("OPENMV4:02", "registration", {"reason": "registered_elsewhere"})]
+    assert not [e for e in c.get("/api/v1/admin/audit", headers=B).json()["events"]
+                if e["action"] == "device.released"]
+    assert c.post("/api/v1/admin/devices/OPENMV4:02/account", headers=A).status_code == 404
+    # a bind of acctB's own, or a learned one, is nobody else's: nothing is said about it
+    store.bind_device_account("OPENMV4:03", "acctB", source="admin")
+    store.bind_device_account("OPENMV4:04", "acctA", source="learned")
+    for dev in ("OPENMV4:03", "OPENMV4:04"):
+        body, _ = _record(sig_b, account="acctB", device=dev)
+        assert c.post("/api/v1/admin/registrations", headers=B, json=body).status_code == 200
+    assert len([e for e in c.get("/api/v1/admin/audit", headers=A).json()["events"]
+                if e["action"] == "device.released"]) == 1
 
 
 

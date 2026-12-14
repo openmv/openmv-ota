@@ -82,8 +82,6 @@ budget for now; these are the free/cheap passes to run first, in order.
     so a whole-account token lists it (limited tokens no longer do).
   - Recovery on a stub board sends no stub version, so it could never take a release with
     `min_stub` set. Nothing sets `min_stub` today.
-  - A `manage` token can admin-bind a camera id nobody registered; the owner's registration
-    is then a 404 and no API call undoes it.
   - One sequential webhook worker over a global queue: a tenant with many endpoints that
     answer just inside the timeout delays every other account's deliveries.
   - `OPENMV4`, `OPENMV4P`, `OPENMVPT` and `H7` are one row at the registrar, so a tenant

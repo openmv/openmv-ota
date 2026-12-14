@@ -1315,7 +1315,7 @@ def bind_device(device_id: str, request: Request,
     different account, or registered to one, is 404 (not yours; no existence leak), so one account
     can't take another's camera via the API: its holder releases it first. Registration is the
     proof of ownership; a camera never registered is bound on the caller's word (see
-    docs/compliance/residual-threats.md)."""
+    docs/compliance/residual-threats.md), until it is registered: the registration takes it."""
     ms = request.app.state.metastore
     cur = ms.device_account(device_id)
     claim = ms.get_registration(device_id)
@@ -1453,8 +1453,9 @@ def register_device(body: RegistrationIn, request: Request,
     """Register a camera's keys to the account: a record signed by one of the account's desk keys
     (`openmv-ota flash factory` uploads it). The signature is checked against the account's desk
     keys -- unrevoked, unexpired now, and the record freshly issued -- so a token alone registers
-    nothing. Registering binds the camera to the account. A camera registered or bound to another
-    account is a 404. Registering again with new keys (after a bootloader reflash wiped them)
+    nothing. Registering binds the camera to the account. A camera registered to another account
+    is a 404; one another account only bound (`POST /devices/{id}/account`) is taken from it, and
+    that account's audit trail says so (`device.released`, reason `registered_elsewhere`). Registering again with new keys (after a bootloader reflash wiped them)
     replaces the old ones and is audited as a re-key. A record that doesn't verify is a 400
     saying why.
 
@@ -1488,11 +1489,14 @@ def register_device(body: RegistrationIn, request: Request,
                         account_id=principal.account_id)
         raise HTTPException(status_code=400, detail=str(e)) from None
     prev = ms.get_registration(got.device_id)
-    bound = ms.device_account(got.device_id)
-    if (prev is not None and prev["account_id"] != principal.account_id) or \
-            (bound is not None and bound["source"] == "admin"
-             and bound["account_id"] != principal.account_id):
+    if prev is not None and prev["account_id"] != principal.account_id:
         raise HTTPException(status_code=404)                # another account's camera
+    # Another account's admin bind with no registration behind it is that account's word only,
+    # and the registration is the proof of ownership: it takes the camera. Held against it, a
+    # bind of an id nobody had registered locked the camera's owner out, with nothing to undo it.
+    bound = ms.device_account(got.device_id)
+    unproven = bound if bound is not None and bound["source"] == "admin" \
+        and bound["account_id"] != principal.account_id else None
     held = prev is not None or (ms.get_device(got.device_id) or {}).get("account_id") == \
         principal.account_id
     # The checks above read; the store's write decides, so a request that cut in between
@@ -1516,6 +1520,10 @@ def register_device(body: RegistrationIn, request: Request,
     ms.bind_device_account(got.device_id, principal.account_id, source="admin")
     ms.set_device_account(got.device_id, principal.account_id)
     ms.drop_unclaimed(got.device_id)
+    if unproven is not None:                    # the account that had bound it is told it went
+        ms.append_audit(actor="registration", action="device.released", entity_type="device",
+                        entity_id=got.device_id, data={"reason": "registered_elsewhere"},
+                        account_id=unproven["account_id"])
     rekeyed = prev is not None and prev["identity"] != got.identity
     fp = _fingerprint(got.identity)
     ms.append_audit(actor=principal.name,
