@@ -143,20 +143,30 @@ class _Budget:
 budget = _Budget(_Limits.budget_bytes)
 
 
-def _json_values(b):
-    """The values ``json.loads`` builds from the bytes ``b``, counted outside strings: the
-    runtime's ``openmv_ota._json_values``, here so this library stands without it. The
-    device's parser takes ``,`` and ``:`` for blanks, so counting commas bounds nothing."""
-    n = 0
+def _json_cost(b):
+    """The heap ``json.loads`` may take, in bytes, to parse ``b``, never less than it takes
+    (measured on MicroPython: test_installer). Each value is a slot in its container, each
+    string and number an object and its bytes, each container an object, and the parser's
+    buffer grows to the longest string or number. A cap on bytes and not on values: 455
+    strings of 16 characters, 8 KB sent, are few values and take 24 KB parsed.
+    The runtime's ``openmv_ota._json_cost``, here so this library stands without it."""
+    n = 128                                          # the parser's own state
+    top = 0                                          # the longest string or number
+    run = 0                                          # the number being read, so far
     i = 0
     end = len(b)
-    num = False
     while i < end:
         c = b[i]
         i += 1
-        if c == 34:                                  # '"': one value, skipped to its close
-            n += 1
-            num = False
+        if 48 <= c <= 57 or c == 45 or c == 46 or (run and (c == 43 or c == 69 or c == 101)):
+            run += 1                                 # a digit, '-', '.', or '+' 'e' 'E' in one
+            continue
+        if run:                                      # a number ended: its object and its slot
+            n += 32 + (run + 15) // 16 * 16
+            top = run if run > top else top
+            run = 0
+        if c == 34:                                  # '"': one string, skipped to its close
+            k = i
             while i < end:                           # unterminated: the parser refuses it
                 c = b[i]
                 i += 1
@@ -166,15 +176,17 @@ def _json_values(b):
                     # the parser takes the byte after a `\` as the escape, and four more after
                     # `\u`, whatever they are: a quote among them does not end the string
                     i += 1 + 4 * (b[i] == 117)
-        elif 48 <= c <= 57 or c == 45 or c == 46:    # digits, '-', '.': one number a run
-            if not num:
-                n += 1
-                num = True
-        else:
-            num = False
-            if c == 91 or c == 123 or c == 116 or c == 102 or c == 110:   # [ { t f n
-                n += 1
-    return n
+            k = i - k                                # its bytes and its close, never fewer
+            n += 32 + (k + 15) // 16 * 16
+            top = k if k > top else top
+        elif c == 91 or c == 123:                    # '[' '{': a container and its slot
+            n += 48
+        elif c == 116 or c == 102 or c == 110:       # 't' 'f' 'n': a slot
+            n += 16
+    if run:
+        n += 32 + (run + 15) // 16 * 16
+        top = run if run > top else top
+    return n + (top + 15) // 16 * 32                 # the parser's buffer, grown to the longest
 
 
 # --- URL handling (pure) -----------------------------------------------------
