@@ -209,7 +209,7 @@ def test_migrations_are_append_only_and_v23_rekeys_a_real_database(tmp_path):
         M._MIGRATIONS = full
 
     store = M.SqliteMetadataStore(db)
-    assert store.migrate() == 48                           # the deploy applies 21 onward
+    assert store.migrate() == 49                           # the deploy applies 21 onward
     assert sorted(d["device_id"] for d in store.list_devices()) == [
         "OPENMV_N6:3c0021000c51", "noboard"]               # board-less rows are left alone
     assert store.device_account("OPENMV_N6:3c0021000c51")["account_id"] == "acct"
@@ -217,7 +217,7 @@ def test_migrations_are_append_only_and_v23_rekeys_a_real_database(tmp_path):
         "OPENMV_N6:3c0021000c51"
     store.add_token("h", "t", ["observe"], account_id="acct", products=[7])
     assert store.get_token("h")["products"] == [7]
-    assert M.SqliteMetadataStore(db).migrate() == 48        # idempotent
+    assert M.SqliteMetadataStore(db).migrate() == 49        # idempotent
 
 
 def test_parameterless_sql_is_executed_without_a_parameter_sequence():
@@ -470,10 +470,10 @@ def test_migrations_survive_postgres_transaction_semantics(tmp_path):
         M._MIGRATIONS = full
 
     store = _PostgresManners(db)
-    assert store.migrate() == 48             # walks past the orphaned column
+    assert store.migrate() == 49             # walks past the orphaned column
     store.add_token("h", "t", ["observe"], account_id="a", products=[7])
     assert store.get_token("h")["products"] == [7]
-    assert _PostgresManners(db).migrate() == 48        # and is idempotent
+    assert _PostgresManners(db).migrate() == 49        # and is idempotent
 
 
 def test_two_first_checkins_of_one_new_device_do_not_collide(tmp_path):
@@ -828,6 +828,51 @@ def test_v46_keeps_the_newest_active_rollout_of_each_cohort_and_supersedes_the_r
                    "ro_e": ("stopped", None), "ro_f": ("active", None)}
     assert store.add_rollout(rollout_id="ro_g", release_id="r", product_id=7, cohort="c",
                              percent=5) is False
+
+
+def test_v49_names_each_camera_once_as_the_registrar_does(tmp_path, monkeypatch):
+    """The unique index on a registration's unit must build on a database that already holds one
+    camera under two sibling names: the unit goes to its OPENMV4 registration, or else to the
+    first registered, and each other one keeps its own name."""
+    full = ms._MIGRATIONS
+    monkeypatch.setattr(ms, "_MIGRATIONS", full[:48])
+    store = ms.SqliteMetadataStore(str(tmp_path / "ota.db"))
+    store.migrate()
+    for dev, when in (("OPENMV4P:01", "2026-01-02"),
+                      ("OPENMV4:02", "2026-01-03"), ("OPENMV4P:02", "2026-01-01"),
+                      ("OPENMVPT:03", "2026-01-01"), ("OPENMV4P:03", "2026-01-02"),
+                      ("OPENMV4P:04", "2026-01-01"), ("OPENMVPT:04", "2026-01-01"),
+                      ("OPENMV_N6:05", "2026-01-01"), ("OPENMV2:05", "2026-01-01")):
+        store.execute("INSERT INTO device_registrations (device_id, account_id, record, "
+                      "signature, identity, exchange, desk_key_id, issued, registered_at, "
+                      "registered_by) VALUES (?,?,?,?,?,?,?,?,?,?)",
+                      (dev, "a", "r", "s", "04", "04", 1, when, when, "d"))
+    monkeypatch.setattr(ms, "_MIGRATIONS", full)
+    assert store.migrate() == len(full)
+    got = {r["device_id"]: r["unit"]
+           for r in store.query_all("SELECT device_id, unit FROM device_registrations")}
+    assert got == {"OPENMV4P:01": "OPENMV4:01",
+                   "OPENMV4:02": "OPENMV4:02", "OPENMV4P:02": "OPENMV4P:02",
+                   "OPENMVPT:03": "OPENMV4:03", "OPENMV4P:03": "OPENMV4P:03",
+                   "OPENMV4P:04": "OPENMV4:04", "OPENMVPT:04": "OPENMVPT:04",   # ties: by id
+                   "OPENMV_N6:05": "OPENMV_N6:05", "OPENMV2:05": "OPENMV2:05"}
+    kw = dict(record=b"r", signature="s", identity="04", exchange="04", desk_key_id=1,
+              issued="2026-01-01T00:00:00Z", registered_by="d")
+    assert store.put_registration("OPENMVPT:01", "b", unit="OPENMV4:01", **kw) == "taken"
+    assert store.put_registration("OPENMVPT:01", "a", unit="OPENMV4:01", **kw) == "taken"
+    assert store.put_registration("OPENMV4:06", "b", unit="OPENMV4:06", **kw) is None
+    assert store.put_registration("OPENMV2:07", "a", **kw) is None    # unit: its own id
+    assert store.get_registration("OPENMV2:07")["unit"] == "OPENMV2:07"
+
+
+def test_a_registration_s_other_failures_are_raised(tmp_path, monkeypatch):
+    store = SqliteMetadataStore(str(tmp_path / "m.db"))
+    store.migrate()
+    monkeypatch.setattr(store, "_run", lambda cur, sql, params: (_ for _ in ()).throw(
+        RuntimeError("disk on fire")))
+    with pytest.raises(RuntimeError, match="disk on fire"):
+        store.put_registration("OPENMV4:01", "a", record=b"r", signature="s", identity="04",
+                               exchange="04", desk_key_id=1, issued="i", registered_by="d")
 
 
 def test_a_search_for_a_percent_or_underscore_matches_only_itself(tmp_path):

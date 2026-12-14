@@ -236,6 +236,10 @@ class BoardConfig:
                                          # tools to agree on
     live_framesize: str | None = None    # the Live video frame size cap (a LIVE_FRAMESIZES
                                          # name); set on every "full" board, on no other
+    registers_as: str | None = None      # the board the registrar files this one's cameras
+                                         # under: one die-id space (the H7 Plus and the Pure
+                                         # Thermal are STM32H743s, as the H7 is), so one row
+                                         # there. None: its own name (see registry_unit)
     secure_element: dict[str, Any] | None = None
                                          # where the board's own keys live: a chip,
                                          # {"chip": "se050"/"atecc608", "bus": machine.I2C
@@ -438,11 +442,26 @@ def load_boards() -> dict[str, BoardConfig]:
             cloud=_cloud_level(name, b.get("cloud")),
             live_framesize=_live_framesize(name, b.get("cloud"), b.get("live_framesize")),
             secure_element=_secure_element(name, b.get("secure_element")),
+            registers_as=b.get("registers_as"),
             partitions=parts,
             flash=b.get("flash"),
             unsupported=b.get("unsupported"),
         )
+    for name, board in boards.items():
+        to = board.registers_as
+        if to is not None and (to not in boards or boards[to].registers_as is not None):
+            raise ValueError("boards.json: %s registers_as %r, which is not a board that "
+                             "registers as itself" % (name, to))
     return boards
+
+
+def registry_unit(device_id: str) -> str:
+    """The camera a ``BOARD:unit`` device id names at the registrar, which files boards of one
+    die-id space as one row (``registers_as``): OPENMV4P:X and OPENMVPT:X are OPENMV4:X there.
+    An id of any other board, or not of that form, is its own."""
+    board, sep, unit = device_id.partition(":")
+    b = load_boards().get(board) if sep else None
+    return device_id if b is None or b.registers_as is None else "%s:%s" % (b.registers_as, unit)
 
 
 def get_board(name: str) -> BoardConfig:

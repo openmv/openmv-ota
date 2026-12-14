@@ -190,6 +190,28 @@ def test_one_account_cant_take_another_s_camera(tmp_path):
     assert store.get_registration("OPENMV4:01")["account_id"] == "acctA"
 
 
+def test_one_camera_is_one_registration_whichever_sibling_name_it_takes(tmp_path):
+    """The registrar files the H7, the H7 Plus and the Pure Thermal as one row: OPENMV4P:01 is
+    OPENMV4:01 and OPENMVPT:01 there, so a registration under a sibling name is the 404 another
+    account's camera always was, and takes no seat."""
+    c, store = _server(tmp_path)
+    sig_a, pub_a = _desk()
+    sig_b, pub_b = _desk()
+    _push(c, A, pub_a)
+    _push(c, B, pub_b)
+    body_a, _ = _record(sig_a, device="OPENMV4P:01", board="OPENMV4P")
+    assert c.post("/api/v1/admin/registrations", headers=A, json=body_a).status_code == 200
+    store.set_device_limit("acctB", 1)
+    for board in ("OPENMV4", "OPENMVPT"):
+        body_b, _ = _record(sig_b, account="acctB", device=board + ":01", board=board)
+        assert c.post("/api/v1/admin/registrations", headers=B, json=body_b).status_code == 404
+        assert store.get_registration(board + ":01") is None
+    # another die-id space is another camera, and acctB's seat is still free for it
+    body_b, _ = _record(sig_b, account="acctB", device="OPENMV2:01", board="OPENMV2")
+    assert c.post("/api/v1/admin/registrations", headers=B, json=body_b).status_code == 200
+    assert store.get_registration("OPENMV4P:01")["unit"] == "OPENMV4:01"
+
+
 def test_a_bind_nobody_registered_gives_way_to_a_registration(tmp_path):
     """acctA's word alone (an admin bind of a camera it never registered) doesn't keep the camera
     from the account that registers it at a desk; acctA's audit trail says it went, naming no

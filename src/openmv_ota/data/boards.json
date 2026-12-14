@@ -111,6 +111,7 @@
       ]
     },
     "OPENMV4P": {
+      "registers_as": "OPENMV4",
       "ota_firmware_small_tflm": true,
       "secure_element": {"chip": "soft", "key_area": 134344704, "bootloader_max": 126976},
       "stub": {"origin": "0x08040000", "firmware_dest": "0x08060000", "firmware_max": "0x19F000", "text2": {"dest": "0x08020000", "max": "0x20000"}, "slots_encrypted": true, "wdt_max_ms": 32768},
@@ -148,6 +149,7 @@
       ]
     },
     "OPENMVPT": {
+      "registers_as": "OPENMV4",
       "ota_firmware_small_tflm": true,
       "secure_element": {"chip": "soft", "key_area": 134344704, "bootloader_max": 126976},
       "stub": {"origin": "0x08040000", "firmware_dest": "0x08060000", "firmware_max": "0x19F000", "text2": {"dest": "0x08020000", "max": "0x20000"}, "slots_encrypted": true, "wdt_max_ms": 32768},

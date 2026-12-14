@@ -84,8 +84,6 @@ budget for now; these are the free/cheap passes to run first, in order.
     `min_stub` set. Nothing sets `min_stub` today.
   - One sequential webhook worker over a global queue: a tenant with many endpoints that
     answer just inside the timeout delays every other account's deliveries.
-  - `OPENMV4`, `OPENMV4P`, `OPENMVPT` and `H7` are one row at the registrar, so a tenant
-    can register another's camera id under a sibling board name and hold a seat on it.
   - A desk key's expiry comes from the request that stores it, so a `manage` token can
     extend one (not un-revoke it).
   - An anonymous client naming an account can push real boards out of that account's

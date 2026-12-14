@@ -1457,14 +1457,15 @@ def register_device(body: RegistrationIn, request: Request,
     is a 404; one another account only bound (`POST /devices/{id}/account`) is taken from it, and
     that account's audit trail says so (`device.released`, reason `registered_elsewhere`). Registering again with new keys (after a bootloader reflash wiped them)
     replaces the old ones and is audited as a re-key. A record that doesn't verify is a 400
-    saying why.
+    saying why. The camera is the one the registrar counts (boards.json `registers_as`): an H7
+    Plus registered as OPENMV4P:X is the 404 to a registration of OPENMV4:X or OPENMVPT:X.
 
     Registering is how a board is CLAIMED, so it is bounded like one: only a known board type,
     a new camera only within the account's device limit (a 403 -- the camera takes a seat now,
     before its first check-in), and a 429 past `registration_rate_per_min` for the account,
     the address, or the address's IPv6 /64."""
     from openmv_ota.ota import registration as reg
-    from openmv_ota.romfs.boards import board_names
+    from openmv_ota.romfs.boards import board_names, registry_unit
     ms = request.app.state.metastore
     ip = request.client.host if request.client else "-"
     # (an account and an address are counted by separate limiters: an address is the
@@ -1505,7 +1506,7 @@ def register_device(body: RegistrationIn, request: Request,
     refused = ms.put_registration(
         got.device_id, principal.account_id, record=record, signature=body.signature,
         identity=got.identity, exchange=got.exchange, desk_key_id=got.desk, issued=got.issued,
-        registered_by=principal.name, new=not held)
+        registered_by=principal.name, new=not held, unit=registry_unit(got.device_id))
     if refused == "taken":
         raise HTTPException(status_code=404)                # another account's camera
     if refused == "full":

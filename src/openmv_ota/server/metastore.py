@@ -645,6 +645,28 @@ _MIGRATIONS: list[list[str]] = [
         "ALTER TABLE device_registrations ADD COLUMN checkin_signed_ts BIGINT",
         "ALTER TABLE device_registrations ADD COLUMN feedback_signed_ts BIGINT",
     ],
+    [   # v49 -- one registration per camera as the registrar counts cameras. It files the H7,
+        # the H7 Plus and the Pure Thermal (one die-id space, the STM32H743's) as one row, so
+        # OPENMV4:X, OPENMV4P:X and OPENMVPT:X are one camera, which an account could register
+        # under a sibling name while another account held it (boards.json `registers_as`).
+        # `unit` names the camera as the registrar does, and is unique. A database that already
+        # holds one camera under two names gives the unit to its OPENMV4 registration, or else
+        # to the first registered, and leaves each other one under its own name.
+        "ALTER TABLE device_registrations ADD COLUMN unit TEXT",
+        "UPDATE device_registrations SET unit = device_id",
+        "UPDATE device_registrations SET unit = 'OPENMV4:' || substr(device_id, 10) "
+        "WHERE (device_id LIKE 'OPENMV4P:%' OR device_id LIKE 'OPENMVPT:%') "
+        "AND NOT EXISTS (SELECT 1 FROM device_registrations o "
+        "WHERE o.device_id = 'OPENMV4:' || substr(device_registrations.device_id, 10) "
+        "OR ((o.device_id LIKE 'OPENMV4P:%' OR o.device_id LIKE 'OPENMVPT:%') "
+        "AND o.device_id <> device_registrations.device_id "
+        "AND substr(o.device_id, 10) = substr(device_registrations.device_id, 10) "
+        "AND (o.registered_at < device_registrations.registered_at "
+        "OR (o.registered_at = device_registrations.registered_at "
+        "AND o.device_id < device_registrations.device_id))))",
+        "CREATE UNIQUE INDEX IF NOT EXISTS device_registrations_unit "
+        "ON device_registrations (unit)",
+    ],
 ]
 
 # How long after one refused check-in is audited the next one from the same camera is (see
@@ -2101,7 +2123,8 @@ class SqlMetadataStore:
 
     def put_registration(self, device_id: str, account_id: str, *, record: bytes,
                          signature: str, identity: str, exchange: str, desk_key_id: int,
-                         issued: str, registered_by: str, new: bool = False) -> str | None:
+                         issued: str, registered_by: str, new: bool = False,
+                         unit: str | None = None) -> str | None:
         """Store a camera's verified registration record (verbatim) for ``account_id``,
         replacing that account's earlier one. ONE write that another request cannot cut into:
         read first and written after, two accounts registering one camera at once were both
@@ -2109,7 +2132,9 @@ class SqlMetadataStore:
         found the account one seat short of its limit. Returns None when it is stored,
         ``"taken"`` when another account holds the camera's registration, or ``"full"`` when
         the camera is ``new`` to the account and the account is at its device limit (the
-        account's row is held while its cameras are counted)."""
+        account's row is held while its cameras are counted). ``unit`` is the camera as the
+        registrar names it (``registry_unit``; the device id when None): a registration of it
+        under another name, any account's, is ``"taken"`` too, refused by its unique index."""
         with self._session() as conn:
             cur = conn.cursor()
             if new:
@@ -2122,21 +2147,28 @@ class SqlMetadataStore:
                     if cur.fetchone()["n"] >= limit:
                         conn.rollback()
                         return "full"
-            self._run(cur,
-                      "INSERT INTO device_registrations (device_id, account_id, record, signature, "
-                      "identity, exchange, desk_key_id, issued, registered_at, registered_by) "
-                      "VALUES (?,?,?,?,?,?,?,?,?,?) ON CONFLICT (device_id) DO UPDATE SET "
-                      "record = excluded.record, "
-                      "signature = excluded.signature, identity = excluded.identity, "
-                      "exchange = excluded.exchange, desk_key_id = excluded.desk_key_id, "
-                      "issued = excluded.issued, registered_at = excluded.registered_at, "
-                      "registered_by = excluded.registered_by, "
-                      # Registered again at a desk (reflashed, perhaps as another product of the
-                      # account): what it enrols under next is what it now is.
-                      "product_id = NULL "
-                      "WHERE device_registrations.account_id = excluded.account_id",
-                      (device_id, account_id, record.decode("utf-8"), signature, identity,
-                       exchange, desk_key_id, issued, _now_iso(), registered_by))
+            try:
+                self._run(cur,
+                          "INSERT INTO device_registrations (device_id, account_id, record, signature, "
+                          "identity, exchange, desk_key_id, issued, registered_at, registered_by, "
+                          "unit) VALUES (?,?,?,?,?,?,?,?,?,?,?) ON CONFLICT (device_id) DO UPDATE SET "
+                          "record = excluded.record, "
+                          "signature = excluded.signature, identity = excluded.identity, "
+                          "exchange = excluded.exchange, desk_key_id = excluded.desk_key_id, "
+                          "issued = excluded.issued, registered_at = excluded.registered_at, "
+                          "registered_by = excluded.registered_by, "
+                          # Registered again at a desk (reflashed, perhaps as another product of the
+                          # account): what it enrols under next is what it now is.
+                          "product_id = NULL "
+                          "WHERE device_registrations.account_id = excluded.account_id",
+                          (device_id, account_id, record.decode("utf-8"), signature, identity,
+                           exchange, desk_key_id, issued, _now_iso(), registered_by,
+                           unit or device_id))
+            except Exception as e:
+                conn.rollback()
+                if not self._is_unique_violation(e):
+                    raise
+                return "taken"                  # the camera, registered under a sibling name
             if cur.rowcount != 1:
                 conn.rollback()
                 return "taken"

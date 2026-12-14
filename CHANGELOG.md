@@ -8,6 +8,12 @@ follow [Semantic Versioning](https://semver.org/spec/v2.0.0.html).
 
 ### Security
 
+- **An H7-family camera could be registered twice.** The registrar counts the H7, the H7 Plus
+  and the Pure Thermal (one STM32H743) as one camera, and this server kept one registration
+  per board name, so an account could register another's camera under a sibling name and
+  hold a seat on it. A registration now names the camera as the registrar does
+  (`registers_as` in the board table), and a second name for it is refused like any other
+  account's camera. Schema v49.
 - **An account's word could keep a camera from its owner.** A `manage` token could bind a
   camera id nobody had registered, and the camera's own registration was then refused, with
   nothing to undo it. A desk-signed registration now takes a camera another account has only

@@ -366,3 +366,23 @@ def test_a_stub_states_how_long_its_watchdog_counts():
     for name in ("OPENMV_N6", "OPENMV_AE3", "OPENMV_RT1060", "ARDUINO_GIGA"):
         assert B.get_board(name).stub.wdt_max_ms > 0
 
+
+
+def test_the_registrar_s_one_row_is_one_camera():
+    """The H7 Plus and the Pure Thermal register as the H7 (one STM32H743 die-id space)."""
+    unit = boards_mod.registry_unit
+    assert unit("OPENMV4P:3c00") == unit("OPENMVPT:3c00") == unit("OPENMV4:3c00") == "OPENMV4:3c00"
+    for own in ("OPENMV_N6:3c00", "OPENMV2:3c00", "NOPE:3c00", "3c00"):
+        assert unit(own) == own
+    assert [n for n, b in boards_mod.load_boards().items() if b.registers_as] == [
+        "OPENMV4P", "OPENMVPT"]
+
+
+def test_registers_as_names_a_board_that_registers_as_itself(monkeypatch):
+    raw = boards_mod._load_raw()
+    for to in ("NOPE", "OPENMV4P"):        # unknown; a board that itself registers as another
+        bad = {**raw, "boards": {**raw["boards"],
+                                 "OPENMVPT": {**raw["boards"]["OPENMVPT"], "registers_as": to}}}
+        monkeypatch.setattr(boards_mod, "_load_raw", lambda bad=bad: bad)
+        with pytest.raises(ValueError, match="OPENMVPT registers_as %r" % to):
+            boards_mod.load_boards()

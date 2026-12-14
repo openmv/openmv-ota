@@ -187,7 +187,9 @@ the newest usable key); `--no-register` skips registration.
 Registering a camera that is already registered to the account with different keys -- it was
 reflashed with `flash bootloader`, which erases its keys -- replaces its record, and the audit log
 records it as `device.rekeyed` with the old key's fingerprint. A camera registered to one account
-can't be registered by another. One that another account has only bound (`POST
+can't be registered by another, under its own board name or a sibling's: the H7, the H7 Plus and
+the Pure Thermal are one STM32H743, and the registrar counts `OPENMV4:X`, `OPENMV4P:X` and
+`OPENMVPT:X` as one camera, so this server does too. One that another account has only bound (`POST
 /api/v1/admin/devices/{device_id}/account`, which takes the caller's word) is taken by the
 registration, and the other account's audit log records `device.released` with the reason
 `registered_elsewhere`.

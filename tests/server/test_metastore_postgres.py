@@ -249,6 +249,17 @@ def test_a_new_camera_waits_for_the_seat_another_is_taking(pg):
     assert got == ["full"] and pg.get_registration("OPENMV4:2") is None
     assert pg.put_registration("OPENMV4:1", "other", **kw) == "taken"
 
+def test_a_camera_under_a_sibling_name_is_taken_on_postgres(pg):
+    """The unit's unique index refuses a second name for one camera (SQLSTATE 23505), which the
+    store reads as "taken" and rolls back: the connection goes on working."""
+    kw = dict(record=b"r", signature="s", identity="04", exchange="04", desk_key_id=1,
+              issued="2026-01-01T00:00:00Z", registered_by="d")
+    assert pg.put_registration("OPENMV4P:1", "a", unit="OPENMV4:1", **kw) is None
+    assert pg.put_registration("OPENMVPT:1", "b", unit="OPENMV4:1", **kw) == "taken"
+    assert pg.get_registration("OPENMVPT:1") is None
+    assert pg.put_registration("OPENMV4:2", "b", unit="OPENMV4:2", **kw) is None
+
+
 def test_rollout_device_states_and_successor_on_postgres(pg):
     """The state CASE carries parameters in the SELECT, the GROUP BY and the WHERE at once --
     each placeholder must land in order on Postgres as it does on SQLite."""
