@@ -173,6 +173,14 @@ void mce_lock(void) {
         SET_BIT(areas[i].ctx->CCCFGR, MCE_CCCFGR_KEYLOCK | MCE_CCCFGR_CCLOCK);
     }
     SET_BIT(MCE_ENGINE->CR, MCE_CR_GLOCK);
+    // Nothing of the key stays in RAM for the firmware to find: the engine holds its own
+    // copy, and the stub runs nothing after this but the jump.
+    for (unsigned i = 0; i < 2; i++) {
+        memset(&areas[i].stream, 0, sizeof(areas[i].stream));
+        areas[i].active = false;
+    }
+    memset(device_key, 0, sizeof(device_key));
+    have_key = false;
 }
 
 static bool area_covers(const mce_area_t *a, uint32_t addr, uint32_t n) {

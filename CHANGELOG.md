@@ -8,6 +8,11 @@ follow [Semantic Versioning](https://semver.org/spec/v2.0.0.html).
 
 ### Security
 
+- **The N6's and the RT1062's flash key stayed in RAM after boot.** Their stubs derive the
+  key that encrypts the firmware and the slots, load it into the cipher engine and lock it,
+  and left their own copy (and the keystream state built from it) in RAM for the firmware,
+  and anything it ran, to read. They now clear both once the engine is locked, as the H7's
+  and the AE3's do. A camera has it once `flash firmware` has written the new stub.
 - **A hostile check-in answer could reboot an M4.** A camera capped how many values an answer
   held, not the heap they took parsed: 455 strings of 16 characters, 8 KB sent, took 24 KB, more
   than an M4 (OPENMV2) had free, and the runtime rebooted. The runtime, recovery, the installer
