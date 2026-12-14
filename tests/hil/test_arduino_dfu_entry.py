@@ -58,19 +58,17 @@ def test_dfu_reset_catch_refuses_arduino_boards(board, monkeypatch):
 
 
 @pytest.mark.parametrize("board", _ARDUINO)
-def test_erase_recovery_never_pulses_reset_on_arduino(board, monkeypatch):
-    """recover_erase_romfs is the call that hung. On an Arduino it must take the touch path."""
-    monkeypatch.setattr(ota_cycle, "_dfu_present", lambda: False)
-    monkeypatch.setattr(os.path, "exists", lambda p: True)          # a runtime port is enumerated
+def test_erase_recovery_does_nothing_on_arduino(board, monkeypatch):
+    """recover_erase_romfs was the call that hung here, and its erase was the /flash disk (the
+    QSPI at 0x90000000), which keeps the app. It now touches nothing on an Arduino: no touch, no
+    reset, no erase -- the golden flash's own touch loop is what frees the board."""
     pulses, ran = [], []
     monkeypatch.setattr(ota_cycle, "jlink_reset_pulse", lambda b: pulses.append(b))
-    monkeypatch.setattr(ota_cycle, "sh",
-                        lambda cmd, **kw: (ran.append(cmd), (0, ""))[1])
-    assert ota_cycle.recover_erase_romfs(board) is True
-    assert not pulses, "no nRST on an Arduino -- it cannot produce a DFU window"
-    assert ran, "expected the erase command to actually run"
-    assert "--in-bootloader" not in ran[-1], (
-        "not in DFU yet -- the CLI must do its own 1200-baud touch, not be told to skip it")
+    monkeypatch.setattr(ota_cycle, "sh", lambda cmd, **kw: (ran.append(cmd), (0, ""))[1])
+    monkeypatch.setattr(ota_cycle, "_arduino_dfu_run",
+                        lambda *a, **k: pytest.fail("no erase on an Arduino"))
+    assert ota_cycle.recover_erase_romfs(board) is False
+    assert not pulses and not ran
 
 
 @pytest.mark.parametrize("board", _ARDUINO)
