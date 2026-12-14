@@ -22,11 +22,15 @@ The RT1060 is the exception: its resident SBL has NO reset window (it only comes
 ``--in-bootloader`` tells the CLI not to try the (broken) CDC route first. Erasing the romfs is the
 useful payload: with no bootable slot the app never runs, the CDC comes back, and a normal
 ``flash factory`` can reprovision. It needs no built artifacts, so it works even on a fresh node.
+Only the RT1060 has one (``flash erase --romfs``): every other board's ``flash erase`` is the
+/flash disk, which keeps the app and tears a format (see ``ota_cycle.recover_erase_romfs``), so
+on those this script stops after the reset and the board goes to ``flash factory --in-bootloader``,
+which catches the bootloader's DFU window itself.
 
 The harness calls this automatically (``_ensure_cdc`` -> ``recover_erase_romfs``); this script is
 the same thing by hand, for when you are debugging a board directly.
 
-    ./recover.py --board OPENMV4P            # erase romfs -> frees the CDC
+    ./recover.py --board OPENMV_RT1060       # reset, then erase the romfs -> frees the CDC
     ./recover.py --board OPENMV4P --probe    # just report whether the CDC answers
     ./recover.py --board OPENMV4P --reset    # only pulse nRST (no DFU, no REPL probe)
     ./recover.py --board OPENMV_N6 --firmware   # CORRUPT FIRMWARE: two-stage reflash
@@ -119,13 +123,19 @@ def main(argv=None):
         return 0
 
     # The escalation the harness uses: reset first (cheap, fixes a merely-halted core), then erase
-    # the romfs over DFU (the only thing that helps when the APP is what breaks the CDC).
+    # the romfs (the only thing that helps when the APP is what breaks the CDC) where there is one.
     oc.jlink_reset_pulse(args.board)
     rc, _ = oc.sh([oc.ota("mpremote"), "connect", oc.CFG["acm"], "eval", "True"],
                   timeout=15, check=False, quiet=True)
     if rc == 0:
         oc.log("recover: CDC back after nRST alone")
         return 0
+    if oc.BOARDS[args.board].get("flash") != "blhost_imx":
+        oc.recover_erase_romfs(args.board)        # says why it does not, and does nothing
+        oc.log("recover: CDC still gone -- reflash it: openmv-ota flash factory <project> -b %s "
+               "--in-bootloader, and while it waits for DFU, ./recover.py --board %s --reset"
+               % (args.board, args.board))
+        return 1
     if not oc.recover_erase_romfs(args.board):
         if oc._board_absent() and oc.imx_swd_loader(args.board):
             oc.log("recover: dark i.MX revived into its RAM flashloader -- flash it now with "

@@ -14,6 +14,8 @@ import os
 import re
 import sys
 
+import pytest
+
 _HERE = os.path.dirname(os.path.abspath(__file__))
 _CIHIL = os.path.abspath(os.path.join(_HERE, "..", "..", "ci", "hil"))
 sys.path.insert(0, _CIHIL)
@@ -252,6 +254,23 @@ def test_imx_kick_types_stop_then_the_call_as_two_writes(monkeypatch):
         raise OSError(2, "No such file")
     monkeypatch.setattr(serial, "Serial", gone)
     assert ota_cycle._imx_kick("/dev/ttyACM0") is False
+
+
+@pytest.mark.parametrize("board", sorted(b for b, v in ota_cycle.BOARDS.items()
+                                         if v.get("flash") != "blhost_imx"))
+def test_recovery_erase_never_touches_a_board_without_a_romfs_erase(board, monkeypatch):
+    """Off the RT1060, `flash erase` is the /flash disk: it keeps the app (so it never freed the
+    CDC) and the board formats a new disk on its next boot, which the harness's power cycle then
+    tore. Measured on the H7 Plus: the root directory left erased, every /flash create EACCES,
+    and the `watchdog` legs failing for 11 runs. So the recovery erase must run nothing there."""
+    def nope(*a, **k):
+        raise AssertionError("the recovery erase ran a command on %s" % board)
+    for name in ("sh", "dfu_reset_catch", "imx_kick_catch", "_arduino_dfu_run", "jlink_reset_pulse"):
+        monkeypatch.setattr(ota_cycle, name, nope)
+    logs = []
+    monkeypatch.setattr(ota_cycle, "log", logs.append)
+    assert ota_cycle.recover_erase_romfs(board) is False
+    assert any("has no romfs erase" in m for m in logs)
 
 
 def test_rt1060_recovery_erase_is_the_romfs_via_the_kick(monkeypatch):
