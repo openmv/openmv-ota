@@ -13,6 +13,11 @@ follow [Semantic Versioning](https://semver.org/spec/v2.0.0.html).
   and left their own copy (and the keystream state built from it) in RAM for the firmware,
   and anything it ran, to read. They now clear both once the engine is locked, as the H7's
   and the AE3's do. A camera has it once `flash firmware` has written the new stub.
+- **Two registrations at once could take a camera or a seat.** The server read who held a camera
+  and how many seats its account had left, then wrote: another account registering the same
+  camera in between was told it was free and took it, and two new cameras registered at once
+  could each take the account's last seat. The write now refuses a camera another account
+  holds, and counts the account's cameras while it holds the account's row.
 - **A camera's private keys could be read over USB.** On the boards that keep them in flash (the
   M4, M7, H7, H7 Plus, Pure Thermal, N6 and AE3) they follow the bootloader in its own DFU
   partition, and an upload of that partition gave them out, on a locked camera too. (The N6's are
