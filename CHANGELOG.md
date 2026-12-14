@@ -168,6 +168,11 @@ follow [Semantic Versioning](https://semver.org/spec/v2.0.0.html).
 
 ### Fixed
 
+- **A flash that worked could be reported as failed.** dfu-util resets the camera after the
+  last write, and exits 74 when that reset gets any answer but "device gone"; an OPENMV2 gave
+  `LIBUSB_ERROR_OTHER` with the image written and was running it a second later. `flash`,
+  `flash erase` and `flash bootloader` now call that a warning, not a failure, when dfu-util
+  said the write and its manifest phase both finished; any other dfu-util failure still fails.
 - **The bench's recovery erase broke the H7 Plus's /flash.** To free a board whose app held
   the port, the harness ran `flash erase`, which off the RT1062 is the /flash disk, not the
   romfs: the app stayed in its slot, the board formatted a new disk on its next boot, and the

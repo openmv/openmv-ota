@@ -276,7 +276,7 @@ def _dfu_flash(project: str, board: str, cfg: FlashConfig, spec: list[tuple[str,
                  dry_run=dry_run)                # only now: every precheck has passed
         _ensure_dfu(tool, cfg.usb, board)
         for s in steps:
-            runner.run(s.argv)
+            runner.run(s.argv, dfu=True)
     finally:
         built.close()
     history.record(project, action, board=board,
@@ -1067,7 +1067,7 @@ def flash_erase(project: str = ".", *, board: str, dfu_util: str | None = None,
         f.write_bytes(b"\x00" * _ERASE_SECTOR)
         for i, t in enumerate(targets):
             s = step(t, i, f)
-            runner.run(s.argv)
+            runner.run(s.argv, dfu=True)
             steps.append(s)
     history.record(project, "flash-erase", board=board,
                    files=[{"alt": t["alt"]} for t in targets])
@@ -1141,7 +1141,7 @@ def _bootloader_signed(project, board, cfg, bl, *, output, dfu_util, sdk_home, s
             runner.run(rom[1].argv, tolerate_fail=True)      # it leaves as it is told to
         _ensure_dfu(tool, cfg.usb, board)
         try:
-            runner.run(write.argv)
+            runner.run(write.argv, dfu=True)
         except FlashError as e:
             if not resident:
                 raise

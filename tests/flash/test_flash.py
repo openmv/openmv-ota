@@ -70,6 +70,18 @@ def test_flash_firmware(project, monkeypatch):
                          "files": [{"file": "OPENMV4-firmware.bin", "alt": 2}]}]
 
 
+def test_every_dfu_write_reads_its_own_reset_failure(project, monkeypatch):
+    """Each download goes through the runner as a dfu-util one, so a write that landed and a
+    reset after it that did not answer is not called a failed flash (see runner.run)."""
+    root, _ran, _rec, artifact = project
+    artifact("OPENMV4-firmware.bin")
+    artifact("OPENMV4-factory-romfs.img")
+    said: list = []
+    monkeypatch.setattr(fl.runner, "run", lambda argv, **kw: said.append(kw))
+    fl.flash_factory(str(root), board="OPENMV4")
+    assert said == [{"dfu": True}, {"dfu": True}]
+
+
 def test_flash_factory_is_multistep_and_resets_only_last(project):
     root, ran, _rec, artifact = project
     artifact("OPENMV4-firmware.bin")

@@ -44,6 +44,13 @@ def test_erase_openmv_downloads_zeros_to_the_fs_alt(erase_project):
     assert [s.label for s in steps] == ["erase alt 1"]
 
 
+def test_an_erase_write_reads_its_own_reset_failure(erase_project, monkeypatch):
+    root, _ran = erase_project
+    said: list = []
+    monkeypatch.setattr(fl.runner, "run", lambda argv, **k: said.append(k))
+    fl.flash_erase(str(root), board="OPENMV4")
+    assert said == [{"dfu": True}]
+
 def test_erase_downloads_a_4kb_zero_sector(erase_project, monkeypatch):
     root, _ran = erase_project
     seen: dict = {}

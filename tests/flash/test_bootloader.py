@@ -176,7 +176,7 @@ def test_n6_signed_bootloader_goes_by_itself_through_the_roms_dfu(n6_signed, cap
         (["DFU", "-d", "0483:df11", "-a", "0", "-D", f], {}), SIGNED,
         (["DFU", "-d", "0483:df11", "-a", "0", "-e"], {"tolerate_fail": True}),
         "wait 37c5:9206",
-        (["DFU", "-d", ",37c5:9206", "-a", "0", "--reset", "-D", whole], {}), WHOLE]
+        (["DFU", "-d", ",37c5:9206", "-a", "0", "--reset", "-D", whole], {"dfu": True}), WHOLE]
     assert Path(f).parent == Path(whole).parent != root / "build"        # the checked copy
     err = capsys.readouterr().err
     assert "jumper BOOT0 to 3.3V" in err and "erases this camera's keys" in err
@@ -186,7 +186,8 @@ def test_n6_signed_bootloader_resident_needs_no_jumper(n6_signed, capsys, monkey
     root, said = n6_signed
     steps = fl.flash_bootloader(str(root), board="OPENMV_N6", resident=True)
     assert said == ["to its bootloader", "wait 37c5:9206",
-                    (["DFU", "-d", ",37c5:9206", "-a", "0", "--reset", "-D", steps[-1].argv[-1]], {}), WHOLE]
+                    (["DFU", "-d", ",37c5:9206", "-a", "0", "--reset", "-D", steps[-1].argv[-1]],
+                     {"dfu": True}), WHOLE]
     err = capsys.readouterr().err
     assert "BOOT0" not in err and "erases this camera's keys" in err
     # the bootloader in the camera may be one that keeps its partition to itself

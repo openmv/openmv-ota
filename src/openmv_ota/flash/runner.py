@@ -64,11 +64,33 @@ def run_shown(argv: list[str]) -> tuple[int, str]:
     return p.returncode, out.decode("utf-8", "replace")
 
 
-def run(argv: list[str], *, tolerate_fail: bool = False) -> None:
+# A dfu-util write that LANDED, then a USB reset after it that did not answer. dfu-util (0.11,
+# main.c) resets only after a download that returned OK -- its "Download done." and, once the
+# manifest phase is through, "Done!" both printed -- and lets the reset find the camera already gone
+# (LIBUSB_ERROR_NOT_FOUND), but exits 74 on any other answer. An OPENMV2 on the HIL bench answered
+# LIBUSB_ERROR_OTHER (2026-12-14): the image written, the camera up on it a second later, and the
+# flash called failed.
+_DFU_WRITTEN = ("Download done.", "Done!")
+_DFU_RESET_FAILED = "error resetting after download"
+
+
+def run(argv: list[str], *, tolerate_fail: bool = False, dfu: bool = False) -> None:
     """Run ``argv`` (streaming its output), raising ``FlashError`` on failure. With
     ``tolerate_fail`` a non-zero exit is warned about and ignored -- for the system-DFU
     bootloader write, whose ST ROM doesn't ACK the final status (so dfu-util exits non-zero
-    even when the write succeeded)."""
+    even when the write succeeded). With ``dfu`` (``argv`` is one dfu-util download) its output
+    is read as it streams, and a failure of ONLY the USB reset after a finished write is warned
+    about, not raised: the image is written, and the camera runs it once it is back."""
+    if dfu:
+        rc, out = run_shown(argv)
+        if rc == 0:
+            return
+        if all(w in out for w in _DFU_WRITTEN) and _DFU_RESET_FAILED in out:
+            print("warning: %s wrote the image, then the USB reset after it failed (exit %d) -- "
+                  "if the camera is not back in a few seconds, power-cycle it" % (argv[0], rc),
+                  file=sys.stderr)
+            return
+        raise FlashError("flashing failed (%s): exit %d" % (argv[0], rc), exit_code=1)
     try:
         subprocess.run(argv, check=True)
     except FileNotFoundError:

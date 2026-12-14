@@ -143,3 +143,44 @@ def test_run_shown_streams_and_returns_what_it_said(capsys):
 def test_run_shown_missing_binary_is_a_flash_error():
     with pytest.raises(FlashError, match="no-such-tool not found"):
         runner.run_shown(["no-such-tool"])
+
+
+# --- run(dfu=True): a write that landed, then a reset that did not answer ---------------------
+
+_WROTE = ("print('Copying data from PC to DFU device'); print('Download done.'); "
+          "print('DFU state(2) = dfuIDLE, status(0) = No error condition is present'); "
+          "print('Done!'); print('Resetting USB to switch back to Run-Time mode'); ")
+
+
+def test_dfu_run_passes_a_clean_write():
+    runner.run(_tool(_WROTE), dfu=True)
+
+
+def test_dfu_run_warns_when_only_the_reset_after_the_write_failed(capsys):
+    # dfu-util 0.11's words and exit as the OPENMV2 gave them (HIL bench, 2026-12-14)
+    runner.run(_tool(_WROTE + "import sys; sys.stderr.write('dfu-util: error resetting after "
+                     "download: LIBUSB_ERROR_OTHER\\n'); raise SystemExit(74)"), dfu=True)
+    err = capsys.readouterr().err
+    assert "wrote the image, then the USB reset after it failed (exit 74)" in err
+    assert "power-cycle it" in err
+
+
+@pytest.mark.parametrize("said", [
+    # a write that never got going
+    "print('dfu-util: Cannot set alternate interface: LIBUSB_ERROR_OTHER')",
+    # a reset that failed after a write whose manifest phase never finished...
+    "print('Download done.'); print('error resetting after download: LIBUSB_ERROR_OTHER')",
+    # ...or after something that is not dfu-util's write finishing
+    "print('Done!'); print('error resetting after download: LIBUSB_ERROR_OTHER')",
+    # a write that landed and a failure that is not the reset
+    _WROTE + "print('dfu-util: something else')",
+])
+def test_dfu_run_raises_on_any_other_failure(said):
+    with pytest.raises(FlashError, match=r"^flashing failed \(.*\): exit 74$") as e:
+        runner.run(_tool(said + "; raise SystemExit(74)"), dfu=True)
+    assert e.value.exit_code == 1
+
+
+def test_dfu_run_missing_binary_is_a_flash_error():
+    with pytest.raises(FlashError, match="no-such-dfu-util not found"):
+        runner.run(["no-such-dfu-util"], dfu=True)
