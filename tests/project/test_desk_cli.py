@@ -204,3 +204,61 @@ def test_roots_push_and_show(tmp_path, capsys, monkeypatch):
     assert main(["project", "keys", "roots", "push", "--rotation-key",
                  str(tmp_path / "root-0.pem")] + net) != 0                 # wrong passphrase
     assert "could not load private key" in capsys.readouterr().err
+
+
+def test_issuer_revoke_tells_the_server_then_revokes_its_desks(tmp_path, capsys, monkeypatch):
+    from openmv_ota.client.errors import ClientError
+    from openmv_ota.project import history, issuer
+    from tests.project.test_issuer import roots_for
+    root = _root(tmp_path)
+    roots_for(root, "dev-pass")
+    first = issuer.create(root, "dev-pass")
+    desk = desk_keys.create(root, "bench-1", "dev-pass")
+    second = issuer.replace(root, "dev-pass")
+    sent = []
+
+    class FakeApi:
+        def __init__(self, cfg):
+            assert (cfg.server_url, cfg.token) == ("https://ota.test", "tok")
+
+        def revoke_issuer(self, cert):
+            sent.append(cert)
+            return {"key_id": first.key_id, "pubkey": first.pubkey, "desk_keys": [desk.key_id]}
+
+    monkeypatch.setattr("openmv_ota.client.api.Api", FakeApi)
+    revoke = ["project", "keys", "issuer", "revoke", "--server", "https://ota.test", "--token",
+              "tok"]
+    assert main(["project", "keys", "issuer", "show", str(root)]) == 0
+    assert ("Replaced issuer %d (`project keys issuer revoke %d` if it may have leaked)"
+            % (first.key_id, first.key_id)) in capsys.readouterr().out
+    assert main(revoke + [str(second.key_id), str(root)]) != 0     # the current one: not yet
+    assert "current issuer: replace it first" in capsys.readouterr().err and sent == []
+    assert main(revoke + [str(first.key_id), str(root)]) == 0
+    out = capsys.readouterr().out
+    assert sent == [first.cert] and ("Revoked issuer %d" % first.key_id) in out
+    assert ("Desk key %d registers no camera from now on" % desk.key_id) in out
+    assert desk_keys.read(root)[0].revoked
+    assert main(["project", "keys", "issuer", "show", str(root)]) == 0
+    assert ("Replaced issuer %d, revoked" % first.key_id) in capsys.readouterr().out
+    assert [e["action"] for e in history.read(root)][-1] == "issuer-revoke"
+    # the server refusing leaves the project as it was
+    later = desk_keys.create(root, "bench-2", "dev-pass")
+    issuer.replace(root, "dev-pass")
+
+    class Refusing(FakeApi):
+        def revoke_issuer(self, cert):
+            raise ClientError("POST /api/v1/admin/issuers/revoke -> 400: nope", exit_code=1)
+
+    monkeypatch.setattr("openmv_ota.client.api.Api", Refusing)
+    assert main(revoke + [str(second.key_id), str(root)]) != 0
+    assert "nope" in capsys.readouterr().err
+    assert not next(e for e in desk_keys.read(root) if e.key_id == later.key_id).revoked
+    # and a server with nothing to say about desks says nothing about them
+    monkeypatch.setattr(FakeApi, "revoke_issuer", lambda self, cert: {"key_id": 1})
+    monkeypatch.setattr("openmv_ota.client.api.Api", FakeApi)
+    fresh = _root(tmp_path / "fresh")
+    roots_for(fresh, "dev-pass")
+    gone = issuer.create(fresh, "dev-pass")
+    issuer.replace(fresh, "dev-pass")
+    assert main(revoke + [str(gone.key_id), str(fresh)]) == 0
+    assert "Desk key" not in capsys.readouterr().out

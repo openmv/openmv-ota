@@ -212,6 +212,66 @@ def test_one_camera_is_one_registration_whichever_sibling_name_it_takes(tmp_path
     assert store.get_registration("OPENMV4P:01")["unit"] == "OPENMV4:01"
 
 
+def test_a_revoked_issuer_s_desks_register_nothing_and_none_is_taken(tmp_path):
+    """An issuer key may leak, and it is what certifies desks: revoking it stops every desk it
+    certified registering, and the server taking any it certifies, in that account only. What
+    its desks registered stays registered; the issuer that replaced it goes on as before."""
+    from openmv_ota.ota import certificate as cert_mod
+    c, store = _server(tmp_path)
+    chain = Chain()                                   # the accounts' roots, an issuer of its own
+    chain.root_privs, chain.roots = CHAIN.root_privs, CHAIN.roots
+    chain.new_issuer()
+    old_signer, old_pub = chain.desk()
+    assert chain.push(c, A, old_pub).status_code == 200
+    body, _ = _record(old_signer, device="OPENMV4:09")
+    assert c.post("/api/v1/admin/registrations", headers=DESK, json=body).status_code == 200
+    leaked_priv = chain.issuer_priv
+    leaked = chain.new_issuer()
+    new_signer, new_pub = chain.desk()
+    assert chain.push(c, A, new_pub).status_code == 200
+    old_issuer = cert_mod.parse(bytes.fromhex(leaked))
+    _legacy, legacy_pub = _desk()            # recorded before desk keys carried their chain
+    store.put_desk_key("acctA", 77, label="old", pubkey=legacy_pub, expires=_expires(),
+                       revoked=False)
+    r = c.post("/api/v1/admin/issuers/revoke", headers=A, json={"issuer_cert": leaked})
+    assert r.status_code == 200, r.text
+    assert r.json() == {"key_id": old_issuer.key_id, "pubkey": old_issuer.pubkey.hex(),
+                        "desk_keys": [old_signer.key_id]}
+    listed = {k["key_id"]: (k["revoked"], k["issuer_revoked"])
+              for k in c.get("/api/v1/admin/desk-keys", headers=A).json()["desk_keys"]}
+    assert listed == {old_signer.key_id: (False, True), new_signer.key_id: (False, False),
+                      77: (False, False)}
+    body, _ = _record(old_signer, device="OPENMV4:10")
+    r = c.post("/api/v1/admin/registrations", headers=DESK, json=body)
+    assert r.status_code == 400 and "revoked" in r.json()["detail"]
+    body, _ = _record(new_signer, device="OPENMV4:10")
+    assert c.post("/api/v1/admin/registrations", headers=DESK, json=body).status_code == 200
+    assert store.get_registration("OPENMV4:09")["account_id"] == "acctA"     # stays registered
+    # a desk the leaked issuer certifies is refused, unless it comes revoked
+    current = (chain.issuer_priv, chain.issuer_cert)
+    chain.issuer_priv, chain.issuer_cert = leaked_priv, leaked
+    _later, later_pub = chain.desk()
+    chain.issuer_priv, chain.issuer_cert = current
+    r = chain.push(c, A, later_pub)
+    assert r.status_code == 400 and "has been revoked" in r.json()["detail"]
+    assert chain.push(c, A, old_pub, revoked=True).status_code == 200
+    # another account pinned to the same roots still trusts it
+    assert chain.push(c, B, later_pub).status_code == 200
+    # once is enough, and the audit trail says it once
+    assert c.post("/api/v1/admin/issuers/revoke", headers=A,
+                  json={"issuer_cert": leaked}).status_code == 200
+    events = [e for e in c.get("/api/v1/admin/audit", headers=A).json()["events"]
+              if e["action"] == "issuer.revoked"]
+    assert [(e["entity_id"], e["data"]) for e in events] == [
+        (str(old_issuer.key_id), {"desk_keys": [old_signer.key_id]})]
+    # only the account's own issuers, and only a manage token
+    for bad in ("zz", chain.certs[new_pub], Chain().issuer_cert):
+        r = c.post("/api/v1/admin/issuers/revoke", headers=A, json={"issuer_cert": bad})
+        assert r.status_code == 400 and "not an issuer" in r.json()["detail"]
+    assert c.post("/api/v1/admin/issuers/revoke", headers=DESK,
+                  json={"issuer_cert": leaked}).status_code == 403
+
+
 def test_a_bind_nobody_registered_gives_way_to_a_registration(tmp_path):
     """acctA's word alone (an admin bind of a camera it never registered) doesn't keep the camera
     from the account that registers it at a desk; acctA's audit trail says it went, naming no

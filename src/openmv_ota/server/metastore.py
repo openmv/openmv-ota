@@ -667,6 +667,11 @@ _MIGRATIONS: list[list[str]] = [
         "CREATE UNIQUE INDEX IF NOT EXISTS device_registrations_unit "
         "ON device_registrations (unit)",
     ],
+    [   # v50 -- issuers an account stopped trusting (an issuer key certifies desk keys, and may
+        # leak): a desk key one certified registers no camera, and none is taken from then on
+        "CREATE TABLE IF NOT EXISTS revoked_issuers (account_id TEXT NOT NULL, "
+        "pubkey TEXT NOT NULL, revoked_at TEXT NOT NULL, PRIMARY KEY (account_id, pubkey))",
+    ],
 ]
 
 # How long after one refused check-in is audited the next one from the same camera is (see
@@ -2115,6 +2120,19 @@ class SqlMetadataStore:
         if not done:
             raise ValueError("desk key %d already has a different public key" % key_id)
 
+    def revoke_issuer(self, account_id: str, pubkey: str) -> bool:
+        """Stop trusting one of an account's issuers (its public key, hex), for good. True when
+        this revoked it, False when it already was."""
+        return self.execute(
+            "INSERT INTO revoked_issuers (account_id, pubkey, revoked_at) VALUES (?,?,?) "
+            "ON CONFLICT (account_id, pubkey) DO NOTHING",
+            (account_id, pubkey, _now_iso())).rowcount == 1
+
+    def revoked_issuers(self, account_id: str) -> set[str]:
+        """The public keys (hex) of the issuers an account revoked."""
+        return {r["pubkey"] for r in self.query_all(
+            "SELECT pubkey FROM revoked_issuers WHERE account_id = ?", (account_id,))}
+
     def desk_keys(self, account_id: str) -> list[dict]:
         """An account's desk keys, by id."""
         return [_d(r) | {"revoked": bool(r["revoked"])} for r in self.query_all(
@@ -2538,6 +2556,7 @@ class SqlMetadataStore:
             ("device_pins", "DELETE FROM device_pins WHERE account_id = ?"),
             ("device_registrations", "DELETE FROM device_registrations WHERE account_id = ?"),
             ("desk_keys", "DELETE FROM desk_keys WHERE account_id = ?"),
+            ("revoked_issuers", "DELETE FROM revoked_issuers WHERE account_id = ?"),
             ("cohort_pins", "DELETE FROM cohort_pins WHERE account_id = ?"),
             ("cohorts", "DELETE FROM cohorts WHERE account_id = ?"),
             ("deployments", "DELETE FROM deployments WHERE account_id = ?"),

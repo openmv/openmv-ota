@@ -95,6 +95,12 @@ class Api:
                                "expires": entry.expires, "revoked": entry.revoked,
                                "cert": entry.cert, "issuer_cert": entry.issuer_cert})
 
+    def revoke_issuer(self, issuer_cert: str):
+        """Stop the server trusting one of the project's issuers (its root-signed certificate,
+        hex), for good: the desk keys it certified register no camera from then on, and none it
+        certifies is taken. Returns the issuer's id and those desk keys' ids."""
+        return self._req("POST", "/api/v1/admin/issuers/revoke", json={"issuer_cert": issuer_cert})
+
     def put_roots(self, roots, statement=None):
         """Pin the account to the project's roots (``[{"root_id", "pubkey"}, ...]``). Set once;
         replacing a different pinned set needs ``statement``, a current root's signature over the

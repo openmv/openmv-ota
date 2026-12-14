@@ -162,6 +162,7 @@ openmv-ota project keys roots push .          # pin the account to this project'
 openmv-ota project keys roots show .          # the server's pinned roots against this project's
 openmv-ota project keys issuer show .         # the issuer: id, key, root-signed certificate
 openmv-ota project keys issuer create .       # a project from before issuers (needs root-0.pem)
+openmv-ota project keys issuer revoke <id> .  # stop trusting an issuer this one replaced
 openmv-ota project keys desk certify .        # certify desk keys made before the issuer existed
 ```
 
@@ -172,7 +173,12 @@ issuer is the one key besides the root that can introduce desks, so it lives lik
 key: a passphrase-encrypted PEM, or the same HSM or KMS the signing keys moved to
 (`project keys backend provision` mints it there too). Replacing it
 (`project keys issuer replace`) is one root ceremony; every desk key keeps the certificates it
-has, because each entry carries its issuer's certificate beside its own.
+has, because each entry carries its issuer's certificate beside its own, and `keys/issuer.json`
+keeps the issuer it replaced. If that one may have leaked, revoke it: `project keys issuer revoke
+<id>` (ids from `issuer show`) tells the server, which from then on takes no desk key it
+certifies and lets none it certified register a camera, and revokes those desk keys in the
+project too. Cameras they registered stay registered. The current issuer can't be revoked:
+replace it first.
 
 Desk keys **expire** after 90 days unless renewed. An expired key stops registering cameras;
 every camera it registered stays registered. The server only takes a record from a desk key that

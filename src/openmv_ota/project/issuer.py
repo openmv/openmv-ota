@@ -56,6 +56,10 @@ class IssuerEntry:
     cert: str                                    # packed KIND_ISSUER certificate, hex
     created: str
     backend: dict | None = field(default=None)
+    retired: list[dict] = field(default_factory=list)
+                                                 # the issuers this one replaced, {key_id,
+                                                 # pubkey, cert, revoked}: kept so one that may
+                                                 # have leaked can still be revoked (revoke)
     alg: int = ES256                             # what build_signer reads off an entry
     role: str = ROLE
 
@@ -64,12 +68,17 @@ class IssuerEntry:
              "created": self.created}
         if self.backend:
             d["backend"] = self.backend
+        if self.retired:
+            d["retired"] = self.retired
         return d
 
     @classmethod
     def from_dict(cls, d: dict) -> "IssuerEntry":
         return cls(key_id=int(d["key_id"]), pubkey=str(d["pubkey"]), cert=str(d["cert"]),
-                   created=str(d["created"]), backend=d.get("backend") or None)
+                   created=str(d["created"]), backend=d.get("backend") or None,
+                   retired=[{"key_id": int(r["key_id"]), "pubkey": str(r["pubkey"]),
+                             "cert": str(r["cert"]), "revoked": bool(r.get("revoked", False))}
+                            for r in d.get("retired") or ()])
 
 
 def _now_iso() -> str:
@@ -93,7 +102,12 @@ def read(root: str | Path) -> IssuerEntry | None:
 
 def _write(root: str | Path, entry: IssuerEntry) -> None:
     """Record the issuer, and drop any earlier issuer's local PEM: one issuer per project, and
-    a retired one signs nothing (the desks it certified carry its certificate, not its key)."""
+    a retired one signs nothing (the desks it certified carry its certificate, not its key). The
+    issuer it replaces joins ``retired``, certificate and all, for :func:`revoke`."""
+    prev = read(root)
+    if prev is not None and prev.key_id != entry.key_id:
+        entry.retired = prev.retired + [{"key_id": prev.key_id, "pubkey": prev.pubkey,
+                                         "cert": prev.cert, "revoked": False}]
     p = path_for(root)
     p.parent.mkdir(parents=True, exist_ok=True)
     p.write_text(json.dumps(entry.to_dict(), indent=2) + "\n", encoding="utf-8")
@@ -155,6 +169,42 @@ def adopt_external(root: str | Path, passphrase: str, pubkey: str, backend: dict
     entry = _certified(root, passphrase, pubkey, backend=backend)
     _write(root, entry)
     return entry
+
+
+def to_revoke(root: str | Path, key_id: int) -> str:
+    """The certificate (hex) of issuer ``key_id``, for the server to stop trusting it: a retired
+    issuer, or one a desk key's entry still carries. Not the current issuer: the project would be
+    left with none to certify desks (replace it first, then revoke the one it replaced)."""
+    from . import desk_keys as desk_mod
+    entry = read(root)
+    if entry is not None and entry.key_id == key_id:
+        raise ProjectError("issuer %d is the project's current issuer: replace it first "
+                           "(`openmv-ota project keys issuer replace`), then revoke it" % key_id)
+    certs = [r["cert"] for r in (entry.retired if entry is not None else ())]
+    certs += [e.issuer_cert for e in desk_mod.read(root) if e.issuer_cert]
+    for cert in certs:
+        if certificate_mod.parse(bytes.fromhex(cert)).key_id == key_id:
+            return cert
+    raise ProjectError("this project has no issuer %d: `openmv-ota project keys issuer show` "
+                       "lists the current one and those it replaced" % key_id)
+
+
+def revoke(root: str | Path, key_id: int) -> list:
+    """Note here that issuer ``key_id`` is revoked (the server has been told: :func:`to_revoke`),
+    and revoke the desk keys it certified, so no desk picks one again and no seal vouches for
+    one. Returns those desk keys."""
+    from . import desk_keys as desk_mod
+    pubkey = certificate_mod.parse(bytes.fromhex(to_revoke(root, key_id))).pubkey.hex()
+    entry = read(root)
+    if entry is not None:
+        for r in entry.retired:
+            r["revoked"] = r["revoked"] or r["key_id"] == key_id
+        path_for(root).write_text(json.dumps(entry.to_dict(), indent=2) + "\n", encoding="utf-8")
+    desks = [e for e in desk_mod.read(root) if e.issuer_cert and
+             certificate_mod.parse(bytes.fromhex(e.issuer_cert)).pubkey.hex() == pubkey]
+    for e in desks:
+        desk_mod.revoke(root, e.key_id)
+    return desks
 
 
 def signer(root: str | Path, entry: IssuerEntry, *, passphrase_provider=None):

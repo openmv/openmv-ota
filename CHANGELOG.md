@@ -8,6 +8,13 @@ follow [Semantic Versioning](https://semver.org/spec/v2.0.0.html).
 
 ### Security
 
+- **An issuer could not be revoked.** An issuer key certifies desk keys; after `project keys
+  issuer replace`, the one it replaced stayed trusted, and re-pinning the account's roots was
+  the only way to stop a leaked one certifying desks. `project keys issuer revoke <id>` now
+  tells the server (`POST /api/v1/admin/issuers/revoke`), which takes no desk key it
+  certifies and lets none it certified register a camera (desk keys list `issuer_revoked`),
+  and revokes its desk keys in the project. `keys/issuer.json` keeps the issuers it replaced
+  (`retired`), so one that certified no desk can still be revoked. Schema v50.
 - **An H7-family camera could be registered twice.** The registrar counts the H7, the H7 Plus
   and the Pure Thermal (one STM32H743) as one camera, and this server kept one registration
   per board name, so an account could register another's camera under a sibling name and

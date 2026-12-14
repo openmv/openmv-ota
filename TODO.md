@@ -70,8 +70,6 @@ budget for now; these are the free/cheap passes to run first, in order.
   - Registration at a desk: the camera signs the desk's challenge and nothing else, so the
     device id and exchange key it reports ride unsigned. A rogue USB device at a desk could
     claim another camera's id. Sign the whole report.
-  - An issuer certificate cannot be revoked: `issuer replace` drops the old PEM and the old
-    certificate stays valid. Re-pinning the account's roots is the only remedy today.
   - A camera names its own `product_id` on every check-in, and the fleet row follows it. On
     an account that models each customer as a product, a customer's camera can report a
     sibling product: it is offered that product's release, shows in its fleet, and a

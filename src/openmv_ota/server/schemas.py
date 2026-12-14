@@ -581,10 +581,20 @@ class DeskKeyInfo(BaseModel):
     checked against the account's pinned roots before recording this key."""
     issuer_cert: str = ""
     """That issuer's own certificate (hex), signed by one of the pinned roots."""
+    issuer_revoked: bool = False
+    """The account revoked the issuer that certified this key: it registers no camera."""
 
 
 class DeskKeyList(BaseModel):
     desk_keys: list[DeskKeyInfo]
+
+
+class IssuerRevoked(BaseModel):
+    key_id: int
+    pubkey: str
+    """The issuer's public key (hex), as its certificate names it."""
+    desk_keys: list[int]
+    """The account's desk keys that issuer certified: none registers a camera from now on."""
 
 
 class RootInfo(BaseModel):

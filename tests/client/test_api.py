@@ -405,6 +405,10 @@ def test_desk_keys_and_registrations_go_to_their_endpoints():
     method, path, kw = c.calls[1]
     assert (method, path) == ("POST", "/api/v1/admin/registrations")
     assert kw["json"] == {"record": '{"v":1}', "signature": "aa"}     # the exact text
+    api.revoke_issuer("4f4d5643aa")
+    method, path, kw = c.calls[2]
+    assert (method, path) == ("POST", "/api/v1/admin/issuers/revoke")
+    assert kw["json"] == {"issuer_cert": "4f4d5643aa"}
 
 
 def test_the_keykeeper_chain_comes_from_its_endpoint():

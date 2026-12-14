@@ -209,7 +209,7 @@ def test_migrations_are_append_only_and_v23_rekeys_a_real_database(tmp_path):
         M._MIGRATIONS = full
 
     store = M.SqliteMetadataStore(db)
-    assert store.migrate() == 49                           # the deploy applies 21 onward
+    assert store.migrate() == 50                           # the deploy applies 21 onward
     assert sorted(d["device_id"] for d in store.list_devices()) == [
         "OPENMV_N6:3c0021000c51", "noboard"]               # board-less rows are left alone
     assert store.device_account("OPENMV_N6:3c0021000c51")["account_id"] == "acct"
@@ -217,7 +217,7 @@ def test_migrations_are_append_only_and_v23_rekeys_a_real_database(tmp_path):
         "OPENMV_N6:3c0021000c51"
     store.add_token("h", "t", ["observe"], account_id="acct", products=[7])
     assert store.get_token("h")["products"] == [7]
-    assert M.SqliteMetadataStore(db).migrate() == 49        # idempotent
+    assert M.SqliteMetadataStore(db).migrate() == 50        # idempotent
 
 
 def test_parameterless_sql_is_executed_without_a_parameter_sequence():
@@ -470,10 +470,10 @@ def test_migrations_survive_postgres_transaction_semantics(tmp_path):
         M._MIGRATIONS = full
 
     store = _PostgresManners(db)
-    assert store.migrate() == 49             # walks past the orphaned column
+    assert store.migrate() == 50             # walks past the orphaned column
     store.add_token("h", "t", ["observe"], account_id="a", products=[7])
     assert store.get_token("h")["products"] == [7]
-    assert _PostgresManners(db).migrate() == 49        # and is idempotent
+    assert _PostgresManners(db).migrate() == 50        # and is idempotent
 
 
 def test_two_first_checkins_of_one_new_device_do_not_collide(tmp_path):
@@ -696,7 +696,8 @@ def test_a_failed_operation_leaves_nothing_pending_for_the_next_commit(tmp_path)
     assert store.get_meta("half") is None and store.get_meta("other") == "1"
 
 
-def test_deleting_an_account_takes_its_roots_and_its_unclaimed_boards(tmp_path):
+def test_deleting_an_account_takes_its_roots_its_unclaimed_boards_and_its_revoked_issuers(
+        tmp_path):
     store = ms.SqliteMetadataStore(str(tmp_path / "ota.db"))
     store.migrate()
     for acct in ("gone", "kept"):
@@ -705,9 +706,11 @@ def test_deleting_an_account_takes_its_roots_and_its_unclaimed_boards(tmp_path):
                       "VALUES (?, 0, '04aa', 'now')", (acct,))
         store.execute("INSERT INTO unclaimed_devices (device_id, account_id, board, first_seen, "
                       "last_seen) VALUES ('d', ?, 'B', 'now', 'now')", (acct,))
+        assert store.revoke_issuer(acct, "04bb") and not store.revoke_issuer(acct, "04bb")
     store.set_account_active("gone", False)
     store.delete_account("gone")
-    for table in ("account_roots", "unclaimed_devices"):
+    assert store.revoked_issuers("gone") == set() and store.revoked_issuers("kept") == {"04bb"}
+    for table in ("account_roots", "unclaimed_devices", "revoked_issuers"):
         assert [r["account_id"] for r in store.query_all(
             "SELECT account_id FROM %s" % table)] == ["kept"]
 

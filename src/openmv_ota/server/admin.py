@@ -47,6 +47,7 @@ from .schemas import (
     DeviceBound,
     DeskKeyInfo,
     DeskKeyList,
+    IssuerRevoked,
     RootsInfo,
     DeviceRegistered,
     Registration,
@@ -183,6 +184,10 @@ class DeskKeyIn(BaseModel):
     expires: str                           # ISO 8601 UTC
     revoked: bool = False
     cert: str                              # the desk's KIND_DESK certificate (by the issuer), hex
+    issuer_cert: str                       # the issuer's KIND_ISSUER certificate (by a root), hex
+
+
+class IssuerRevokeIn(BaseModel):
     issuer_cert: str                       # the issuer's KIND_ISSUER certificate (by a root), hex
 
 
@@ -1395,7 +1400,8 @@ def put_desk_key(key_id: int, body: DeskKeyIn, request: Request,
     The key is recorded only if `cert` is a desk certificate over exactly this key, signed by
     the issuer `issuer_cert` names, and that issuer's certificate is signed by one of the
     account's pinned roots (`PUT /roots` first, else a 400): the token that pushes is not what
-    makes a desk trusted. The key's id must be the one its public key derives. A key's public
+    makes a desk trusted. A key whose issuer the account revoked is a 400, unless it comes
+    revoked itself. The key's id must be the one its public key derives. A key's public
     half is fixed once recorded (a different one under the same id is a 409), and revoking is
     one-way. A key that isn't a P-256 point, an expiry without a time zone, or a chain that
     does not verify is a 400 saying why."""
@@ -1415,8 +1421,10 @@ def put_desk_key(key_id: int, body: DeskKeyIn, request: Request,
         raise HTTPException(status_code=400, detail="the account has no pinned roots yet: push "
                             "the project's roots first (openmv-ota project keys roots push)")
     try:
-        desk, _issuer = certificate_mod.verify_chain(bytes.fromhex(body.cert),
-                                                     bytes.fromhex(body.issuer_cert), roots)
+        desk, issuer = certificate_mod.verify_chain(bytes.fromhex(body.cert),
+                                                    bytes.fromhex(body.issuer_cert), roots)
+        if not body.revoked and issuer.pubkey.hex() in ms.revoked_issuers(principal.account_id):
+            raise OtaError("its issuer (key %d) has been revoked" % issuer.key_id)
         if desk.pubkey.hex() != pubkey:
             raise OtaError("the desk certificate is for a different key")
         if desk.key_id != key_id:
@@ -1432,7 +1440,7 @@ def put_desk_key(key_id: int, body: DeskKeyIn, request: Request,
                         issuer_cert=body.issuer_cert.lower())
     except ValueError as e:
         raise HTTPException(status_code=409, detail=str(e)) from None
-    row = next(k for k in ms.desk_keys(principal.account_id) if k["key_id"] == key_id)
+    row = next(k for k in _desk_rows(ms, principal.account_id) if k["key_id"] == key_id)
     ms.append_audit(actor=principal.name, action="desk_key.put", entity_type="desk_key",
                     entity_id=str(key_id), data={"label": row["label"], "expires": row["expires"],
                                                  "revoked": row["revoked"]},
@@ -1440,11 +1448,59 @@ def put_desk_key(key_id: int, body: DeskKeyIn, request: Request,
     return row
 
 
+@admin.post("/issuers/revoke", responses={200: {"model": IssuerRevoked}})
+def revoke_issuer(body: IssuerRevokeIn, request: Request,
+                  principal: Principal = Depends(require_account_scope("manage"))):
+    """Stop trusting one of the project's issuers, at once and for good (`openmv-ota project keys
+    issuer revoke`; an issuer key may leak, and it is what certifies desks): no desk key it
+    certified registers a camera from now on, and no desk key it certifies is taken. Cameras its
+    desks registered stay registered. `issuer_cert` is the issuer's certificate, and is taken only
+    if one of the account's pinned roots signed it (a 400 otherwise), so an account records its
+    own project's issuers and no others. Revoking one already revoked changes nothing."""
+    from openmv_ota.ota import certificate as certificate_mod
+    from openmv_ota.ota.errors import OtaError
+    ms = request.app.state.metastore
+    roots = {r["root_id"]: bytes.fromhex(r["pubkey"]) for r in ms.account_roots(principal.account_id)}
+    try:
+        issuer = certificate_mod.verify(bytes.fromhex(body.issuer_cert), roots,
+                                        kinds=(certificate_mod.KIND_ISSUER,))
+    except (OtaError, ValueError) as e:
+        raise HTTPException(status_code=400, detail="not an issuer of this account's roots: %s"
+                            % e) from None
+    pubkey = issuer.pubkey.hex()
+    desks = [k["key_id"] for k in ms.desk_keys(principal.account_id)
+             if _issuer_pubkey(k["issuer_cert"]) == pubkey]
+    if ms.revoke_issuer(principal.account_id, pubkey):
+        ms.append_audit(actor=principal.name, action="issuer.revoked", entity_type="issuer",
+                        entity_id=str(issuer.key_id), data={"desk_keys": desks},
+                        account_id=principal.account_id)
+    return {"key_id": issuer.key_id, "pubkey": pubkey, "desk_keys": desks}
+
+
 @admin.get("/desk-keys", responses={200: {"model": DeskKeyList}})
 def list_desk_keys(request: Request, principal: Principal = Depends(require_account_scope("observe"))):
     """The account's desk keys: the public halves of the keys its desks sign camera registrations
-    with, each with its label (which desk), expiry and whether it has been revoked."""
-    return {"desk_keys": request.app.state.metastore.desk_keys(principal.account_id)}
+    with, each with its label (which desk), expiry, whether it has been revoked, and whether the
+    issuer that certified it has been (`POST /issuers/revoke`)."""
+    return {"desk_keys": _desk_rows(request.app.state.metastore, principal.account_id)}
+
+
+def _issuer_pubkey(issuer_cert: str) -> str | None:
+    """The public key (hex) of the issuer a desk key's stored issuer certificate names; None for
+    a key recorded without one."""
+    from openmv_ota.ota import certificate as certificate_mod
+    from openmv_ota.ota.errors import OtaError
+    try:
+        return certificate_mod.parse(bytes.fromhex(issuer_cert)).pubkey.hex()
+    except (OtaError, ValueError):
+        return None
+
+
+def _desk_rows(ms, account_id: str) -> list[dict]:
+    """The account's desk keys, each saying whether its issuer is revoked."""
+    gone = ms.revoked_issuers(account_id)
+    return [k | {"issuer_revoked": bool(gone) and _issuer_pubkey(k["issuer_cert"]) in gone}
+            for k in ms.desk_keys(account_id)]
 
 
 @admin.post("/registrations", responses={200: {"model": DeviceRegistered}})
@@ -1475,8 +1531,9 @@ def register_device(body: RegistrationIn, request: Request,
             or not request.app.state.reg_addr_ratelimit.allow(ip):
         raise HTTPException(status_code=429, detail="too many registrations, try again shortly")
     record = body.record.encode("utf-8")
-    keys = [reg.DeskKey(k["key_id"], k["pubkey"], k["expires"], k["revoked"])
-            for k in ms.desk_keys(principal.account_id)]
+    keys = [reg.DeskKey(k["key_id"], k["pubkey"], k["expires"],
+                        k["revoked"] or k["issuer_revoked"])      # either is a revoked desk
+            for k in _desk_rows(ms, principal.account_id)]
     try:
         got = reg.verify(record, body.signature, keys, account=principal.account_id)
         reg.check_upload(got, keys, datetime.now(timezone.utc))

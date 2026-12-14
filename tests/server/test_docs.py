@@ -139,7 +139,8 @@ def test_openapi_declares_the_bearer_scheme_and_every_route_that_needs_it(tmp_pa
     assert open_ops == {("GET", "/healthz"), ("POST", "/api/v1/check"),
                         ("POST", "/api/v1/feedback"), ("GET", "/d/{token}/{filename}"),
                         ("GET", "/api/v1/keykeeper/chain")}
-    assert len(guarded) == 81                                 # + release, unclaimed, data usage, rollout devices, coverage, ramp presets, roots, storage, release delete, storage limit
+    assert len(guarded) == 82                                 # + release, unclaimed, data usage, rollout devices, coverage, ramp presets, roots, storage, release delete, storage limit, issuer revoke
+    assert "`manage`" in guarded[("post", "/api/v1/admin/issuers/revoke")]
     assert "`observe`" in guarded[("get", "/api/v1/admin/devices")]
     assert "`publish`" in guarded[("post", "/api/v1/admin/releases")]
     assert "`accounts`" in guarded[("post", "/api/v1/admin/accounts")]

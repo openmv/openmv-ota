@@ -121,3 +121,40 @@ def test_replace_and_adopt_drop_the_retired_issuer_s_pem(tmp_path):
     pub = dk.create(tmp_path / "o", "x", PASS).pubkey
     issuer.adopt_external(tmp_path, PASS, pub, {"backend": "pkcs11", "uri": "x"})
     assert list(private.glob("issuer-*.pem")) == []        # it lives in the backend now
+
+
+def test_a_replaced_issuer_is_kept_and_can_be_revoked_with_its_desks(tmp_path):
+    roots_for(tmp_path)
+    first = issuer.create(tmp_path, PASS)
+    old_desk = dk.create(tmp_path, "bench-1", PASS)
+    with pytest.raises(ProjectError, match="current issuer: replace it first"):
+        issuer.to_revoke(tmp_path, first.key_id)
+    second = issuer.replace(tmp_path, PASS)
+    new_desk = dk.create(tmp_path, "bench-2", PASS)
+    issuer.replace(tmp_path, PASS)
+    assert [(r["key_id"], r["cert"], r["revoked"]) for r in issuer.read(tmp_path).retired] == [
+        (first.key_id, first.cert, False), (second.key_id, second.cert, False)]
+    assert issuer.to_revoke(tmp_path, first.key_id) == first.cert
+    assert [e.key_id for e in issuer.revoke(tmp_path, first.key_id)] == [old_desk.key_id]
+    assert {e.key_id: e.revoked for e in dk.read(tmp_path)} == {
+        old_desk.key_id: True, new_desk.key_id: False}
+    assert [r["revoked"] for r in issuer.read(tmp_path).retired] == [True, False]
+    with pytest.raises(ProjectError, match="no issuer 7"):
+        issuer.to_revoke(tmp_path, 7)
+
+
+def test_an_issuer_only_a_desk_still_carries_can_be_revoked(tmp_path):
+    """A project that replaced its issuer before issuer.json kept the old one, or has no
+    issuer.json at all: the desks the old one certified carry its certificate."""
+    roots_for(tmp_path)
+    first = issuer.create(tmp_path, PASS)
+    desk = dk.create(tmp_path, "bench-1", PASS)
+    issuer.replace(tmp_path, PASS)
+    data = json.loads(issuer.path_for(tmp_path).read_text(encoding="utf-8"))
+    del data["retired"]
+    issuer.path_for(tmp_path).write_text(json.dumps(data), encoding="utf-8")
+    assert issuer.to_revoke(tmp_path, first.key_id) == desk.issuer_cert
+    assert [e.key_id for e in issuer.revoke(tmp_path, first.key_id)] == [desk.key_id]
+    assert "retired" not in json.loads(issuer.path_for(tmp_path).read_text(encoding="utf-8"))
+    issuer.path_for(tmp_path).unlink()
+    assert [e.key_id for e in issuer.revoke(tmp_path, first.key_id)] == [desk.key_id]

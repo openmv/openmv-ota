@@ -216,6 +216,13 @@ def register(project_parser: argparse.ArgumentParser):
     p_kir.add_argument("--key-passphrase-file", help="file holding the project passphrase")
     p_kir.add_argument("dir", nargs="?", default=".", help="project directory (default: .)")
     p_kir.set_defaults(func=cmd_issuer_create, _command="project keys issuer replace", replace=True)
+    p_kiv = ki_sub.add_parser("revoke", help="stop the server trusting an issuer this one "
+                                             "replaced, and the desk keys it certified")
+    p_kiv.add_argument("key_id", type=int, help="issuer key id (`issuer show` lists them)")
+    p_kiv.add_argument("--server", help="server URL (default: client config)")
+    p_kiv.add_argument("--token", help="a manage token (default: client config)")
+    p_kiv.add_argument("dir", nargs="?", default=".", help="project directory (default: .)")
+    p_kiv.set_defaults(func=cmd_issuer_revoke, _command="project keys issuer revoke")
     p_kis = ki_sub.add_parser("show", help="the issuer's id, key and certificate")
     p_kis.add_argument("dir", nargs="?", default=".", help="project directory (default: .)")
     p_kis.set_defaults(func=cmd_issuer_show, _command="project keys issuer show")
@@ -896,6 +903,31 @@ def cmd_issuer_show(args: argparse.Namespace) -> int:
                                              if e.backend else ""))
         print("  key   %s" % e.pubkey)
         print("  cert  %s" % e.cert)
+        for r in e.retired:
+            print("Replaced issuer %d%s" % (r["key_id"], ", revoked" if r["revoked"] else
+                                            " (`project keys issuer revoke %d` if it may have "
+                                            "leaked)" % r["key_id"]))
+        return 0
+    return _desk_error(run)
+
+
+def cmd_issuer_revoke(args: argparse.Namespace) -> int:
+    from openmv_ota.client import config as client_config
+    from openmv_ota.client.api import Api
+
+    from . import issuer as issuer_mod
+
+    def run():
+        cert = issuer_mod.to_revoke(args.dir, args.key_id)
+        got = Api(client_config.resolve(args.server, args.token)).revoke_issuer(cert)
+        desks = issuer_mod.revoke(args.dir, args.key_id)
+        history.record(args.dir, "issuer-revoke", key_id=args.key_id)
+        print("Revoked issuer %d: the server takes no desk key it certifies." % args.key_id)
+        ids = sorted({*got.get("desk_keys", ()), *(e.key_id for e in desks)})
+        if ids:
+            print("  Desk key%s %s register%s no camera from now on; cameras they registered stay "
+                  "registered." % ("" if len(ids) == 1 else "s", ", ".join(map(str, ids)),
+                                   "s" if len(ids) == 1 else ""))
         return 0
     return _desk_error(run)
 
