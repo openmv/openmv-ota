@@ -127,20 +127,14 @@ budget for now; these are the free/cheap passes to run first, in order.
     leaves in the firmware tree (`build/`, mpy-cross's `build/`, `__pycache__/`) are not looked
     into: a tree handed over with planted objects (`--incremental`) or a byte-code cache whose
     source's mtime and size it matches runs them, as Round 18's mpy-cross does.
-  - Round 19 (host): Windows is not a supported host (CI runs Linux and macOS): there,
-    `CreateProcess` and `shutil.which` look in the working directory before `PATH`, so a
-    `git.exe` or `dfu-util.exe` at a project's top runs; every tool wants resolving to an
-    absolute path outside the project before Windows is. On a board that does not verify TLS
-    no server time is verified, so an image stamped by a build machine whose clock ran fast
-    holds NTP off until a release built with the right time.
+  - Round 19 (host): on a board that does not verify TLS no server time is verified, so an
+    image stamped by a build machine whose clock ran fast holds NTP off until a release built
+    with the right time.
   - Round 18 (host): a firmware tree handed over as a directory (an archive, a copy) brings
     its untracked `mpy-cross` with it, and a build runs it; trusting only a binary this tool
     built wants its hash kept somewhere the tree cannot write. A hard link from a package
     cache (`uv pip install --target app/lib`) is refused like any other. The check of the
     working directory looks at that directory, not at a project above it.
-  - Round 17 (host): on Windows a release's file name
-    taken from its URL, and a `C:name` entry in `romfs unpack`, are not contained (not
-    tested there).
   - Round 16 (host): a project with `platform = true` has `build ota-romfs` take a publish
     counter from the server the user is logged in to.
   - Round 15 (device, host): NTP cannot rewind the clock past the newest time a verified

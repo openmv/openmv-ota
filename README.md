@@ -123,7 +123,8 @@ camera.
 
 All tools install together, from [PyPI](https://pypi.org/project/openmv-ota/), into a Python
 environment of their own: Ubuntu, Debian and Homebrew's Python refuse a system-wide
-`pip install`.
+`pip install`. They run on Linux and macOS. Windows is not supported: the build and flashing
+tools they drive do not run there.
 
 ```bash
 python3 -m venv ~/openmv-venv
