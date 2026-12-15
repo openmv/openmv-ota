@@ -118,17 +118,20 @@ int main(int argc, char **argv) {
 
     /* an app's channels, each with a write path: copies until the pool is full, then refused */
     static omv_protocol_channel_t app[12];
+    const omv_protocol_channel_t *app0 = NULL;
     int ok = 0, refused = 0;
     for (int i = 0; i < 12; i++) {
         app[i] = (omv_protocol_channel_t) { .id = (uint8_t)(10 + i), .flags = 1, .read = rd,
                                              .size = sz, .ioctl = io };
         if (__wrap_omv_protocol_register_channel(&app[i]) == 0 && stripped(registry[n - 1])) ok++;
         else refused++;
+        if (i == 0) app0 = registry[n - 1];
     }
     printf("%d %d\n", ok, refused);
-    /* full, an app channel it already copied is still its copy */
-    const omv_protocol_channel_t *before = registry[n - 1];
-    printf("%d %d\n", __wrap_omv_protocol_register_channel(&app[0]), registry[n - 1] != before);
+    /* full, an app channel it already copied is still its copy (each call its own statement:
+       the order a function's arguments are evaluated in is the compiler's) */
+    int again = __wrap_omv_protocol_register_channel(&app[0]);
+    printf("%d %d\n", again, registry[n - 1] == app0);
     return 0;
 }
 """
@@ -164,7 +167,7 @@ def test_a_locked_camera_registers_only_what_the_host_cannot_write(lockdown):
         "1",                # the transport writes the host's answers: registered as it is
         "-1",               # nothing is nothing
         "7 5",              # stdin took one of the eight copies; past that, refused
-        "0 0",              # full, a channel it already copied still gets that copy
+        "0 1",              # full, a channel it already copied still gets that copy
     ]
 
 
