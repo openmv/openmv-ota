@@ -33,6 +33,12 @@ file's own history has the longer design notes behind each line.
     and the bootloader's DFU read nothing back, the M4's takes no download, the firmware has no
     REPL, `open` erases the camera; and what a probe on a running locked H7 Plus reads of RAM.
     The M7 and the plain H7 are not offered it.
+  - A locked camera's rollback floor is within DFU's reach (the slot control sectors): reset over
+    USB, an older signed release installs, and one built before the device lockdown opens the
+    REPL (security review of the RDP branch, 2026-12-15; every locking board). Wants a floor
+    outside DFU's reach -- append-only records in the key area, as the keys are -- that the stub
+    enforces on a locked chip. Also from that review: the bootloader's check of the stub ignores
+    its factory certificate's epoch, so a stub sealed by a revoked factory key still runs.
 
 ## Before the hosted cloud goes live (required)
 
