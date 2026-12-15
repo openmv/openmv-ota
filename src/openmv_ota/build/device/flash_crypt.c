@@ -16,7 +16,8 @@
 // applies the same keystream itself: the engine's AES-128 counter mode, reproduced in
 // software exactly as the stub does for what it programs (mce_stream.c on the N6,
 // bee_stream.c on the RT1062: the file above this one in the generated module). The key is
-// the stub's, derived here on first use and kept for the process: on the N6, AES-256-ECB
+// the stub's, derived here on first use and kept for the process (the H7 Plus's: read for each
+// call, see flash_crypt_key_for): on the N6, AES-256-ECB
 // of a fixed label in the SAES under the DHUK; on the RT1062, AES-128-ECB of the same
 // label in the DCP under the key in the SW_GP2 fuses. It is never handed to Python.
 //
@@ -92,10 +93,12 @@ static const uint8_t flash_crypt_label[16] = { 'o', 'm', 'v', '-', 'f', 'l', 'a'
 #endif
 int omv_key_store_copy(uint8_t *dst, uintptr_t addr, size_t len);    // key_store.c
 
+void omv_key_store_wipe(void *p, size_t n);                          // key_store.c
+
 static int omv_flash_crypt_derive(uint8_t key[16]) {
     uint8_t area[FLASH_KEY_AREA];
     int r = (omv_key_store_copy(area, OMV_KEY_AREA_ADDR, sizeof(area)) == 0 && flash_key_read(area, key)) ? 0 : -13;
-    memset(area, 0, sizeof(area));
+    omv_key_store_wipe(area, sizeof(area));
     return r;
 }
 
@@ -229,8 +232,31 @@ static int omv_flash_crypt_derive(uint8_t key[16]) {
 #include "py/runtime.h"
 #include "py/obj.h"
 
+// The key for one call into ``key``, which the caller wipes. With an engine (the N6, the RT1062)
+// it is derived once and kept for the process: their RAM is closed to a probe once the chip's
+// debug fuse is burned. Without one (the H7 Plus, the Pure Thermal) it is read out of the key
+// area for each call and never kept: readout protection keeps a probe off the flash, not off RAM.
+#if defined(FLASH_CRYPT_SOFT)
+#define flash_crypt_wipe(k) omv_key_store_wipe((k), 16)
+static int flash_crypt_key_for(uint8_t key[16]) {
+    return omv_flash_crypt_derive(key);
+}
+#else
 static uint8_t flash_crypt_key[16];
 static bool flash_crypt_have_key = false;
+#define flash_crypt_wipe(k) memset((k), 0, 16)
+static int flash_crypt_key_for(uint8_t key[16]) {
+    if (!flash_crypt_have_key) {
+        int r = omv_flash_crypt_derive(flash_crypt_key);
+        if (r != 0) {
+            return r;
+        }
+        flash_crypt_have_key = true;
+    }
+    memcpy(key, flash_crypt_key, 16);
+    return 0;
+}
+#endif
 
 static mp_obj_t mod_flash_crypt_xor(mp_obj_t addr_in, mp_obj_t buf_in, mp_obj_t tweak_in) {
     mp_buffer_info_t buf, tweak;
@@ -239,15 +265,14 @@ static mp_obj_t mod_flash_crypt_xor(mp_obj_t addr_in, mp_obj_t buf_in, mp_obj_t 
     if (tweak.len != FLASH_CRYPT_TWEAK_SIZE) {
         mp_raise_ValueError(MP_ERROR_TEXT("tweak must be 10 bytes"));
     }
-    if (!flash_crypt_have_key) {
-        int r = omv_flash_crypt_derive(flash_crypt_key);
-        if (r != 0) {
-            mp_raise_OSError(-r);
-        }
-        flash_crypt_have_key = true;
+    uint8_t key[16];
+    int r = flash_crypt_key_for(key);
+    if (r != 0) {
+        mp_raise_OSError(-r);
     }
     uint32_t addr = mp_obj_get_int_truncated(addr_in);
-    omv_flash_crypt_xor(flash_crypt_key, (const uint8_t *)tweak.buf, addr, (uint8_t *)buf.buf, buf.len);
+    omv_flash_crypt_xor(key, (const uint8_t *)tweak.buf, addr, (uint8_t *)buf.buf, buf.len);
+    flash_crypt_wipe(key);
     return mp_const_none;
 }
 static MP_DEFINE_CONST_FUN_OBJ_3(flash_crypt_xor_obj, mod_flash_crypt_xor);
@@ -271,7 +296,7 @@ static MP_DEFINE_CONST_FUN_OBJ_3(flash_crypt_xor_obj, mod_flash_crypt_xor);
 //
 // The copy comes from the firmware's frame-buffer pool (uma_malloc, persistent: a collect
 // leaves it), which every soft reset starts over, and it is as big as the image, not the
-// slot. The flash key (above) is kept for the process and never handed to Python.
+// slot. The flash key (above) is read for each call, wiped after it, and never handed to Python.
 #include "py/mperrno.h"
 #include "umalloc.h"
 
@@ -283,8 +308,8 @@ static size_t flash_crypt_copy_len = 0;             // bytes the last load fille
 
 static mp_obj_t mod_flash_crypt_keyed(void) {
     uint8_t key[16];
-    bool keyed = flash_crypt_have_key || omv_flash_crypt_derive(key) == 0;
-    memset(key, 0, sizeof(key));
+    bool keyed = flash_crypt_key_for(key) == 0;
+    flash_crypt_wipe(key);
     return mp_obj_new_bool(keyed);
 }
 static MP_DEFINE_CONST_FUN_OBJ_0(flash_crypt_keyed_obj, mod_flash_crypt_keyed);
@@ -316,12 +341,10 @@ static mp_obj_t mod_flash_crypt_load(mp_obj_t addr_in, mp_obj_t size_in, mp_obj_
     if (size == 0 || size > FLASH_CRYPT_COPY_MAX) {
         mp_raise_ValueError(MP_ERROR_TEXT("bad size"));
     }
-    if (!flash_crypt_have_key) {
-        int r = omv_flash_crypt_derive(flash_crypt_key);
-        if (r != 0) {
-            mp_raise_OSError(-r);
-        }
-        flash_crypt_have_key = true;
+    uint8_t key[16];
+    int r = flash_crypt_key_for(key);
+    if (r != 0) {
+        mp_raise_OSError(-r);
     }
     flash_crypt_copy_len = 0;
     if (flash_crypt_copy == NULL || flash_crypt_copy_room < size) {
@@ -333,12 +356,14 @@ static mp_obj_t mod_flash_crypt_load(mp_obj_t addr_in, mp_obj_t size_in, mp_obj_
         size_t room = (size + 31) & ~(size_t)31;
         flash_crypt_copy = uma_malloc(room, UMA_PERSIST | UMA_MAYBE);
         if (flash_crypt_copy == NULL) {
+            flash_crypt_wipe(key);
             mp_raise_OSError(MP_ENOMEM);
         }
         flash_crypt_copy_room = room;
     }
     memcpy(flash_crypt_copy, (const void *)addr, size);
-    omv_flash_crypt_xor(flash_crypt_key, (const uint8_t *)tweak.buf, addr, flash_crypt_copy, size);
+    omv_flash_crypt_xor(key, (const uint8_t *)tweak.buf, addr, flash_crypt_copy, size);
+    flash_crypt_wipe(key);
     flash_crypt_copy_len = size;
     return mp_obj_new_memoryview('B', size, flash_crypt_copy);
 }

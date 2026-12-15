@@ -383,7 +383,9 @@ the camera ran.
 
 That matters where a probe can still read RAM on a locked camera. Readout protection level 1,
 the H7 Plus's and the Pure Thermal's lock, keeps a debug probe off the flash but not off the RAM
-of a running camera. There a probe now finds a key only if it reads RAM during the job.
+of a running camera. There a probe now finds a key only if it reads RAM during the job. The H7
+Plus's and the Pure Thermal's flash key is read out of the key area for each use as well, and
+wiped after it.
 
 Still in RAM for longer: the ECDH secret a job returns, and what is derived from it (a
 lockbox's key, the [sealing](#sealing-data-for-this-camera) secret once an app has sealed or
