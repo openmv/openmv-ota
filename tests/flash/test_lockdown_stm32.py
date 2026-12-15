@@ -16,7 +16,8 @@ import pytest
 from openmv_ota.flash import device, flash as flash_mod, lockdown as L, lockdown_stm32 as S, runner
 from openmv_ota.flash.errors import FlashError
 
-F = S.FLASH
+F = S.H7.flash
+G = S.F4.flash
 OPEN_WORD = 0x0B86AAF0              # the OPTSR an H743 leaves the factory with: level 0
 BOOT = bytes(range(256)) * 160      # the project's bootloader, 40 KiB
 
@@ -72,6 +73,99 @@ class H7Chip:
 
 
 PLAN = S.Plan(len(BOOT), hashlib.sha256(BOOT).hexdigest())
+M4_BOOT = bytes(range(256)) * 80     # the M4's bootloader, 20 KiB of its 28
+M4_PLAN = S.Plan(len(M4_BOOT), hashlib.sha256(M4_BOOT).hexdigest(), S.F4)
+F4_WORD = 0x0FFFAAED                 # FLASH_OPTCR as an F427 resets to it: level 0, locked
+
+
+class F4Chip:
+    """The F427's option bytes as RM0090 3.9 has them act: one OPTCR holds the RDP byte, OPTLOCK
+    and OPTSTRT; SR has BSY and the write-1-to-clear error flags."""
+
+    def __init__(self, *, optcr=F4_WORD, boot=M4_BOOT, error=0, keys=S.OPTKEY):
+        self.optcr = optcr
+        self.sr = 0
+        self.flash = bytes(boot) + b"\xff" * 0x100
+        self.error = error                              # flags OPTSTRT leaves set in SR
+        self.keys = list(keys)
+        self.key_seen = []
+        self.writes = []
+        self.starts = 0
+        self.programmed = optcr                         # what the option bytes hold
+
+    def __getitem__(self, addr):
+        v = {G + 0x0C: self.sr, G + 0x14: self.optcr}.get(addr)
+        if v is None:
+            raise AssertionError("read of 0x%08x" % addr)
+        return v - (1 << 32) if v & 0x80000000 else v
+
+    def __setitem__(self, addr, value):
+        value &= 0xFFFFFFFF
+        self.writes.append((addr, value))
+        if addr == G + 0x08:                             # OPTKEYR
+            self.key_seen.append(value)
+            if self.key_seen[-2:] == self.keys:
+                self.optcr &= ~1
+        elif addr == G + 0x0C:                           # SR: write 1 to clear
+            self.sr &= ~value
+        elif addr == G + 0x14:                           # OPTCR
+            assert not self.optcr & 1 or value & 1, "OPTCR written while locked"
+            if value & 2:
+                self.starts += 1
+                if self.error:
+                    self.sr |= self.error
+                else:
+                    self.programmed = value & ~3
+            self.optcr = value & ~2
+        else:
+            raise AssertionError("write of 0x%08x to 0x%08x" % (value, addr))
+
+    @property
+    def rdp(self):
+        return (self.programmed >> 8) & 0xFF
+
+
+def test_the_m4_close_writes_optcr_and_starts_it():
+    chip = F4Chip()
+    r = _run(chip, "close", M4_PLAN)
+    assert r["ok"] and chip.rdp == 0xBB and chip.starts == 1
+    assert chip.programmed == (F4_WORD & ~0xFF03) | 0xBB00         # the rest as it was
+    assert chip.optcr & 1 and chip.key_seen == list(S.OPTKEY)       # locked again
+    assert (G + 0x0C, 0xF0) in chip.writes                          # stale errors cleared first
+
+
+def test_the_m4_close_reports_an_error_the_flash_left_and_clears_it():
+    chip = F4Chip(error=0x10)                                       # WRPERR
+    r = _run(chip, "close", M4_PLAN)
+    assert not r["ok"] and "read back wrong" in r["why"]
+    assert chip.rdp == 0xAA and chip.sr == 0 and chip.optcr & 1
+
+
+@pytest.mark.parametrize("setup, why", [
+    (dict(optcr=(F4_WORD & ~0xFF00) | 0xBB00), "already on"),
+    (dict(boot=b"stock bootloader"), "not this project's"),
+    (dict(keys=[1, 2]), "stay locked"),
+])
+def test_the_m4_close_refuses_before_it_changes_anything(setup, why):
+    chip = F4Chip(**setup)
+    r = _run(chip, "close", M4_PLAN)
+    assert not r["ok"] and why in r["why"] and chip.starts == 0
+    assert not any(a in (G + 0x14,) for a, _v in chip.writes)
+
+
+def test_the_m4_status_reads_optcr_for_both():
+    chip = F4Chip()
+    s = _run(chip, "status", M4_PLAN)["state"]
+    assert s["optsr"] == s["optsr_prg"] == F4_WORD and chip.writes == []
+    with pytest.raises(FlashError, match="unknown lockdown step 'hash' on the STM32F427"):
+        S.device_script("hash", M4_PLAN)
+
+
+def test_the_m4_flash_stays_busy():
+    chip = F4Chip()
+    chip.sr = 1 << 16                                               # BSY, for good
+    with pytest.raises(OSError, match="stay busy"):
+        _exec(chip, S.device_script("close", M4_PLAN))
 
 
 def _modules(chip):
@@ -97,7 +191,8 @@ def _exec(chip, script) -> str:
     return out.getvalue()
 
 
-def _run(chip, step, plan=PLAN):
+def _run(chip, step, plan=None):
+    plan = plan or PLAN
     return L.parse(_exec(chip, S.device_script(step, plan)))
 
 
@@ -163,12 +258,17 @@ def test_plan_is_the_projects_bootloader(tmp_path, monkeypatch):
     monkeypatch.setattr(flash_mod, "_bootloader_bin", lambda project, output, board: f)
     f.write_bytes(BOOT)
     assert S.plan_for(tmp_path, "OPENMV4P") == PLAN
-    for bad in (b"", b"\0" * (S.KEY_AREA - S.BOOT + 1)):
+    for bad in (b"", b"\0" * (S.H7.key_area - S.BOOT + 1)):
         f.write_bytes(bad)
         with pytest.raises(FlashError, match="not a bootloader that leaves the camera's keys"):
             S.plan_for(tmp_path, "OPENMVPT")
     with pytest.raises(FlashError, match="OPENMV4's readout protection is not a step"):
         S.plan_for(tmp_path, "OPENMV4")
+    f.write_bytes(M4_BOOT)
+    assert S.plan_for(tmp_path, "OPENMV2") == M4_PLAN
+    f.write_bytes(b"\0" * (S.F4.key_area - S.BOOT + 1))            # the M4's keys at 0x08007000
+    with pytest.raises(FlashError, match="not a bootloader that leaves the camera's keys"):
+        S.plan_for(tmp_path, "OPENMV2")
 
 
 def test_describe_says_where_the_camera_is():
@@ -208,6 +308,18 @@ def test_run_status_then_close(h7_camera, capsys):
     assert chip.rdp == 0xBB
     with pytest.raises(FlashError, match="refused on the camera.*already on"):
         L.run(root, "OPENMV4P", "close", confirm="310047")
+
+
+def test_run_closes_an_m4(tmp_path, monkeypatch, capsys):
+    chip = F4Chip()
+    monkeypatch.setattr(S, "plan_for", lambda root, board: M4_PLAN)
+    monkeypatch.setattr(device, "select", lambda raw, serial: device.Camera("/dev/ttyACM9", "SN"))
+    monkeypatch.setattr(runner, "run_quiet", lambda argv: (0, _exec(chip, argv[-1])))
+    assert L.run(tmp_path, "OPENMV2", "status") == 0
+    assert "readout protection  level 0: open" in capsys.readouterr().out
+    assert L.run(tmp_path, "OPENMV2", "close", confirm="310047") == 0
+    out = capsys.readouterr().out
+    assert "no longer reach this camera's flash from its next reset" in out and chip.rdp == 0xBB
 
 
 @pytest.fixture
