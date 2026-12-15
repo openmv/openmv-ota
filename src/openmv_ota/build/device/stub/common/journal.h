@@ -53,7 +53,8 @@
 #define CAUSE_BLOB                  (26)
 #define CAUSE_INSTALL               (27)
 #define CAUSE_INSTALL_VERIFY        (28)
-#define CAUSE_COUNT                 (29)
+#define CAUSE_LOCK_FLOOR            (29)
+#define CAUSE_COUNT                 (30)
 
 // Things that happened and are not one slot's fate: bit numbers.
 #define EVENT_AREA_ENCRYPTED        (0)

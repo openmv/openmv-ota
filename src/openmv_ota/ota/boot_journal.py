@@ -80,6 +80,7 @@ CAUSES = {
     26: "blob",                # a firmware blob does not hash to what the trailer names
     27: "install",             # a component did not install, or the record was not written
     28: "install-verify",      # the installed firmware does not hash through the memory map
+    29: "lock-floor",          # a locked camera's floor in the key area: below it (stub/common/lockfloor.h)
 }
 
 # Things that happened on a boot and are not one slot's fate. Bit numbers. Append only.

@@ -42,6 +42,7 @@ static const char *const cause_names[CAUSE_COUNT] = {
     [CAUSE_BLOB] = "blob",
     [CAUSE_INSTALL] = "install",
     [CAUSE_INSTALL_VERIFY] = "install-verify",
+    [CAUSE_LOCK_FLOOR] = "lock-floor",
 };
 
 static struct {

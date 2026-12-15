@@ -33,6 +33,10 @@
 #define STUB_INSTALL_START          0x70090000      // dest window
 #define STUB_INSTALL_END            0x703FF000
 #define STUB_RECORD_ADDR            0x703FF000      // the install record's sector
+// The lock floor (common/lockfloor.h): the key area's second slot (the key area is the NOR's
+// 0x7F000 sector, past the bootloader's DFU partition) -- a rollback floor a locked camera keeps
+// where its holder cannot wipe it.
+#define STUB_LOCK_FLOOR_ADDR        0x7007F100
 #define STUB_CRYPT_START            STUB_INSTALL_START  // ciphertext at rest: the install window,
 #define STUB_CRYPT_END              STUB_INSTALL_END    //   and not the record after it (mce.c)
 #define STUB_SLOT_CRYPT             1               // and the booted slot's body (verify.c, install.c)
