@@ -14,6 +14,7 @@ and a C toolchain is present.
 
 from __future__ import annotations
 
+import hashlib
 import os
 import re
 import shutil
@@ -64,6 +65,7 @@ extern int omv_ecdsa_sign(const uint8_t *, size_t, const uint8_t *, size_t, uint
                           const uint8_t *, size_t);
 extern int omv_ecdh(const uint8_t *, size_t, const uint8_t *, size_t, uint8_t *,
                     const uint8_t *, size_t);
+extern int omv_ecdsa_sha256(const uint8_t *, size_t, uint8_t *);
 
 static void phex(const char *tag, const uint8_t *b, size_t n) {
     printf("%s ", tag);
@@ -71,16 +73,19 @@ static void phex(const char *tag, const uint8_t *b, size_t n) {
     printf("\n");
 }
 
-// sign.txt rows: "P <priv> <entropy>", "S <priv> <digest> <entropy>" or "E <priv> <peer>
-// <entropy>"; each prints its result (or "P -" / "S -" / "E -" on refusal) for the Python side
-// to check with the host's own crypto.
+// sign.txt rows: "P <priv> <entropy>", "S <priv> <digest> <entropy>", "E <priv> <peer>
+// <entropy>" or "H <message>"; each prints its result (or "P -" / "S -" / "E -" on refusal) for
+// the Python side to check with the host's own crypto.
 static void sign_rows(const char *path) {
     FILE *f = fopen(path, "r");
     char op[4], a[200], b[200], c[400];
     uint8_t priv[100], dg[100], ent[200], out[65];
     while (fscanf(f, "%3s %199s", op, a) == 2) {
         size_t np = unhex(a, priv);
-        if (op[0] == 'P') {
+        if (op[0] == 'H') {
+            uint8_t h[32];
+            if (omv_ecdsa_sha256(priv, np, h)) phex("H", h, 32);
+        } else if (op[0] == 'P') {
             fscanf(f, "%399s", c);
             if (omv_ecdsa_public_key(priv, np, out, ent, unhex(c, ent))) phex("P", out, 65);
             else printf("P -\n");
@@ -199,6 +204,10 @@ def _sign_rows():
              "E %s %s %s" % ("00" * 32, peer_pub.hex(), ent),   # a bad private key
              "E %s %s %s" % (good, peer_pub.hex(), "00")]       # not enough entropy to blind
     checks += [refused] * 4
+    # SHA-256, for key_store.c's record check: the host's own
+    for msg in (b"\x00", bytes(range(97))):
+        rows.append("H %s" % msg.hex())
+        checks.append(lambda out, msg=msg: _eq(bytes.fromhex(out), hashlib.sha256(msg).digest()))
     return rows, checks
 
 
@@ -236,7 +245,7 @@ def test_ecdsa_verify_c_shim(tmp_path):
                           str(tmp_path / "sign.txt")],
                          cwd=tmp_path, capture_output=True, text=True)
     assert run.returncode == 0, run.stdout + run.stderr     # every vector matched
-    outs = [ln for ln in run.stdout.splitlines() if ln[:2] in ("P ", "S ", "E ")]
+    outs = [ln for ln in run.stdout.splitlines() if ln[:2] in ("P ", "S ", "E ", "H ")]
     assert len(outs) == len(checks)
     for line, check in zip(outs, checks, strict=True):
         check(line[2:])

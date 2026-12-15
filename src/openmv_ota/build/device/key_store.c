@@ -15,12 +15,32 @@
 //   key_store.read(offset, length)   ``length`` bytes at ``offset`` in the key area (inside it,
 //                                    else ValueError) -- the caller reads it a slot at a time.
 //                                    OSError(EIO) if a flash word there can't be read (below)
-//   key_store.seal / unseal          N6 only: AES-256-GCM under the chip's own key (see below)
+//   key_store.seal(aad, iv, plain)   N6 only: AES-256-GCM under the chip's own key (see below),
+//                                    for `provision` to seal a new record
 //   key_store.write(offset, data)    program ``data`` at ``offset`` in it. Both a multiple of
 //                                    32 bytes (one flash word on every backend), inside the area,
 //                                    and every byte there still blank -- else OSError (EINVAL,
 //                                    EEXIST) and nothing written. EIO if the flash refused, or
 //                                    if a flash word there can't be read.
+//
+//   key_store.digest(offset, length) ``(blank, sha256)`` of at most one slot of the area: whether
+//                                    every byte there is blank, and its SHA-256 (None if a flash
+//                                    word there can't be read). The record check, computed here
+//                                    so a record's private keys never pass through Python.
+//   key_store.public_key(rec, index, entropy) -> 65 bytes, 04 || X || Y
+//   key_store.sign(rec, index, digest, entropy) -> 64 bytes, R || S
+//   key_store.ecdh(rec, index, peer, entropy) -> 32 bytes
+//                                    the job done with key ``index`` of the record in the slot
+//                                    at offset ``rec`` (P-256, mbedtls through ecdsa_verify.c):
+//                                    the key is read -- and on the N6 unsealed -- into a buffer
+//                                    on the stack, used, and wiped, so it is in RAM for that one
+//                                    job only (on the STM32H743 a probe reads RAM through readout
+//                                    protection level 1). ValueError for no such key or a bad
+//                                    input, OSError EIO for an unreadable word, EACCES for a
+//                                    sealed record the chip can't open.
+//
+// What a record looks like is openmv_se/soft.py's: the jobs above read only word 0's protection
+// byte (5) and key count (6), the key words (1-5) and a sealed record's IV and tag (word 6).
 //
 // A flash word that can't be read: the H7's flash keeps ECC per 256-bit word, and a power cut
 // while one is being programmed can leave it with an error ECC can't correct. Reading it answers
@@ -42,6 +62,8 @@
 
 #define KEY_AREA_SIZE   (4096)
 #define KEY_WRITE_UNIT  (32)
+
+void omv_key_store_wipe(void *p, size_t n);
 
 #if defined(OMV_KEY_STORE_HOST_TEST)
 
@@ -258,9 +280,18 @@ static int omv_key_store_gcm(int encrypt, const uint8_t *aad, const uint8_t *iv,
     HAL_CRYP_DeInit(&h);
     memcpy(out, outw, len);
     memcpy(tag, tagw, 16);
-    memset(inw, 0, sizeof(inw));                 // the plain keys don't linger on the stack
-    memset(outw, 0, sizeof(outw));
+    omv_key_store_wipe(inw, sizeof(inw));        // the plain keys don't linger on the stack
+    omv_key_store_wipe(outw, sizeof(outw));
     return ok ? 0 : -5;
+}
+
+// Whether the 16-byte ``calc`` matches ``tag`` (``tag_len`` bytes), in constant time.
+static int omv_key_store_tag_ok(const uint8_t *calc, const uint8_t *tag, size_t tag_len) {
+    uint8_t diff = tag_len != 16;
+    for (size_t i = 0; i < 16; i++) {
+        diff |= calc[i] ^ (i < tag_len ? tag[i] : 0);
+    }
+    return !diff;
 }
 
 // NOR flash with no ECC of its own: a read always succeeds.
@@ -303,6 +334,117 @@ int omv_key_store_write(size_t offset, const uint8_t *src, size_t len) {
     return omv_key_store_program(OMV_KEY_AREA_ADDR + offset, src, len) == 0 ? 0 : -5;
 }
 
+// Zero ``n`` bytes at ``p`` through a volatile pointer: a memset of a buffer about to go out of
+// scope is a dead store the compiler may drop, and these buffers held a private key. Not static:
+// flash_crypt.c wipes the flash key with it (the H7 Plus).
+void omv_key_store_wipe(void *p, size_t n) {
+    volatile uint8_t *v = (volatile uint8_t *)p;
+    while (n--) {
+        *v++ = 0;
+    }
+}
+
+#define KEY_SLOT        (256)                    // one record
+#define KEY_MAX         (5)                      // key words in a record
+#define KEY_DESC_PROT   (5)                      // the description's protection byte...
+#define KEY_DESC_COUNT  (6)                      // ...and its key count
+#define KEY_PLAIN       (0)
+#define KEY_SEALED      (1)
+
+// ecdsa_verify.c's P-256 and SHA-256, on the firmware's mbedtls: 1 = done, 0 = refused.
+int omv_ecdsa_public_key(const uint8_t *priv, size_t priv_len, uint8_t *pub,
+                         const uint8_t *entropy, size_t entropy_len);
+int omv_ecdsa_sign(const uint8_t *priv, size_t priv_len, const uint8_t *digest, size_t digest_len,
+                   uint8_t *sig, const uint8_t *entropy, size_t entropy_len);
+int omv_ecdh(const uint8_t *priv, size_t priv_len, const uint8_t *peer, size_t peer_len,
+             uint8_t *secret, const uint8_t *entropy, size_t entropy_len);
+int omv_ecdsa_sha256(const uint8_t *msg, size_t len, uint8_t out[32]);
+
+// The SHA-256 of ``len`` bytes at ``offset`` (at most one slot) into ``out``, and in ``blank``
+// whether every one of them is blank: 0, or -22 (EINVAL: outside the area, or more than a slot)
+// or -5 (EIO: a flash word there can't be read).
+int omv_key_store_digest(size_t offset, size_t len, uint8_t out[32], int *blank) {
+    uint8_t buf[KEY_SLOT];
+    if (len > sizeof(buf)) {
+        return -22;
+    }
+    int r = omv_key_store_read(offset, buf, len);
+    if (r == 0) {
+        *blank = 1;
+        for (size_t i = 0; i < len; i++) {
+            *blank &= buf[i] == KEY_BLANK;
+        }
+        r = omv_ecdsa_sha256(buf, len, out) ? 0 : -5;
+    }
+    omv_key_store_wipe(buf, sizeof(buf));
+    return r;
+}
+
+// Key ``index`` of the record in the slot at ``rec`` into ``key``: 0, or -22 (EINVAL: not a slot,
+// or no such key in its record), -5 (EIO: a flash word there can't be read) or -13 (EACCES: a
+// sealed record the chip can't open). The caller wipes ``key``.
+static int omv_key_store_key(size_t rec, size_t index, uint8_t key[KEY_WRITE_UNIT]) {
+    uint8_t desc[KEY_WRITE_UNIT];
+    if (rec % KEY_SLOT || rec >= KEY_AREA_SIZE) {
+        return -22;
+    }
+    int r = omv_key_store_read(rec, desc, sizeof(desc));
+    if (r != 0) {
+        return r;
+    }
+    size_t n = desc[KEY_DESC_COUNT];
+    if (n == 0 || n > KEY_MAX || index >= n) {
+        return -22;
+    }
+    if (desc[KEY_DESC_PROT] == KEY_PLAIN) {
+        return omv_key_store_read(rec + (1 + index) * KEY_WRITE_UNIT, key, KEY_WRITE_UNIT);
+    }
+    #if defined(STM32N6)
+    if (desc[KEY_DESC_PROT] == KEY_SEALED) {
+        uint8_t sealed[KEY_SEAL_MAX], plain[KEY_SEAL_MAX], crypto[KEY_WRITE_UNIT], tag[16];
+        size_t len = n * KEY_WRITE_UNIT;
+        r = omv_key_store_read(rec + KEY_WRITE_UNIT, sealed, len);
+        if (r == 0) {
+            r = omv_key_store_read(rec + 6 * KEY_WRITE_UNIT, crypto, sizeof(crypto));
+        }
+        if (r == 0) {
+            r = omv_key_store_gcm(0, desc, crypto, sealed, len, plain, tag);
+        }
+        if (r == 0 && !omv_key_store_tag_ok(tag, crypto + 16, 16)) {
+            r = -13;
+        }
+        if (r == 0) {
+            memcpy(key, plain + index * KEY_WRITE_UNIT, KEY_WRITE_UNIT);
+        }
+        omv_key_store_wipe(plain, sizeof(plain));
+        return r;
+    }
+    #endif
+    return -22;
+}
+
+#define KEY_JOB_PUBLIC  (0)
+#define KEY_JOB_SIGN    (1)
+#define KEY_JOB_ECDH    (2)
+
+// One job (KEY_JOB_*) for key ``index`` of the record at ``rec``, the key in RAM for it alone:
+// ``in`` is the digest to sign or the peer's point, ``out`` the public key (65 bytes), the
+// signature (64) or the secret (32). 0, or -22 (EINVAL: no such key, or mbedtls refused the key
+// or the input), -5 or -13 as omv_key_store_key.
+int omv_key_store_job(int job, size_t rec, size_t index, const uint8_t *in, size_t in_len,
+                      uint8_t *out, const uint8_t *entropy, size_t entropy_len) {
+    uint8_t key[KEY_WRITE_UNIT];
+    int r = omv_key_store_key(rec, index, key);
+    if (r == 0) {
+        int ok = job == KEY_JOB_PUBLIC ? omv_ecdsa_public_key(key, sizeof(key), out, entropy, entropy_len)
+               : job == KEY_JOB_SIGN ? omv_ecdsa_sign(key, sizeof(key), in, in_len, out, entropy, entropy_len)
+               : omv_ecdh(key, sizeof(key), in, in_len, out, entropy, entropy_len);
+        r = ok ? 0 : -22;
+    }
+    omv_key_store_wipe(key, sizeof(key));
+    return r;
+}
+
 #ifndef OMV_KEY_STORE_HOST_TEST   // MicroPython binding (compiled in the firmware)
 
 #include "py/runtime.h"
@@ -338,45 +480,85 @@ static mp_obj_t mod_key_store_read(mp_obj_t offset_in, mp_obj_t length_in) {
 static MP_DEFINE_CONST_FUN_OBJ_2(key_store_read_obj, mod_key_store_read);
 
 #if defined(STM32N6)
-// key_store.seal(aad, iv, plain) -> ciphertext || tag; key_store.unseal(aad, iv, ct, tag) ->
-// plain. ``aad``: the record's 32-byte description; ``iv``: 12 bytes; at most five key words.
-// OSError EACCES if the chip's hardware key isn't valid, or (unseal) the tag doesn't match.
-static mp_obj_t mod_key_store_gcm(size_t n_args, const mp_obj_t *args) {
-    int encrypt = n_args == 3;
-    mp_buffer_info_t aad, iv, in, tag;
-    mp_get_buffer_raise(args[0], &aad, MP_BUFFER_READ);
-    mp_get_buffer_raise(args[1], &iv, MP_BUFFER_READ);
-    mp_get_buffer_raise(args[2], &in, MP_BUFFER_READ);
+// key_store.seal(aad, iv, plain) -> ciphertext || tag. ``aad``: the record's 32-byte description;
+// ``iv``: 12 bytes; at most five key words. OSError EACCES if the chip's hardware key isn't
+// valid. Nothing unseals a record for Python: its jobs (below) open it where they use it.
+static mp_obj_t mod_key_store_seal(mp_obj_t aad_in, mp_obj_t iv_in, mp_obj_t plain_in) {
+    mp_buffer_info_t aad, iv, in;
+    mp_get_buffer_raise(aad_in, &aad, MP_BUFFER_READ);
+    mp_get_buffer_raise(iv_in, &iv, MP_BUFFER_READ);
+    mp_get_buffer_raise(plain_in, &in, MP_BUFFER_READ);
     if (aad.len != KEY_WRITE_UNIT || iv.len != 12 || in.len == 0 || in.len > KEY_SEAL_MAX ||
         in.len % KEY_WRITE_UNIT) {
         mp_raise_ValueError(MP_ERROR_TEXT("bad seal input"));
     }
-    uint8_t out[KEY_SEAL_MAX + 16], calc[16];
-    int r = omv_key_store_gcm(encrypt, aad.buf, iv.buf, in.buf, in.len, out, calc);
-    if (r == 0 && !encrypt) {
-        mp_get_buffer_raise(args[3], &tag, MP_BUFFER_READ);
-        uint8_t diff = tag.len != 16;            // constant time over the 16 bytes
-        for (size_t i = 0; i < 16; i++) {
-            diff |= calc[i] ^ (i < tag.len ? ((const uint8_t *)tag.buf)[i] : 0);
-        }
-        if (diff) {
-            memset(out, 0, sizeof(out));
-            r = -13;
-        }
-    }
+    uint8_t out[KEY_SEAL_MAX + 16];
+    int r = omv_key_store_gcm(1, aad.buf, iv.buf, in.buf, in.len, out, out + in.len);
     if (r != 0) {
         mp_raise_OSError(-r);
     }
-    if (encrypt) {
-        memcpy(out + in.len, calc, 16);
+    return mp_obj_new_bytes(out, in.len + 16);
+}
+static MP_DEFINE_CONST_FUN_OBJ_3(key_store_seal_obj, mod_key_store_seal);
+#endif
+
+static void key_store_raise(int r) {
+    if (r == -22) {
+        mp_raise_ValueError(MP_ERROR_TEXT("no such key, or a bad input"));
     }
-    mp_obj_t o = mp_obj_new_bytes(out, in.len + (encrypt ? 16 : 0));
-    memset(out, 0, sizeof(out));
+    mp_raise_OSError(-r);
+}
+
+// key_store.digest(offset, length) -> (blank, sha256 or None)
+static mp_obj_t mod_key_store_digest(mp_obj_t offset_in, mp_obj_t length_in) {
+    mp_int_t offset = mp_obj_get_int(offset_in);
+    mp_int_t length = mp_obj_get_int(length_in);
+    uint8_t sha[32];
+    int blank = 0;
+    int r = offset < 0 || length < 0 ? -22 : omv_key_store_digest((size_t)offset, (size_t)length, sha, &blank);
+    if (r == -22) {
+        key_store_raise(r);
+    }
+    mp_obj_t t[2] = { mp_obj_new_bool(r == 0 && blank),
+                      r == 0 ? mp_obj_new_bytes(sha, sizeof(sha)) : mp_const_none };
+    return mp_obj_new_tuple(2, t);
+}
+static MP_DEFINE_CONST_FUN_OBJ_2(key_store_digest_obj, mod_key_store_digest);
+
+// The three jobs: (rec, index, [digest | peer,] entropy) -> bytes
+static mp_obj_t key_store_job(int job, size_t n_args, const mp_obj_t *args, size_t out_len) {
+    mp_buffer_info_t in = { 0 }, ent;
+    if (n_args == 4) {
+        mp_get_buffer_raise(args[2], &in, MP_BUFFER_READ);
+    }
+    mp_get_buffer_raise(args[n_args - 1], &ent, MP_BUFFER_READ);
+    mp_int_t rec = mp_obj_get_int(args[0]), index = mp_obj_get_int(args[1]);
+    uint8_t out[65];
+    int r = rec < 0 || index < 0 ? -22 :
+            omv_key_store_job(job, (size_t)rec, (size_t)index, (const uint8_t *)in.buf, in.len, out,
+                              (const uint8_t *)ent.buf, ent.len);
+    if (r != 0) {
+        key_store_raise(r);
+    }
+    mp_obj_t o = mp_obj_new_bytes(out, out_len);
+    omv_key_store_wipe(out, sizeof(out));        // an ECDH secret, as long as Python lets it
     return o;
 }
-static MP_DEFINE_CONST_FUN_OBJ_VAR_BETWEEN(key_store_seal_obj, 3, 3, mod_key_store_gcm);
-static MP_DEFINE_CONST_FUN_OBJ_VAR_BETWEEN(key_store_unseal_obj, 4, 4, mod_key_store_gcm);
-#endif
+
+static mp_obj_t mod_key_store_public_key(size_t n_args, const mp_obj_t *args) {
+    return key_store_job(KEY_JOB_PUBLIC, n_args, args, 65);
+}
+static MP_DEFINE_CONST_FUN_OBJ_VAR_BETWEEN(key_store_public_key_obj, 3, 3, mod_key_store_public_key);
+
+static mp_obj_t mod_key_store_sign(size_t n_args, const mp_obj_t *args) {
+    return key_store_job(KEY_JOB_SIGN, n_args, args, 64);
+}
+static MP_DEFINE_CONST_FUN_OBJ_VAR_BETWEEN(key_store_sign_obj, 4, 4, mod_key_store_sign);
+
+static mp_obj_t mod_key_store_ecdh(size_t n_args, const mp_obj_t *args) {
+    return key_store_job(KEY_JOB_ECDH, n_args, args, 32);
+}
+static MP_DEFINE_CONST_FUN_OBJ_VAR_BETWEEN(key_store_ecdh_obj, 4, 4, mod_key_store_ecdh);
 
 static const mp_rom_map_elem_t key_store_globals_table[] = {
     { MP_ROM_QSTR(MP_QSTR___name__), MP_ROM_QSTR(MP_QSTR_key_store) },
@@ -384,9 +566,12 @@ static const mp_rom_map_elem_t key_store_globals_table[] = {
     { MP_ROM_QSTR(MP_QSTR_BLANK),    MP_ROM_INT(KEY_BLANK) },
     { MP_ROM_QSTR(MP_QSTR_read),     MP_ROM_PTR(&key_store_read_obj) },
     { MP_ROM_QSTR(MP_QSTR_write),    MP_ROM_PTR(&key_store_write_obj) },
+    { MP_ROM_QSTR(MP_QSTR_digest),   MP_ROM_PTR(&key_store_digest_obj) },
+    { MP_ROM_QSTR(MP_QSTR_public_key), MP_ROM_PTR(&key_store_public_key_obj) },
+    { MP_ROM_QSTR(MP_QSTR_sign),     MP_ROM_PTR(&key_store_sign_obj) },
+    { MP_ROM_QSTR(MP_QSTR_ecdh),     MP_ROM_PTR(&key_store_ecdh_obj) },
     #if defined(STM32N6)
     { MP_ROM_QSTR(MP_QSTR_seal),     MP_ROM_PTR(&key_store_seal_obj) },
-    { MP_ROM_QSTR(MP_QSTR_unseal),   MP_ROM_PTR(&key_store_unseal_obj) },
     #endif
 };
 static MP_DEFINE_CONST_DICT(key_store_globals, key_store_globals_table);

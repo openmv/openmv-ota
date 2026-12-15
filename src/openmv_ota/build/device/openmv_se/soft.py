@@ -6,7 +6,8 @@ of its boot partition (``key_store``). They are made once, at a desk -- by ``fla
 registration, through :meth:`SecureElement.provision` -- from the hardware RNG, and never
 rewritten: firmware and romfs updates don't touch the boot partition. Opening only reads; a camera
 in the field either has its keys or fails, and never makes new ones on its own. All
-elliptic-curve work is mbedtls's, through ``ecdsa_verify``.
+elliptic-curve work is mbedtls's: with the camera's keys through ``key_store`` (below), and
+``ecdsa_verify`` checks a new key at ``provision``.
 
 THE KEY AREA is 4 KB: sixteen 256-byte slots. The lowest two are not this module's: on a board
 whose firmware keys its flash cipher itself (the AE3) the lowest holds the camera's flash key
@@ -27,6 +28,14 @@ are SEALED -- encrypted with AES-256-GCM under the chip's own hardware key (``ke
 the DHUK in SAES), with the description as authenticated data -- so the NOR opens nothing on its
 own or on another chip. Everywhere else the key area is inside the chip and the keys are plain.
     word 7   check: SHA-256 of words 0-6 exactly as stored -- WRITTEN LAST, it commits the record
+
+THE PRIVATE KEYS NEVER PASS THROUGH PYTHON once they are written. The record check is hashed where
+the record lies (``key_store.digest``), and each job -- the public halves, a signature, an ECDH --
+is ``key_store``'s, by the record's offset and the key's index in it: the C module reads the key
+(and on the N6 unseals it) into a buffer on its stack, does the job and wipes it. So a key is in
+RAM for one job and nowhere else, where Python's heap would have kept a copy for as long as it
+liked: on the H7 Plus and the Pure Thermal, readout protection keeps a probe off the flash but
+not off the RAM. Only ``provision`` holds new keys, once, at a desk.
 
 Words that hold nothing are never programmed (an H7 flash word can be programmed once), and the
 check covers whatever the memory reads there. Opening a slot, by its check word:
@@ -97,70 +106,48 @@ class NotProvisioned(OSError):
     """The camera has no keys: it was never provisioned, or its key area was wiped."""
 
 
-def _words(off):
-    """The slot at ``off`` as its eight words, None for a word the flash can't read: on the H7, a
-    flash word a power cut left with an error its ECC can't correct reads as EIO."""
-    try:
-        slot = key_store.read(off, _SLOT)
-        return [slot[i:i + _WORD] for i in range(0, _SLOT, _WORD)]
-    except OSError:
-        words = []
-        for i in range(0, _SLOT, _WORD):
-            try:
-                words.append(key_store.read(off + i, _WORD))
-            except OSError:
-                words.append(None)
-        return words
-
-
 def _scan():
-    """The newest complete record and the offset of the next blank slot (None if full). Raises
-    if the newest record that wasn't cut off before its check is damaged -- or can't be read."""
+    """The offset of the newest complete record and of the next blank slot (None for either if
+    there is none). Raises if the newest record that wasn't cut off before its check is damaged
+    -- or can't be read: on the H7, a flash word a power cut left with an error its ECC can't
+    correct reads as EIO, and its hash (``key_store.digest``) as None."""
     blank = bytes([key_store.BLANK]) * _WORD
     newest = free = None
     damaged = False
     for i in range(key_store.SIZE // _SLOT - 2):       # top down: the order they're written in;
         #                                                the lowest two: the flash key, the lock floor
         off = key_store.SIZE - (i + 1) * _SLOT
-        words = _words(off)
-        if all(w == blank for w in words):
+        empty, digest = key_store.digest(off, 7 * _WORD)
+        try:
+            check = key_store.read(off + 7 * _WORD, _WORD)
+        except OSError:
+            check = None
+        if empty and check == blank:
             free = off                                 # written in order: nothing past here
             break
-        check = words[7]
         if check == blank:
             continue                                   # cut off before its check: never used
-        damaged = None in words                        # an unreadable check, or keys under it
+        damaged = check is None or digest is None or check != digest
         if not damaged:
-            slot = b"".join(words)
-            damaged = check != hashlib.sha256(slot[:7 * _WORD]).digest()
-        if not damaged:
-            newest = slot
+            newest = off
     if damaged:
         raise OSError("key store: the camera's newest key record is damaged; re-provision it "
                       "at a desk")
     return newest, free
 
 
-def _keys(rec):
-    """The record's keys by type, checked to be a record this firmware understands, and
-    unsealed by the chip if it was sealed."""
-    desc = rec[:_WORD]
+def _types(off):
+    """The record at ``off``: each key's index in it by type, checked to be a record this firmware
+    understands (a sealed one only where the chip seals). Reads its description only."""
+    desc = key_store.read(off, _WORD)
     n = desc[6]
     types = desc[8:8 + n]
-    sealed = desc[5] == _SEALED and hasattr(key_store, "unseal")
+    sealed = desc[5] == _SEALED and hasattr(key_store, "seal")
     if (desc[:4] != _MAGIC or desc[4] != _VERSION or not (desc[5] == _PLAIN or sealed)
             or not 0 < n <= _KEYS or len(set(types)) != n
             or any(t not in (_IDENTITY, _EXCHANGE) for t in types)):
         raise OSError("key store: the camera's key record is from newer firmware")
-    keys = rec[_WORD:(1 + n) * _WORD]
-    if sealed:
-        crypto = rec[6 * _WORD:7 * _WORD]
-        try:
-            keys = key_store.unseal(desc, crypto[:12], keys, crypto[16:])
-        except OSError:
-            raise OSError("key store: the chip can't unseal the camera's keys (its hardware key "
-                          "is unavailable or changed); re-provision it at a desk") from None
-    return {t: keys[i * _WORD:(i + 1) * _WORD] for i, t in enumerate(types)}
+    return {t: i for i, t in enumerate(types)}, sealed
 
 
 class SecureElement:
@@ -169,13 +156,14 @@ class SecureElement:
     interface."""
 
     def __init__(self):
-        rec, _ = _scan()
-        if rec is None:
+        off, _ = _scan()
+        if off is None:
             raise NotProvisioned("key store: this camera has no keys; provision it")
-        keys = _keys(rec)
-        self._id = keys.get(_IDENTITY)
-        self._kx = keys.get(_EXCHANGE)
+        self._off = off
+        self._index, sealed = _types(off)
         self._pub = self._kx_pub = None
+        if sealed:                  # one that won't open fails here, as it always has
+            self.public_key() if _IDENTITY in self._index else self.ecdh_public_key()
 
     @classmethod
     def provision(cls):
@@ -210,7 +198,7 @@ class SecureElement:
     def public_key(self):
         """The identity key's public half: 65 bytes, ``04 || X || Y``."""
         if self._pub is None:
-            self._pub = ecdsa_verify.public_key(self._key(self._id), os.urandom(_ENTROPY))
+            self._pub = self._job(key_store.public_key, _IDENTITY)
         return self._pub
 
     def certificate(self):
@@ -221,7 +209,7 @@ class SecureElement:
         """An ECDSA P-256 signature, DER-encoded, over the 32-byte SHA-256 ``digest``."""
         if len(digest) != 32:
             raise ValueError("digest must be 32 bytes")
-        return _der_sig(ecdsa_verify.sign(self._key(self._id), digest, os.urandom(_ENTROPY)))
+        return _der_sig(self._job(key_store.sign, _IDENTITY, digest))
 
     def random(self, n):
         """``n`` random bytes from the hardware RNG."""
@@ -230,16 +218,23 @@ class SecureElement:
     def ecdh_public_key(self):
         """The exchange key's public half: 65 bytes, ``04 || X || Y``."""
         if self._kx_pub is None:
-            self._kx_pub = ecdsa_verify.public_key(self._key(self._kx), os.urandom(_ENTROPY))
+            self._kx_pub = self._job(key_store.public_key, _EXCHANGE)
         return self._kx_pub
 
     def ecdh(self, peer):
         """The 32-byte ECDH secret of the exchange key and ``peer`` (65 bytes, ``04 || X || Y``)."""
-        return ecdsa_verify.ecdh(self._key(self._kx), peer, os.urandom(_ENTROPY))
+        return self._job(key_store.ecdh, _EXCHANGE, peer)
 
-    @staticmethod
-    def _key(key):
-        """One key, one job: a record without a key of the type asked for has none to lend."""
-        if key is None:
+    def _job(self, job, kind, *args):
+        """``job`` (a ``key_store`` function) with the record's key of type ``kind``, done where
+        the key lies. A record without a key of that type has none to lend."""
+        index = self._index.get(kind)
+        if index is None:
             raise OSError("key store: the camera's record has no key for that job")
-        return key
+        try:
+            return job(self._off, index, *args, os.urandom(_ENTROPY))
+        except OSError as e:
+            if e.args and e.args[0] == 13:      # EACCES: a sealed record the chip won't open
+                raise OSError("key store: the chip can't unseal the camera's keys (its hardware "
+                              "key is unavailable or changed); re-provision it at a desk") from None
+            raise

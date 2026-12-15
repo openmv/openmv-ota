@@ -12,7 +12,8 @@
 //   ecdsa_verify.public_key(priv, entropy) -> 65 bytes, 04 || X || Y   (P-256)
 //   ecdsa_verify.sign(priv, digest, entropy) -> 64 bytes, R || S        (P-256)
 //   ecdsa_verify.ecdh(priv, peer, entropy) -> 32 bytes, the shared secret (P-256)
-//     the camera's own keys, on a board with no secure element (see openmv_ota.se)
+//     for keys a caller holds; the camera's own keys, on a board with no secure element, are
+//     used through key_store (key_store.c), which calls these from C so they never reach Python
 //
 // It reuses the firmware's already-compiled mbedtls (ECDSA + the NIST P-curves +
 // SHA-256/384/512 -- the same primitives TLS uses), so there is no bespoke crypto.
@@ -204,6 +205,13 @@ int omv_ecdh(const uint8_t *priv, size_t priv_len, const uint8_t *peer, size_t p
     mbedtls_ecp_point_free(&P);
     mbedtls_ecp_group_free(&grp);
     return ok;
+}
+
+// SHA-256 of ``len`` bytes of ``msg`` into ``out``: 1 = done. For key_store.c, which checks a key
+// record's hash where the record lies, so its private keys never pass through Python.
+int omv_ecdsa_sha256(const uint8_t *msg, size_t len, uint8_t out[32]) {
+    const mbedtls_md_info_t *md = mbedtls_md_info_from_type(MBEDTLS_MD_SHA256);
+    return md != NULL && mbedtls_md(md, msg, len, out) == 0;
 }
 
 #ifndef OMV_ECDSA_VERIFY_HOST_TEST   // MicroPython binding (compiled in the firmware)

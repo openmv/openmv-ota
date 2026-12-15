@@ -371,6 +371,25 @@ rather than crashing the camera, and counts like any other cut-off write: before
 the slot is skipped and the keys are made in the next one; in the check word, or under a check
 that can't be verified, the record is damaged.
 
+### In RAM for one job only
+
+The private keys never pass through Python once they are written. The camera opens a record by
+its description and its check word; the check itself is hashed where the record lies. Each job
+with a key -- its public half, a signature, an ECDH -- is done by the key store's C module, given
+the record and the key's place in it: the module reads the key (on the N6, unseals it) into a
+buffer on its stack, does the job and wipes the buffer before it returns. Python's heap keeps
+what it held until the memory is used again, so a key there would stay in RAM for as long as
+the camera ran.
+
+That matters where a probe can still read RAM on a locked camera. Readout protection level 1,
+the H7 Plus's and the Pure Thermal's lock, keeps a debug probe off the flash but not off the RAM
+of a running camera. There a probe now finds a key only if it reads RAM during the job.
+
+Still in RAM for longer: the ECDH secret a job returns, and what is derived from it (a
+lockbox's key, the [sealing](#sealing-data-for-this-camera) secret once an app has sealed or
+opened a blob), which Python holds as it holds any other bytes. `provision` holds the new keys,
+once, at a desk.
+
 ## Sealed keys on the N6
 
 The N6 has no internal flash. Its key area is in the external NOR it boots from, and that chip
@@ -386,7 +405,8 @@ it on another N6.
 - The DHUK depends on the chip's hide level (HDPL) and security state. The firmware always
   uses it as it runs: secure, privileged, at HDPL 1. A firmware that ran at another level would
   derive another key and could not unseal the record.
-- A record that can't be unsealed is an error, like a damaged one.
+- A record that can't be unsealed is an error, like a damaged one. It is unsealed inside each
+  job with a key, and checked once when the camera opens it.
 
 ## Sealing data for this camera
 
@@ -439,6 +459,7 @@ refused.
 | Copying the keys to another camera | not possible | possible until lockdown | the sealed keys open on this chip only |
 | Code running on the camera using the keys | possible | possible | possible |
 | Code running on the camera reading the keys | not possible | possible | possible |
+| A debug probe reading the camera's RAM as it runs | the key is never in RAM | the key is there during one job only | the key is there during one job only |
 | Opening data the camera sealed, on another camera or a PC | not possible | possible until lockdown | not possible |
 
 Code on the camera is trusted: anything running there can ask for a signature. Hiding keys
