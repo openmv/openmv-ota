@@ -592,6 +592,22 @@ from there on, so it does not run as the bootloader or the stub. The write blank
 and a closed stub boots nothing it cannot verify, so a provisioned camera's app does not start
 again until `flash factory` writes it one.
 
+The H7 Plus and the Pure Thermal (STM32H743) have no boot ROM that checks anything and no fuse
+for a key. Their gate is readout protection (`stub/ports/stm32/secure_gate.c`): closed at any
+RDP level but 0 (0xAA in `FLASH_OPTSR_CUR` bits 15:8), which `flash lockdown --step close` sets
+to level 1. Level 1 is an option byte: the debug port and the ROM's DFU no longer reach the
+flash, to read it or to write it, and going back to level 0 erases the whole flash. That keeps
+the bootloader the project's only because the bootloader keeps itself: its DFU partition is
+read-only and ends at the camera's keys. The stock bootloader writes any stub over DFU and jumps
+to it, so a stub that read the keys out would run on a locked chip; the one `build firmware`
+makes there checks the stub as the N6's does (`STUB_BOOT_MAGIC_ADDR` in the boards'
+`stub_config.h`, where their bootloader listens), and on a closed chip gives out nothing over
+DFU. The stub reads the same option byte, and on a closed chip boots only a slot it verified.
+`close` refuses a camera whose bootloader is not the project's (the camera hashes as many bytes
+of its flash as the project's bootloader has), and `--step open` takes level 1 back from the
+ROM's DFU: dfu-util's read-unprotect, then a read of the flash's first bytes, which the ROM
+gives only on an open chip and which must come back erased.
+
 ### The firmware refuses the REPL and script injection
 
 Secure boot decides what a camera boots. It says nothing about what the firmware, once booted,
@@ -610,9 +626,13 @@ fuses), under the linker's `--wrap` of four of the firmware's symbols:
 - `omv_protocol_init_default`, which registers the firmware's default channels: the wrapper lets
   it, then registers over the stdin channel's slot a copy with `write`, `ioctl` and `exec`
   cleared and the write flag off. `omv_protocol_register_channel`, for a channel the firmware or
-  the app adds later: the same copy, from a fixed pool of `OMV_PROTOCOL_CHANNEL_MAX` descriptors
-  (the registry's own size; a full pool refuses the channel). The transport channel, which the
-  protocol itself reads and writes through, is passed through whole. A host's reads (the frame
+  the app adds later: the same copy, from a fixed pool of eight (`OMV_OTA_LOCKDOWN_CHANNELS`; a
+  full pool refuses the channel). A channel with nothing to strip (stdout) is registered as it
+  is, and one registered again (`protocol.init` registers the default channels a second time)
+  shares the copy it already has: the firmware's own channels take three copies, and the pool
+  costs ~700 bytes of RAM, where one copy per registry slot (32) overflowed the H7 Plus's SRAM1
+  by 1.3 KB. The transport channel, which the protocol itself reads and writes through, is
+  passed through whole. A host's reads (the frame
   buffer, stdout, channel lists and statistics) answer; its writes and ioctls get
   `STATUS_INVALID`. `SYS_RESET` and `SYS_BOOT` are system commands the parser handles itself
   and are left alone: a reset starts the app over, and the bootloader a closed chip boots into
@@ -625,7 +645,7 @@ frozen `boot.py` runs the app from `/rom`), and everything the cloud SDK does ov
 "Locked" is `port_secure_closed()`, a read beside the stub's gate in each port's `secure_gate.c`:
 the N6's fuse word 18, bits 3:0 (the life cycle, which `flash lockdown --step close` burns), the
 RT1062's SEC_CONFIG[1], the AE3's SE life cycle past DM, each failing closed when it cannot be
-read. Not `port_secure_boot()`, which the stub's gate also takes on the key hash alone: with the
+read, and the STM32H743's readout protection at any level but 0. Not `port_secure_boot()`, which the stub's gate also takes on the key hash alone: with the
 hash burned and the ROM still open, whoever holds the camera reflashes it with firmware of their
 own, so a lockdown there protects nothing, and `flash lockdown` has its `close` step still to run
 over the REPL. So `close` is the last command a camera takes over its REPL, and `--step status`

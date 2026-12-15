@@ -91,8 +91,9 @@ def check(tmp_path_factory):
     return _check_with(tmp_path_factory.mktemp("bootcheck"), PRODUCT_ID)
 
 
-def _sealed(code=b"\x00\xbf" * 600, *, signer=None, stub_version=1, product_id=PRODUCT_ID):
+def _sealed(code=b"\x00\xbf" * 600, *, signer=None, stub_version=None, product_id=PRODUCT_ID):
     signer = signer or _Signer()
+    stub_version = stub_mod.stub_version() if stub_version is None else stub_version
     return F.seal(code, SECTOR, stub_version=stub_version, product_id=product_id,
                   certificate=signer.certificate, signer=signer)
 
@@ -190,10 +191,71 @@ def test_the_layout_matches_the_python_footer():
     assert F.SIGNED_SIZE == 224 and F._CRC_OFFSET == 288
 
 
-def test_the_n6_stub_config_names_the_bootloaders_dfu_request():
+def test_the_stub_configs_name_their_bootloaders_dfu_request():
     assert stub_mod.boot_magic("OPENMV_N6") == (0x3401FFFC, 0xB00710AD)
-    assert stub_mod.boot_magic("OPENMV4P") is None              # no check on this bootloader
+    assert stub_mod.boot_magic("OPENMV4P") == (0x2001FFFC, 0xB00710AD)
+    assert stub_mod.boot_magic("OPENMVPT") == (0x2001FFFC, 0xB00710AD)
+    assert stub_mod.boot_magic("ARDUINO_GIGA") is None          # Arduino's bootloader: no check
     assert stub_mod.boot_magic("NO_SUCH_BOARD") is None
+
+
+# The H743's gate (stub/ports/stm32/secure_gate.c), on the host: readout protection, read from
+# the option status register, which here is a host variable.
+_H7_HAL_H = r"""
+#include <stdint.h>
+#define STM32H7
+typedef struct { volatile uint32_t OPTSR_CUR; } FLASH_TypeDef;
+extern FLASH_TypeDef host_flash;
+#define FLASH (&host_flash)
+#define FLASH_OPTSR_RDP_Pos (8U)
+#define FLASH_OPTSR_RDP_Msk (0xFFUL << FLASH_OPTSR_RDP_Pos)
+"""
+
+_H7_HARNESS_C = r"""
+#include <stdio.h>
+#include <stdlib.h>
+#include "stub.h"
+#include "port.h"
+#include "h7_hal.h"
+
+FLASH_TypeDef host_flash;
+// <OPTSR_CUR> -> "<closed> <secure boot>"
+int main(int argc, char **argv) {
+    if (argc != 2) return 2;
+    host_flash.OPTSR_CUR = (uint32_t) strtoul(argv[1], NULL, 0);
+    port_boot_note();
+    port_debug_open();
+    printf("%d %d\n", port_secure_closed(), port_secure_boot());
+    return 0;
+}
+"""
+
+
+@pytest.fixture(scope="module")
+def h7_gate(tmp_path_factory):
+    d = tmp_path_factory.mktemp("h7gate")
+    (d / "stub_config.h").write_text(_CONFIG_H + "#define STUB_SECURE_BOOT_FUSES 1\n")
+    (d / "stub_keys.h").write_text(stub_mod.stub_keys_header(trust.root_keys(), PRODUCT_ID, 3))
+    (d / "h7_hal.h").write_text(_H7_HAL_H)
+    (d / "harness.c").write_text(_H7_HARNESS_C)
+    exe = d / "gate"
+    subprocess.run(["gcc", "-O1", "-Wall", "-Werror", "-I", str(d), "-I", str(COMMON),
+                    "-DSTM32_HAL_H=\"h7_hal.h\"", str(d / "harness.c"),
+                    str(stub_mod.STUB_DIR / "ports" / "stm32" / "secure_gate.c"), "-o", str(exe)],
+                   check=True)
+    return lambda optsr: subprocess.run([str(exe), str(optsr)], check=True, capture_output=True,
+                                        text=True).stdout.split()
+
+
+@pytest.mark.parametrize("optsr, closed", [
+    (0x0B86AAF0, "0"),      # level 0 (the Portenta's factory word, as read off the bench)
+    (0x0B86BBF0, "1"),      # level 1, as `flash lockdown --step close` sets it
+    (0x0B8600F0, "1"),      # ...or any other value but 0xAA and 0xCC
+    (0x0B86CCF0, "1"),      # level 2
+    (0xFFFFAAFF, "0"),      # the rest of the word is not the gate
+])
+def test_the_h7_gate_is_readout_protection(h7_gate, optsr, closed):
+    assert h7_gate(optsr) == [closed, closed]
 
 
 # A DFU upload, on the host: the harness is the bootloader's own answer and the gate.
@@ -344,6 +406,17 @@ def test_the_rt_bootloader_runs_a_sealed_stub_whose_vectors_the_hash_covers(sbl)
     sector[0x2004] ^= 1                                            # a changed entry point
     assert sbl.app(bytes(sector)) == "stay"
     assert sbl.app(_sealed(code, signer=_Signer(root_priv=keys.generate_private_key(trust.SPEC)))) == "stay"
+
+
+def test_a_bootloader_built_now_runs_no_stub_from_before_the_h7_gate(sbl):
+    """Version-1 stubs sealed for the H7 Plus treat every chip as open and boot whatever DFU
+    wrote: on a chip locked since, a firmware of the holder's that reads the keys out. A
+    bootloader that checks the stub is built with STUB_VERSION as its floor (2 and up), so it
+    runs none, sealed by the project's own factory key or not."""
+    code = b"\x00\xbf" * 0x1100
+    assert stub_mod.stub_version() >= 2
+    assert sbl.app(_sealed(code, stub_version=1)) == "stay"
+    assert sbl.app(_sealed(code)) == "run"
 
 
 def test_the_rt_bootloader_runs_anything_on_an_open_chip(sbl):
@@ -512,3 +585,35 @@ def test_the_ae3_bootloader_serving_dfu_asks_with_the_services_it_has(alif_gate,
 ])
 def test_the_ae3_stub_reads_the_note(alif_gate, note, secure):
     assert alif_gate("stub", note) == [secure]
+
+
+def _gnu_make_4() -> bool:
+    """GNU make 4 or later: what reads ``--eval`` (macOS ships 3.81, which does not)."""
+    if not shutil.which("make"):
+        return False
+    first = subprocess.run(["make", "--version"], capture_output=True, text=True).stdout.split("\n")[0]
+    words = first.split()
+    return first.startswith("GNU Make") and words[-1].split(".")[0].isdigit() \
+        and int(words[-1].split(".")[0]) >= 4
+
+
+@pytest.mark.skipif(not _gnu_make_4(), reason="needs GNU make 4 to read the stub's Makefile")
+@pytest.mark.parametrize("board, gate", [
+    ("OPENMV4P", "ports/stm32/secure_gate.c"),
+    ("OPENMVPT", "ports/stm32/secure_gate.c"),
+    ("OPENMV_N6", "ports/stm32/secure_gate.c"),
+    ("OPENMV_RT1060", "ports/mimxrt/secure_gate.c"),
+    ("ARDUINO_GIGA", ""),                   # Arduino's bootloader: no check, no gate, no lockdown
+])
+def test_the_stub_makefile_gives_each_board_its_gate(board, gate, tmp_path):
+    """What the stub's make decides, asked of the Makefile itself: the bootloader's check, the
+    stub and the firmware's lockdown read the board's gate, and the lockdown applies where there
+    is one. (A board.mk once set the H7 Plus's flag with a comment after it on the same line:
+    make keeps the spaces before the comment, the flag read as unset, and the H7 Plus built
+    with no gate at all.)"""
+    out = subprocess.run(
+        ["make", "-s", "-C", str(stub_mod.STUB_DIR), "BOARD=%s" % board, "OMV_DIR=%s" % tmp_path,
+         "KEYS_DIR=%s" % tmp_path, "BUILD=%s" % (tmp_path / "build"),
+         "--eval=show-gate: ; @echo '[$(LOCKDOWN_APPLIES)] [$(BOOT_VERIFY_PORT_SRC)]'", "show-gate"],
+        check=True, capture_output=True, text=True).stdout.strip().splitlines()[-1]
+    assert out == "[%s] [%s]" % ("1" if gate else "", gate)

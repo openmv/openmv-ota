@@ -1,5 +1,5 @@
 /*
- * OpenMV boot stub -- the STM32N6's secure boot gate.
+ * OpenMV boot stub -- the STM32N6's and the STM32H743's secure boot gates.
  *
  * Shared by the stub (port.h) and the bootloader's check of the stub (common/boot_verify.c),
  * so the two never disagree on whether a chip is closed: a secure boot key is in the fuses
@@ -15,6 +15,9 @@
  * open N6, read on the bench 2026-12-07, none of the nine is reload-locked.)
  *
  * Through BSEC's secure alias: this file is built -mcmse, as the bootloader and the firmware.
+ *
+ * The H743 (the H7 Plus, the Pure Thermal) has no secure boot key in a fuse: its gate is
+ * readout protection, at the end of this file.
  */
 #include STM32_HAL_H
 #include "stub.h"
@@ -92,4 +95,28 @@ bool port_secure_boot(void) {
     }
     return false;
 }
+#endif
+
+#if defined(STM32H7)
+// The STM32H743's gate is readout protection (RDP, FLASH_OPTSR_CUR bits 15:8): 0xAA is level
+// 0, open; anything else -- level 1, which `flash lockdown --step close` sets, or level 2 -- is
+// closed. Nothing in the chip checks the bootloader, so what keeps a closed chip's bootloader
+// the project's is that at level 1 neither the debug port nor the ROM's DFU reaches the flash,
+// and the bootloader's DFU table keeps its own sector read-only. An option byte, not a fuse:
+// level 1 goes back to 0 only by a mass erase of the flash, the camera's keys with it.
+void port_boot_note(void) {         // no ROM verdict to keep: the ROM checks nothing
+}
+
+void port_debug_open(void) {        // at level 1 the debug port reaches no flash: nothing opens
+}
+
+#if !defined(STUB_SECURE_BOOT_FORCE)
+bool port_secure_closed(void) {
+    return ((FLASH->OPTSR_CUR & FLASH_OPTSR_RDP_Msk) >> FLASH_OPTSR_RDP_Pos) != 0xAAU;
+}
+
+bool port_secure_boot(void) {
+    return port_secure_closed();
+}
+#endif
 #endif

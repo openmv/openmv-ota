@@ -84,6 +84,14 @@ endif
 
 ifeq ($(HAL_SERIES),h7)
 CFLAGS += -Ilib/aes
+# A board whose bootloader checks the stub (board.mk: STUB_RDP_GATE := 1, the OpenMV H7 Plus and
+# Pure Thermal) reads readout protection as its secure boot gate (secure_gate.c), here, in the
+# bootloader's check of the stub and in the firmware's device lockdown.
+ifeq ($(STUB_RDP_GATE),1)
+CFLAGS += -DSTUB_SECURE_BOOT_FUSES
+SRC_C += $(PORT_DIR)/secure_gate.c
+BOOT_VERIFY_PORT_SRC := $(PORT_DIR)/secure_gate.c
+endif
 SRC_C += $(PORT_DIR)/qspi.c \
          $(PORT_DIR)/mce_stream.c \
          lib/aes/aes128.c \

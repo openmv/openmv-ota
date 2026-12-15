@@ -514,13 +514,34 @@ camera 0860aa4000000000
   boot table        signed with this project's keys (26752 bytes)
 ```
 
+The H7 Plus and the Pure Thermal (STM32H743) have no boot ROM that checks a bootloader and no
+fuse to keep a key in. Their lock is readout protection (RDP) level 1, an option byte: at level 1
+neither the debug port nor the ROM's DFU reaches the flash. The bootloader an OTA build makes for
+them checks the stub before it jumps, as the N6's does, keeps its own sector out of DFU's reach,
+and on a locked chip gives out nothing over DFU; the stub then boots only a slot it verified, and
+the firmware runs the device lockdown. Without that bootloader the lock would keep nothing (the
+stock one writes and runs any stub over USB), so `close` wants it in flash first.
+
+| Step | What it does |
+|---|---|
+| `--step status` | Reads only: the RDP level, whether an option change is pending, and whether the bootloader in flash is the project's `build/<board>-bootloader.bin` (the camera hashes as many bytes as the project's has). |
+| `--step close` | Sets RDP level 1, only with the project's bootloader in flash. The camera runs on; from its next boot its firmware opens no REPL. |
+| `--step open` | From the ROM's DFU (BOOT0 held at power-on, as for `flash bootloader`): takes RDP back to level 0, which erases the whole flash, then reads the flash's first bytes through the ROM's DFU, which only an open chip allows, and wants them erased. Needs `--confirm erase`. |
+
+Level 1 is the one lock here that comes back, and the way back takes everything with it: the
+bootloader, the firmware and the camera's keys. After `open`, `flash bootloader` and `flash`
+make it a camera again, with new keys, to be registered again. Level 1 keeps the debug port off
+the flash, not off the RAM: a probe on a running camera reads what is in RAM at that moment.
+Level 2 closes the debug port and the ROM's DFU for good; it is not a step here.
+
 | Option | |
 |---|---|
-| `-b`, `--board` | `OPENMV_N6`, `OPENMV_RT1060` or `OPENMV_AE3` |
-| `--step` | `status`, `hash` or `close` (`status` alone on the AE3) |
-| `--confirm UID` | the camera's unique id: what a burning step needs |
+| `-b`, `--board` | `OPENMV_N6`, `OPENMV_RT1060`, `OPENMV_AE3`, `OPENMV4P` or `OPENMVPT` |
+| `--step` | `status`, `hash` or `close` (`status` alone on the AE3; `status`, `close` or `open` on the STM32H743 boards) |
+| `--confirm UID` | the camera's unique id: what a burning step, or the STM32H743's `close`, needs (`erase` for `open`) |
 | `--serial SN` | the camera's USB serial number, when several are attached |
 | `--mpremote PATH` | mpremote to use (default: `python -m mpremote`) |
+| `--dfu-util PATH`, `--sdk-home DIR` | the dfu-util `--step open` runs (default: the SDK's, else PATH) |
 
 ## See also
 

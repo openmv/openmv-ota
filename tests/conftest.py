@@ -192,6 +192,14 @@ def make_firmware(tmp_path):
                     "static const partition_t OMV_BOOT_XIP_PARTITIONS[] = {\n"
                     "  { .type = PTYPE_XIP_FLASH, .region = 0, .rdonly = 1, .start = 0x70000000, "
                     ".limit = 0x78000000, .attr = MEMATTR_NORMAL_WB_RA_WA },\n};\n")
+            if board in ("OPENMV4P", "OPENMVPT"):     # as the tree's: its keys end the boot sector
+                (d / "boot_config.h").write_text(
+                    "#define OMV_BOOT_MAGIC_ADDR         (0x2001FFFCU)\n"
+                    "static const partition_t OMV_BOOT_DFU_PARTITIONS[] = {\n"
+                    "  { .type = PTYPE_AXI_FLASH, .region =  -1, .rdonly = 1, .start = 0x08000000, "
+                    ".limit = 0x08020000, .attr = 0 }, // Boot\n"
+                    "  { .type = PTYPE_AXI_FLASH, .region =  -1, .rdonly = 0, .start = 0x08040000, "
+                    ".limit = 0x08200000, .attr = 0 }, // FIRMWARE\n};\n")
             if board == "OPENMV_AE3":
                 (d / "boot_config.h").write_text(
                     "#define OMV_BOOT_MAGIC_ADDR         (0x200FFFFCU)\n"

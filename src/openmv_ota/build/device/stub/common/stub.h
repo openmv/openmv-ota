@@ -17,7 +17,12 @@
 #include "stub_config.h"
 #include "stub_keys.h"
 
-#define STUB_VERSION                (1)
+// The stub's version, sealed into its footer: a bootloader that checks the stub (boot_verify.c)
+// runs none older than the one it was built with. 2: the H7 Plus's and the Pure Thermal's stubs
+// read readout protection as their gate. A version-1 H7 stub, sealed by the same project's
+// factory key, treats every chip as open and boots whatever firmware DFU wrote -- on a chip
+// locked since, a firmware that reads the keys out -- so no bootloader built now runs one.
+#define STUB_VERSION                (2)
 
 // Where the firmware's vector table is (the stub jumps there): the start of the install
 // window unless the board puts a second text region below the firmware.
