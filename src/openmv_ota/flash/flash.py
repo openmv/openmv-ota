@@ -28,9 +28,11 @@ in DFU.
 
 from __future__ import annotations
 
+import hashlib
 import os
 import re
 import shutil
+import struct
 import sys
 import tempfile
 import time
@@ -804,6 +806,19 @@ _UNTERMINATED = re.compile(r"SE-(ID)( [0-9a-f]+ [0-9a-f]+ [0-9a-f]+ [01] [^\s]+)
 
 
 
+_KEYS_CONTEXT = b"omv-keys-v1\n"
+
+
+def _keys_report_digest(challenge: bytes, identity: bytes, exchange: bytes, device_id: str) -> bytes:
+    """What a camera's key report is signed over: the context, then the challenge, both public
+    keys and the id it names, each after its length (the camera's ``boot.keys_report_digest``,
+    which a test holds this to)."""
+    h = hashlib.sha256(_KEYS_CONTEXT)
+    for part in (challenge, identity, exchange, device_id.encode()):
+        h.update(struct.pack("<H", len(part)) + part)
+    return h.digest()
+
+
 def _open_console(port: str):
     import serial
     # write_timeout: a camera still booting can leave its port not taking input yet, and an
@@ -871,7 +886,7 @@ def provision_keys(*, board: str, serial: str | None = None, dry_run: bool = Fal
     """The last step of ``flash factory`` on a board with keys. Booting the factory image just
     written, the camera makes its keys if it has none -- in boot.py, before the app runs -- and,
     for a short window, answers an ``OMVKEYS <challenge>`` line on its console with both public
-    keys and a signature over the challenge. This sends that request from the moment the camera
+    keys and its id, signed with the challenge (:func:`_keys_report_digest`). This sends that request from the moment the camera
     is back on USB until it answers, verifies the signature against the identity key, and
     reports the keys. Only if the camera's boot closed its window before the console was open
     does this break into the app, to soft-reset it (see ``_IDENTITY_RESET_S``). A camera whose
@@ -884,8 +899,6 @@ def provision_keys(*, board: str, serial: str | None = None, dry_run: bool = Fal
     ``running``: the camera is already running its app (``flash register``), not booting the image
     just written -- so it is soft-reset at once, before any request can queue up unread behind an
     app that never reads its console."""
-    import hashlib
-    import os
 
     import serial as serial_mod
     from cryptography.exceptions import InvalidSignature
@@ -991,10 +1004,13 @@ def provision_keys(*, board: str, serial: str | None = None, dry_run: bool = Fal
     device_id = fields.group(5) or "-"
     try:
         key = ec.EllipticCurvePublicKey.from_encoded_point(ec.SECP256R1(), pub)
-        key.verify(sig, digest, ec.ECDSA(Prehashed(hashes.SHA256())))
+        key.verify(sig, _keys_report_digest(digest, pub, kx, device_id),
+                   ec.ECDSA(Prehashed(hashes.SHA256())))
     except (ValueError, InvalidSignature):
-        raise FlashError("the camera's keys failed the check: its signature does not verify "
-                         "against its identity key") from None
+        raise FlashError("the camera's keys failed the check: its signature does not cover this "
+                         "challenge, these keys and this id under its identity key (a factory "
+                         "romfs built before openmv-ota signed the whole report: build it "
+                         "again)") from None
     if made and se["chip"] == "atecc608":
         print("configured this board's ATECC608 the Arduino-compatible way (one-time) and made "
               "its keys", file=sys.stderr)

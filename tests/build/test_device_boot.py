@@ -1027,6 +1027,8 @@ def test_the_key_window_ignores_anything_else_and_closes(text):
 
 
 class _Keys:
+    signed: list = []
+
     def public_key(self):
         return b"\x04" + bytes(64)
 
@@ -1034,7 +1036,7 @@ class _Keys:
         return b"\x04" + b"\x01" * 64
 
     def sign(self, digest):
-        assert digest == CH
+        self.signed.append(digest)
         return b"\x30\x06\x02\x01\x01\x02\x01\x01"
 
 
@@ -1055,6 +1057,12 @@ def test_a_factory_boot_makes_the_keys_and_answers_the_tool():
     assert line == "SE-ID %s %s %s 1 0036324E4236" % ("04" + "00" * 64, "04" + "01" * 64,
                                                       "3006020101020101")
     assert B.factory_keys(B._KIND_FACTORY, se, CH).endswith(" 1 -")              # couldn't name itself
+    # it signs the report, never the challenge as it came: the context, then each part's length
+    pub, kx = b"\x04" + bytes(64), b"\x04" + b"\x01" * 64
+    report = lambda name: hashlib.sha256(                                        # noqa: E731
+        b"omv-keys-v1\n" + b"".join(struct.pack("<H", len(p)) + p
+                                    for p in (CH, pub, kx, name.encode()))).digest()
+    assert _Keys.signed[-2:] == [report("0036324E4236"), report("-")] and CH not in _Keys.signed
     assert B.factory_keys(B._KIND_FACTORY, _Se((_Keys(), False)), None) == "SE-OK"   # nobody asked
 
 

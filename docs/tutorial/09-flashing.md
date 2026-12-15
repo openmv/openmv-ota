@@ -120,9 +120,9 @@ would run: register its keys, signed by the desk key
 `flash factory` ends, on the boards that have keys, by provisioning them. The
 camera makes its keys if it has none while booting its new factory image,
 before the app runs, and for a moment answers a request on its console with
-both public keys and a signature over a fresh challenge. The tool verifies
-that signature and prints both keys; a camera whose keys fail the check fails
-the flash.
+both public keys and its id, signed together with a fresh challenge. The tool
+verifies that signature and prints both keys; a camera whose keys fail the
+check fails the flash.
 
 ## Registering cameras
 

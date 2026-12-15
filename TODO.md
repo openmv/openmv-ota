@@ -67,9 +67,6 @@ budget for now; these are the free/cheap passes to run first, in order.
 - **Left from the 2026-11 security review** (low severity, each needs a design call):
   - On firmware without `machine.mem_backup` (and in recovery) the install hold is still the
     FAT file, which writes nothing while a watchdog is armed.
-  - Registration at a desk: the camera signs the desk's challenge and nothing else, so the
-    device id and exchange key it reports ride unsigned. A rogue USB device at a desk could
-    claim another camera's id. Sign the whole report.
   - A camera names its own `product_id` on every check-in, and the fleet row follows it. On
     an account that models each customer as a product, a customer's camera can report a
     sibling product: it is offered that product's release, shows in its fleet, and a
@@ -94,8 +91,7 @@ budget for now; these are the free/cheap passes to run first, in order.
     `tools/alif/toolkit/*.py`, and a committed `openmv-ota.local.toml` picks the SDK home
     whose `dfu-util` runs; the SDK archive's `.sha256` comes from the same host as the
     archive.
-  - Round 6 (device): the factory window signs any 32 bytes with the identity key (console
-    access); a `.hilcov_uart` file on a volume turns on debug logging.
+  - Round 6 (device): a `.hilcov_uart` file on a volume turns on debug logging.
   - Round 7 (device, host): the firmware's frozen `_boot.py` runs before `boot.py` with the
     partition's first ROMFS mounted and on the import path. The installer no longer leaves
     an unverified one there, but a signed image that is retired or below the rollback floor

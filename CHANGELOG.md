@@ -8,6 +8,12 @@ follow [Semantic Versioning](https://semver.org/spec/v2.0.0.html).
 
 ### Security
 
+- **A camera's key report was signed only in part, and signed what a desk chose.** At a
+  desk the camera signed the desk's challenge, as it came, and nothing else: its exchange key
+  and its id rode unsigned, so something between the camera and the desk could swap them, and
+  a challenge chosen to be a check-in's digest came back as a signed check-in. The camera now
+  signs `SHA-256("omv-keys-v1\n" ...)` over the challenge, both public keys and its id, and
+  `flash` checks all of it. A factory romfs built before this fails the check: build it again.
 - **An issuer could not be revoked.** An issuer key certifies desk keys; after `project keys
   issuer replace`, the one it replaced stayed trusted, and re-pinning the account's roots was
   the only way to stop a leaked one certifying desks. `project keys issuer revoke <id>` now

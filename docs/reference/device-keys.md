@@ -83,8 +83,11 @@ before the app runs, the camera makes its keys if it has none (never replacing k
 
 For up to two seconds of that boot the camera also listens on its USB console for the flashing
 tool: `flash factory` sends `OMVKEYS <challenge>` from the moment the camera is back on USB until
-it answers with both public keys and a signature over the challenge. The tool verifies the
-signature against the identity key and prints both keys:
+it answers with both public keys and its id, signed together with the challenge. The signature is
+over the SHA-256 of `omv-keys-v1\n` followed by the challenge, the identity key, the exchange key
+and the id, each after its length (two bytes, little-endian), so nothing between the camera and the
+desk can swap a key or the id, and the identity key never signs bytes the desk chose as they came.
+The tool verifies the signature against the identity key and prints both keys:
 
 ```
 Flashed OPENMV2-firmware.bin -> alt 2 (OPENMV2)
