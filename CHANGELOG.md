@@ -8,6 +8,14 @@ follow [Semantic Versioning](https://semver.org/spec/v2.0.0.html).
 
 ### Security
 
+- **The H7 Plus and the Pure Thermal can be locked.** `flash lockdown -b OPENMV4P` (or
+  `OPENMVPT`) `--step close` sets readout protection level 1, once the project's bootloader is
+  in flash: the debug port and the ROM's DFU no longer reach the flash. The bootloader an OTA
+  build makes for them now checks the stub before it jumps and gives out nothing over DFU on a
+  locked chip, and the stub and the firmware's lockdown read the same option byte. Until now a
+  stub written over DFU ran whatever it was, so readout protection would have kept nothing.
+  `--step status` reads where a camera stands; `--step open` takes level 1 back from the ROM's
+  DFU, which erases the whole camera.
 - **A camera's key report was signed only in part, and signed what a desk chose.** At a
   desk the camera signed the desk's challenge, as it came, and nothing else: its exchange key
   and its id rode unsigned, so something between the camera and the desk could swap them, and

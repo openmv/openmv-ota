@@ -112,15 +112,21 @@ def register(flash_parser: argparse.ArgumentParser):
 
     p_ld = sub.add_parser("lockdown", help="close a camera's boot chain with fuses, one step at "
                                            "a time (OPENMV_N6, OPENMV_RT1060): status, hash, close; "
-                                           "on OPENMV_AE3, status only")
+                                           "on OPENMV_AE3, status only; on OPENMV4P and OPENMVPT, "
+                                           "readout protection: status, close, open")
     p_ld.add_argument("project", nargs="?", default=".", help="project directory (default: .)")
-    p_ld.add_argument("-b", "--board", required=True, metavar="NAME", help="the board (OPENMV_N6, OPENMV_RT1060, OPENMV_AE3)")
-    p_ld.add_argument("--step", required=True, choices=("status", "hash", "close"),
+    p_ld.add_argument("-b", "--board", required=True, metavar="NAME",
+                      help="the board (OPENMV_N6, OPENMV_RT1060, OPENMV_AE3, OPENMV4P, OPENMVPT)")
+    p_ld.add_argument("--step", required=True, choices=("status", "hash", "close", "open"),
                       help="status: read only. hash: burn the ROM key table's hash (fuse words "
-                           "160-167). close: make the boot ROM enforce it")
+                           "160-167). close: make the boot ROM enforce it (on the STM32H7: "
+                           "readout protection level 1). open: the STM32H7's level 1 back to 0 "
+                           "from its ROM's DFU, which erases the whole camera")
     p_ld.add_argument("--confirm", metavar="UID",
                       help="the camera's unique id, as --step status prints it: what a burning "
-                           "step needs, because nothing burned comes back")
+                           "step needs, because nothing burned comes back (--step open: erase)")
+    p_ld.add_argument("--dfu-util", help="path to dfu-util, for --step open (default: SDK's, else PATH)")
+    p_ld.add_argument("--sdk-home", help="SDK home to find dfu-util under, for --step open")
     p_ld.add_argument("--serial", metavar="SN",
                       help="USB serial number of the camera (when several are attached)")
     p_ld.add_argument("--mpremote", help="path to mpremote (default: python -m mpremote)")
@@ -337,7 +343,8 @@ def cmd_lockdown(args: argparse.Namespace) -> int:
     from . import lockdown
     try:
         return lockdown.run(Path(args.project), args.board, args.step, serial=args.serial,
-                            mpremote=args.mpremote, confirm=args.confirm)
+                            mpremote=args.mpremote, confirm=args.confirm,
+                            dfu_util=args.dfu_util, sdk_home=_sdk_home(args))
     except FlashError as e:
         print("error: %s" % e, file=sys.stderr)
         return e.exit_code

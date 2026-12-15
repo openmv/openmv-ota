@@ -35,7 +35,7 @@ What already exists, and stays:
 | OPENMV_N6 | STM32N657 | external XSPI flash, XIP at 0x70000000 | same chip (ROMFS0 at +8 MiB) | **MCE** (Memory Cipher Engine), MCE2 on XSPI2: 4 regions of 4 KiB granularity, AES-128/256 or Noekeon; *stream*, *block* and *fast block* modes all cipher reads **and** writes | none needed: a key derived from the ST-fused hardware unique key (HUK) through the SAES, see "Keys" | BSEC life cycle: shipped CLOSED_UNLOCKED (debug open); `secure_boot` fuse + debug lock = CLOSED_LOCKED, one-way |
 | OPENMV_RT1060 | i.MX RT1062 | external FlexSPI NOR, XIP at 0x60000000 | same chip | **BEE** (Bus Encryption Engine): 2 regions, AES-128 CTR or ECB, decrypt-only on the XIP read path | OCOTP fuses: SW_GP2 or the OTPMK-derived key; `fsl_bee.c` / `fsl_ocotp.c` are in the tree | HAB closed + JTAG fuse (irreversible) |
 | OPENMV_AE3 | Alif Ensemble E3 | **on-die MRAM** (0x80000000) | external OSPI flash (ROMFS0 in the 32 MiB part) | MRAM needs none (it is inside the package). OSPI: Alif's controller has an AES XIP decryption block (AES-ECB) | a key the camera makes on its first boot, in MRAM | SE lifecycle: debug disable (not built) |
-| OPENMV4P, OPENMVPT | STM32H743 | internal flash (0x08060000 behind the stub) | external QSPI (ROMFS at +24 MiB) | **none** -- the H743/H747 have no OTFDEC (the engine exists on H7A3/B3 only; `lib/stm32/h7/*otfdec*` is for those); the H7 Plus and the Pure Thermal decipher in software (AES-CTR) into SDRAM | a key the camera makes on its first boot, in internal flash; no OTP key slot for an engine | RDP level 1 (reversible by mass erase) / level 2 (permanent) |
+| OPENMV4P, OPENMVPT | STM32H743 | internal flash (0x08060000 behind the stub) | external QSPI (ROMFS at +24 MiB) | **none** -- the H743/H747 have no OTFDEC (the engine exists on H7A3/B3 only; `lib/stm32/h7/*otfdec*` is for those); the H7 Plus and the Pure Thermal decipher in software (AES-CTR) into SDRAM | a key the camera makes on its first boot, in internal flash; no OTP key slot for an engine | RDP level 1 (`flash lockdown --step close`; `--step open` undoes it by erasing the flash) / level 2 (permanent, not set by this tool) |
 | ARDUINO_PORTENTA_H7, ARDUINO_GIGA | STM32H747 | internal flash | external QSPI | none (as above) | as above | as above; the Arduino bootloader is not ours |
 | ARDUINO_NICLA_VISION | STM32H747 | internal flash | external QSPI | none; and **no SDRAM**, so the software fallback below is not available either | as above | as above |
 | OPENMV2/3/4 (classic, app-only) | F4/F7/H7 | internal flash | internal flash / SD | not an OTA firmware board; RDP covers the firmware | RDP | RDP |
@@ -48,8 +48,9 @@ So the phase splits by hardware, not by product line:
 2. **AE3**: the firmware is already unreadable from outside (MRAM is on-die); only the app
    ROMFS on the OSPI part is exposed. Whether the OSPI controller decrypts XIP in hardware
    decides whether this board joins group 1 for the app or group 3.
-3. **STM32H743/H747 boards**: the firmware is in internal flash and RDP already protects it
-   (level 2 permanently). The app ROMFS on the QSPI part can only be protected in
+3. **STM32H743/H747 boards**: the firmware is in internal flash, which RDP protects once it is
+   set (level 1 on the H7 Plus and the Pure Thermal by `flash lockdown --step close`; level 2
+   permanently). The app ROMFS on the QSPI part can only be protected in
    *software*: decrypt the active slot into SDRAM at boot and mount `/rom` from RAM (the
    slots are 1-2 MiB; AES at tens of MB/s on an M7 is well under a second), which the Nicla
    cannot do (no SDRAM). Nothing makes the QSPI *writes* of an install confidential-at-rest
