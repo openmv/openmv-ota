@@ -12,11 +12,12 @@ file's own history has the longer design notes behind each line.
   recovered on the bench. The camera now rebuilds its network stack, then reboots, instead of
   sitting dead. Left: find what held sockets open in the field (a bench H7 Plus is soaking on the
   hosted cloud).
-- **Device lockdown** — the debug port on the N6 and the RT1062 (not offered on the STM32H7
-  boards). In place: the bootloaders check the stub (N6, RT1062, AE3); the ROM keys and signed
-  bootloaders (`project keys rom`); `flash lockdown` (N6, RT1062; on the AE3 it only reads); and
-  on a closed chip the bootloader gives out nothing over USB and the firmware refuses the REPL
-  and the IDE protocol's script injection. The three secure nodes are closed and boot the signed
+- **Device lockdown** — the debug port on the N6 and the RT1062. In place: the bootloaders check
+  the stub (N6, RT1062, AE3, H7 Plus, Pure Thermal); the ROM keys and signed bootloaders
+  (`project keys rom`); `flash lockdown` (N6, RT1062; on the AE3 it only reads; readout
+  protection level 1 on the H7 Plus, the Pure Thermal and the M4, whose bootloader takes no DFU
+  once locked); and on a closed chip the bootloader gives out nothing over USB and the firmware
+  refuses the REPL and the IDE protocol's script injection. The three secure nodes are closed and boot the signed
   chain. A red-team pass on the RT1062's (2026-12-13), without the keys, got in through its open
   debug port and through nothing else. Left:
   - Debug shut on the N6 and the RT1062 (provisioning the AE3 shuts its own): the N6's debug-lock
@@ -27,6 +28,11 @@ file's own history has the longer design notes behind each line.
   - The AE3's SE-UART, where an image sent with another image's signature is refused only once it
     is written: whether that can plant anything.
   - `flash lockdown` provisioning an AE3. The secure node's was done with a script of its own.
+  - Readout protection proven on the secure rack's H7 Plus (MT9V034) and M4 (OV2640), once the
+    nodes are built (each a YKUSH port and an MCP2221A on BOOT0): `close`, then the debug port
+    and the bootloader's DFU read nothing back, the M4's takes no download, the firmware has no
+    REPL, `open` erases the camera; and what a probe on a running locked H7 Plus reads of RAM.
+    The M7 and the plain H7 are not offered it.
 
 ## Before the hosted cloud goes live (required)
 
