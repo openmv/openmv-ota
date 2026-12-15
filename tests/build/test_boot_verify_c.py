@@ -575,7 +575,17 @@ def test_the_ae3_stub_reads_the_note(alif_gate, note, secure):
     assert alif_gate("stub", note) == [secure]
 
 
-@pytest.mark.skipif(not shutil.which("make"), reason="needs make to read the stub's Makefile")
+def _gnu_make_4() -> bool:
+    """GNU make 4 or later: what reads ``--eval`` (macOS ships 3.81, which does not)."""
+    if not shutil.which("make"):
+        return False
+    first = subprocess.run(["make", "--version"], capture_output=True, text=True).stdout.split("\n")[0]
+    words = first.split()
+    return first.startswith("GNU Make") and words[-1].split(".")[0].isdigit() \
+        and int(words[-1].split(".")[0]) >= 4
+
+
+@pytest.mark.skipif(not _gnu_make_4(), reason="needs GNU make 4 to read the stub's Makefile")
 @pytest.mark.parametrize("board, gate", [
     ("OPENMV4P", "ports/stm32/secure_gate.c"),
     ("OPENMVPT", "ports/stm32/secure_gate.c"),
