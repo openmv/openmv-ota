@@ -62,6 +62,12 @@
 #define STUB_RAM_START              0x20000000
 #define STUB_RAM_END                0x38010000
 
+// The bootloader's "stay in DFU" request (its boot_config.h OMV_BOOT_MAGIC_ADDR and header.h
+// OMV_BOOT_MAGIC_VALUE): where the bootloader's check of this stub asks for DFU when the stub
+// may not run (common/boot_verify.c). `build firmware` refuses a firmware tree that differs.
+#define STUB_BOOT_MAGIC_ADDR        0x2001FFFC
+#define STUB_BOOT_MAGIC_VALUE       0xB00710AD
+
 #define STUB_LED_PIN                (0)             // index in stub_pins, active low
 #define STUB_QSPI_PIN_START         (1)             // stub_pins[1..6]: CS CLK D0 D1 D2 D3
 #define STUB_QSPI_PIN_COUNT         (6)

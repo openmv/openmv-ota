@@ -1090,6 +1090,26 @@ def test_the_n6_bootloader_checks_the_stub_before_it_jumps(make_project, monkeyp
     assert seen["boot"].endswith("\n#define tud_dfu_upload_cb omv_ota_tree_upload\n")
 
 
+def test_the_h7_plus_bootloader_checks_the_stub_and_keeps_its_keys(make_project, monkeypatch):
+    """The H7 Plus has no boot ROM check: readout protection is its gate. Its bootloader gets the
+    N6's check of the stub (built for the H7 Plus, with the gate), gives out nothing over DFU on a
+    closed chip, and its DFU partition ends where the camera's keys begin."""
+    from openmv_ota.build import stub as stub_mod
+    made = []
+    real = stub_mod._run_make
+    monkeypatch.setattr(stub_mod, "_run_make", lambda args: (made.append(list(args)), real(args)))
+    monkeypatch.setattr(fw, "_relink_text2", lambda *a: None)
+    seen = _overlay_spy(monkeypatch)
+    root, repo, _app = make_project(boards=("OPENMV4P",), ota=True, ca="tiny")
+    fw.build_firmware(root, firmware=repo, boards=["OPENMV4P"], keep_build_dir=False)
+    [check] = [a for a in made if "boot_verify" in a]
+    assert "BOARD=OPENMV4P" in check
+    assert seen["tmp"]["boot_verify.o"] == b"\x7fELF boot check"
+    assert seen["mk"].endswith("'-DOMV_BOOT_JUMP=(omv_ota_boot_check())'\n")
+    assert seen["boot"].endswith("\n#define tud_dfu_upload_cb omv_ota_tree_upload\n")
+    assert ".rdonly = 1, .start = 0x08000000, .limit = 0x0801F000" in seen["boot"]
+
+
 def test_a_bootloader_without_the_checks_dfu_request_is_refused(tmp_path):
     """The check asks the bootloader for DFU the way the tree's bootloader listens; a tree that
     moved the request would loop on a stub it refuses, so the build stops first."""
@@ -1113,7 +1133,7 @@ def test_a_stub_board_without_the_check_keeps_its_plain_jump(tmp_path):
     overlay.mkdir()
     (overlay / "board_config.mk").write_text("PORT=stm32\n")
     (overlay / "board_config.h").write_text("#define X 1\n")
-    fw._bootloader_checks_stub(None, tmp_path, "OPENMV4P", overlay, tmp_path, 1)
+    fw._bootloader_checks_stub(None, tmp_path, "ARDUINO_GIGA", overlay, tmp_path, 1)
     assert (overlay / "board_config.mk").read_text() == "PORT=stm32\n"
     assert (overlay / "board_config.h").read_text() == "#define X 1\n"
     assert sorted(f.name for f in tmp_path.iterdir()) == ["board"]
