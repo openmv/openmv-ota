@@ -8,6 +8,12 @@ follow [Semantic Versioning](https://semver.org/spec/v2.0.0.html).
 
 ### Security
 
+- **The M4 can be locked.** `flash lockdown -b OPENMV2` takes the same steps as the H7 Plus's:
+  readout protection level 1, in the F427's `FLASH_OPTCR`, once the project's bootloader is in
+  flash. The M4 has no stub, so its bootloader jumped to whatever DFU wrote: the one an OTA build
+  makes now takes no DFU download and gives out no upload on a locked chip, and a locked M4
+  changes only through its firmware until `--step open` erases it. Its firmware links the
+  device lockdown, with three channel copies for the RAM it has.
 - **The H7 Plus and the Pure Thermal can be locked.** `flash lockdown -b OPENMV4P` (or
   `OPENMVPT`) `--step close` sets readout protection level 1, once the project's bootloader is
   in flash: the debug port and the ROM's DFU no longer reach the flash. The bootloader an OTA

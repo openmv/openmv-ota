@@ -528,6 +528,12 @@ stock one writes and runs any stub over USB), so `close` wants it in flash first
 | `--step close` | Sets RDP level 1, only with the project's bootloader in flash. The camera runs on; from its next boot its firmware opens no REPL. |
 | `--step open` | From the ROM's DFU (BOOT0 held at power-on, as for `flash bootloader`): takes RDP back to level 0, which erases the whole flash, then reads the flash's first bytes through the ROM's DFU, which only an open chip allows, and wants them erased. Needs `--confirm erase`. |
 
+The M4 (STM32F427) locks the same way, with one difference: it has no stub, so nothing would
+check what its bootloader wrote over DFU before running it. The bootloader an OTA build makes
+for it takes no DFU at all on a locked chip, neither a download nor an upload. A locked M4
+changes only through its running firmware (signed app updates over the network) until `open`.
+Its level 1 protects from the camera's next reset.
+
 Level 1 is the one lock here that comes back, and the way back takes everything with it: the
 bootloader, the firmware and the camera's keys. After `open`, `flash bootloader` and `flash`
 make it a camera again, with new keys, to be registered again. Level 1 keeps the debug port off
@@ -536,9 +542,9 @@ Level 2 closes the debug port and the ROM's DFU for good; it is not a step here.
 
 | Option | |
 |---|---|
-| `-b`, `--board` | `OPENMV_N6`, `OPENMV_RT1060`, `OPENMV_AE3`, `OPENMV4P` or `OPENMVPT` |
-| `--step` | `status`, `hash` or `close` (`status` alone on the AE3; `status`, `close` or `open` on the STM32H743 boards) |
-| `--confirm UID` | the camera's unique id: what a burning step, or the STM32H743's `close`, needs (`erase` for `open`) |
+| `-b`, `--board` | `OPENMV_N6`, `OPENMV_RT1060`, `OPENMV_AE3`, `OPENMV4P`, `OPENMVPT` or `OPENMV2` |
+| `--step` | `status`, `hash` or `close` (`status` alone on the AE3; `status`, `close` or `open` on the STM32H743 boards and the M4) |
+| `--confirm UID` | the camera's unique id: what a burning step, or readout protection's `close`, needs (`erase` for `open`) |
 | `--serial SN` | the camera's USB serial number, when several are attached |
 | `--mpremote PATH` | mpremote to use (default: `python -m mpremote`) |
 | `--dfu-util PATH`, `--sdk-home DIR` | the dfu-util `--step open` runs (default: the SDK's, else PATH) |

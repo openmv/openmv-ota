@@ -1,20 +1,24 @@
-"""``flash lockdown`` on the STM32H743 boards (OPENMV4P, OPENMVPT): readout protection.
+"""``flash lockdown`` on the STM32H743 boards (OPENMV4P, OPENMVPT) and the STM32F427 one (OPENMV2):
+readout protection.
 
-The H743 has no boot ROM that checks a bootloader and no fuse to keep a key in. What keeps a
-locked camera's keys (the last 4 KiB of the bootloader's sector) to itself is readout protection
-(RDP) level 1, an option byte: at level 1 neither the debug port nor the ROM's DFU reaches the
-flash, to read it or to write it. The bootloader `build firmware` makes keeps its own sector out
-of DFU's reach and checks the stub before it jumps; on a closed chip it gives out nothing over
-DFU. The stub and the firmware read the same option byte as their gate
-(``stub/ports/stm32/secure_gate.c``): the stub boots only a slot it verified, and the firmware
-has no REPL and takes no script over the IDE protocol.
+These chips have no boot ROM that checks a bootloader and no fuse to keep a key in. What keeps a
+locked camera's keys (the last 4 KiB of the bootloader's partition) to itself is readout
+protection (RDP) level 1, an option byte: at level 1 neither the debug port nor the ROM's DFU
+reaches the flash, to read it or to write it. The bootloader `build firmware` makes keeps its own
+partition out of DFU's reach, and on a closed chip gives out nothing over DFU. On the H743 it
+checks the stub before it jumps, and the stub boots only a slot it verified. The M4 has no stub,
+so nothing would check what DFU wrote: its bootloader takes no DFU at all on a closed chip, and
+the camera changes only through its firmware (signed app updates) until it is opened. The firmware
+reads the same option byte (``stub/ports/stm32/secure_gate.c``) and has no REPL and takes no
+script over the IDE protocol.
 
 ``status``  Reads only: the option bytes (the RDP level, a change still pending) and the SHA-256
             of the bootloader in flash over the length of the project's, which the host compares
             with the project's ``build/<board>-bootloader.bin``.
 ``close``   Sets RDP level 1, once the bootloader in flash is this project's: a stock bootloader
-            writes and runs any stub over USB, and the lock would keep nothing. The camera runs
-            on; from its next boot its firmware has no REPL.
+            writes and runs any stub (or firmware) over USB, and the lock would keep nothing. The
+            camera runs on; from its next boot its firmware has no REPL (on the F427 the level
+            itself protects from the next reset).
 ``open``    Takes RDP back to level 0 from the ROM's DFU (BOOT0 held at power-on). The chip
             erases its whole flash to do it: the bootloader, the firmware and the camera's keys.
             It then needs ``flash bootloader`` and ``flash``, and comes back a new camera, to be
@@ -31,15 +35,40 @@ from pathlib import Path
 
 from .errors import FlashError
 
-BOARDS = ("OPENMV4P", "OPENMVPT")
 STEPS = ("status", "close")
-FLASH = 0x52002000               # the flash interface (RM0433 4.9): OPTKEYR +0x08, OPTCR +0x18,
-OPTKEY = (0x08192A3B, 0x4C5D6E7F)  # OPTSR_CUR +0x1C, OPTSR_PRG +0x20, OPTCCR +0x24
+OPTKEY = (0x08192A3B, 0x4C5D6E7F)
 BOOT = 0x08000000                # the bootloader
-KEY_AREA = 0x0801F000            # ...whose sector ends with the camera's keys
 RDP_OPEN = 0xAA
 RDP_LOCKED = 0xBB                # level 1: any value but 0xAA and 0xCC
 RDP_PERMANENT = 0xCC
+
+
+@dataclass(frozen=True)
+class Family:
+    """Where a family keeps its option bytes (offsets from its flash interface ``flash``)."""
+    name: str
+    flash: int
+    key_area: int                # the camera's keys: the end of the bootloader's partition
+    cur: int                     # the register the RDP byte is read from (bits 15:8)
+    prg: int                     # ...and the one the next is written to
+    optcr: int                   # OPTLOCK (bit 0), OPTSTART (bit 1)
+    busy: tuple[int, int]        # (register, bit): set while the option bytes program
+    err: tuple[int, int, int]    # (register, bits, register that clears them by writing them)
+    keep: int                    # what a write of ``prg`` keeps besides RDP
+
+
+# RM0433 4.9: OPTKEYR +0x08, OPTCR +0x18, OPTSR_CUR +0x1C (OPT_BUSY, OPTCHANGEERR bit 30),
+# OPTSR_PRG +0x20, OPTCCR +0x24. A change is written to OPTSR_PRG and shows in OPTSR_CUR once
+# OPTSTART has programmed it, at once.
+H7 = Family("STM32H743", 0x52002000, 0x0801F000, 0x1C, 0x20, 0x18, (0x1C, 1 << 0),
+            (0x1C, 1 << 30, 0x24), 0xFFFF00FF)
+# RM0090 3.9: OPTKEYR +0x08, SR +0x0C (BSY bit 16; WRPERR, PGAERR, PGPERR, PGSERR bits 4-7,
+# cleared by writing them), OPTCR +0x14, which holds the RDP byte, OPTLOCK and OPTSTRT both: the
+# change is written into OPTCR itself, and protects from the next reset.
+F4 = Family("STM32F427", 0x40023C00, 0x08007000, 0x14, 0x14, 0x14, (0x0C, 1 << 16),
+            (0x0C, 0xF0, 0x0C), 0xFFFF00FC)
+FAMILIES = {"OPENMV4P": H7, "OPENMVPT": H7, "OPENMV2": F4}
+BOARDS = tuple(FAMILIES)
 
 # The device side, as lockdown.py's: MicroPython run with `mpremote exec`, plain Python in the
 # tests. It decides everything on the camera, right before it writes, and prints one MARK line.
@@ -51,8 +80,8 @@ def u(a):
     return m[a] & 0xFFFFFFFF
 def state():
     boot = hashlib.sha256(uctypes.bytearray_at(%(boot)d, %(boot_len)d)).digest()
-    return {"uid": binascii.hexlify(machine.unique_id()).decode(), "optsr": u(F + 0x1C),
-            "optsr_prg": u(F + 0x20), "boot_sha256": binascii.hexlify(boot).decode()}
+    return {"uid": binascii.hexlify(machine.unique_id()).decode(), "optsr": u(F + %(cur)d),
+            "optsr_prg": u(F + %(prg)d), "boot_sha256": binascii.hexlify(boot).decode()}
 def done(**d):
     print("%(mark)s" + json.dumps(d))
 """
@@ -62,7 +91,7 @@ _STATUS = "done(ok=True, state=state())\n"
 _CLOSE = """
 def wait():
     n = 0
-    while u(F + 0x1C) & 1:
+    while u(F + %(busy_reg)d) & %(busy_bit)d:
         n += 1
         if n > 1000000:
             raise OSError("the option bytes stay busy")
@@ -75,18 +104,19 @@ def close():
     if s["boot_sha256"] != %(boot_sha256)r:
         return done(ok=False, why="the bootloader in flash is not this project's: flash bootloader first", state=s)
     wait()
-    if u(F + 0x18) & 1:
+    if u(F + %(optcr)d) & 1:
         m[F + 0x08] = %(key1)d
         m[F + 0x08] = %(key2)d
-    if u(F + 0x18) & 1:
+    if u(F + %(optcr)d) & 1:
         return done(ok=False, why="the option bytes stay locked", state=s)
-    m[F + 0x20] = (s["optsr_prg"] & ~0xFF00) | (%(locked)d << 8)
-    m[F + 0x18] = u(F + 0x18) | 2
+    m[F + %(err_clear)d] = %(err_bits)d
+    m[F + %(prg)d] = (u(F + %(prg)d) & %(keep)d) | (%(locked)d << 8)
+    m[F + %(optcr)d] = u(F + %(optcr)d) | 2
     wait()
-    err = u(F + 0x1C) & 0x40000000
+    err = u(F + %(err_reg)d) & %(err_bits)d
     if err:
-        m[F + 0x24] = 0x40000000
-    m[F + 0x18] = u(F + 0x18) | 1
+        m[F + %(err_clear)d] = %(err_bits)d
+    m[F + %(optcr)d] = u(F + %(optcr)d) | 1
     s = state()
     if err or (s["optsr"] >> 8) & 0xFF != %(locked)d:
         return done(ok=False, why="the option bytes read back wrong after the change", state=s)
@@ -97,31 +127,36 @@ close()
 
 @dataclass
 class Plan:
-    """The bootloader the project built, as the camera's flash must hold it."""
+    """The bootloader the project built, as the camera's flash must hold it, on its family."""
     boot_len: int
     boot_sha256: str
+    family: Family = H7
 
 
 def plan_for(root, board: str, output: str | None = None) -> Plan:
     from .flash import _bootloader_bin
-    if board not in BOARDS:
+    family = FAMILIES.get(board)
+    if family is None:
         raise FlashError("%s's readout protection is not a step of flash lockdown" % board)
     data = Path(_bootloader_bin(str(root), output, board)).read_bytes()
-    if not data or len(data) > KEY_AREA - BOOT:
+    if not data or len(data) > family.key_area - BOOT:
         raise FlashError("build/%s-bootloader.bin is %d bytes: not a bootloader that leaves the "
                          "camera's keys alone" % (board, len(data)))
-    return Plan(len(data), hashlib.sha256(data).hexdigest())
+    return Plan(len(data), hashlib.sha256(data).hexdigest(), family)
 
 
 def device_script(step: str, plan: Plan) -> str:
     """The MicroPython the camera runs for ``step``."""
     from .lockdown import MARK
+    f = plan.family
     if step not in STEPS:
-        raise FlashError("unknown lockdown step %r on the STM32H7 (%s, and open from the ROM's "
-                         "DFU)" % (step, ", ".join(STEPS)))
-    values = {"flash": FLASH, "boot": BOOT, "boot_len": plan.boot_len, "mark": MARK,
+        raise FlashError("unknown lockdown step %r on the %s (%s, and open from the ROM's DFU)"
+                         % (step, f.name, ", ".join(STEPS)))
+    values = {"flash": f.flash, "boot": BOOT, "boot_len": plan.boot_len, "mark": MARK,
               "boot_sha256": plan.boot_sha256, "open": RDP_OPEN, "locked": RDP_LOCKED,
-              "key1": OPTKEY[0], "key2": OPTKEY[1]}
+              "key1": OPTKEY[0], "key2": OPTKEY[1], "cur": f.cur, "prg": f.prg,
+              "optcr": f.optcr, "busy_reg": f.busy[0], "busy_bit": f.busy[1],
+              "err_reg": f.err[0], "err_bits": f.err[1], "err_clear": f.err[2], "keep": f.keep}
     return _COMMON % values + {"status": _STATUS, "close": _CLOSE}[step] % values
 
 

@@ -1941,7 +1941,7 @@ def test_dfu_gate_guard_refuses_a_gate_the_tinyusb_object_bypasses(tmp_path):
     Refused after the build; a board without a DFU gate, or a build with no TinyUSB DFU object,
     is nothing to check."""
     boot = tmp_path / "build" / "OPENMV_N6" / "boot" / "lib" / "tinyusb" / "src" / "class" / "dfu"
-    fw._check_dfu_gate_links(tmp_path, "OPENMV4P")           # no DFU gate on this bootloader
+    fw._check_dfu_gate_links(tmp_path, "ARDUINO_GIGA")       # no DFU gate on this bootloader
     fw._check_dfu_gate_links(tmp_path, "OPENMV_N6")          # no object built yet
     boot.mkdir(parents=True)
     obj = boot / "dfu_device.o"
@@ -1953,6 +1953,58 @@ def test_dfu_gate_guard_refuses_a_gate_the_tinyusb_object_bypasses(tmp_path):
     obj.write_bytes(b"\x7fELF\x00\x00some_other_cb\x00rest")        # TinyUSB's callback renamed away
     with pytest.raises(BuildError, match="does not reference tud_dfu_upload_cb"):
         fw._check_dfu_gate_links(tmp_path, "OPENMV_N6")
+
+
+def test_the_m4_dfu_gate_guard_checks_downloads_too(tmp_path):
+    """The M4's gate takes both of TinyUSB's DFU callbacks (boot_gate.o): a rename that leaked into
+    TinyUSB's object bypasses the download gate as surely as the upload's."""
+    boot = tmp_path / "build" / "OPENMV2" / "boot" / "lib" / "tinyusb" / "src" / "class" / "dfu"
+    boot.mkdir(parents=True)
+    obj = boot / "dfu_device.o"
+    obj.write_bytes(b"\x7fELF\x00tud_dfu_upload_cb\x00tud_dfu_download_cb\x00")
+    fw._check_dfu_gate_links(tmp_path, "OPENMV2")
+    obj.write_bytes(b"\x7fELF\x00tud_dfu_upload_cb\x00omv_ota_tree_download\x00")
+    with pytest.raises(BuildError, match="OPENMV2: the bootloader's DFU download gate is bypassed"):
+        fw._check_dfu_gate_links(tmp_path, "OPENMV2")
+    obj.write_bytes(b"\x7fELF\x00tud_dfu_upload_cb\x00")
+    with pytest.raises(BuildError, match="does not reference tud_dfu_download_cb"):
+        fw._check_dfu_gate_links(tmp_path, "OPENMV2")
+
+
+def test_the_m4_bootloader_gates_dfu_and_its_firmware_locks_down(make_project, monkeypatch):
+    """The M4 has no stub to check: its bootloader gets the DFU gate (boot_gate.o, linked into
+    the bootloader alone, both callbacks renamed behind it), keeps its jump, and still ends its DFU
+    partition where the keys begin; its firmware asks the stub tree for the lockdown."""
+    from openmv_ota.build import stub as stub_mod
+    made = []
+    real = stub_mod._run_make
+    monkeypatch.setattr(stub_mod, "_run_make", lambda args: (made.append(list(args)), real(args)))
+    seen = _overlay_spy(monkeypatch)
+    root, repo, _app = make_project(boards=("OPENMV2",), ota=True, ca="tiny")
+    fw.build_firmware(root, firmware=repo, boards=["OPENMV2"], keep_build_dir=False)
+    [gate] = [a for a in made if a[-1] == "boot_gate"]
+    assert "BOARD=OPENMV2" in gate
+    assert [a for a in made if a[-1] == "lockdown"]                 # no stub, and still locks down
+    assert not [a for a in made if a[-1] == "boot_verify"]
+    assert seen["tmp"]["boot_gate.o"] == b"\x7fELF boot gate"
+    obj = next(line for line in seen["h"].splitlines() if line.startswith("INPUT("))
+    assert obj.endswith("/boot_gate.o)")
+    assert ("#if defined(LINKER_SCRIPT) && defined(BOOTLOADER) && !defined(OMV_OTA_BOOT_GATE)\n"
+            "#define OMV_OTA_BOOT_GATE\n" + obj + "\n#endif\n") in seen["h"]
+    assert seen["boot"].endswith("#define tud_dfu_download_cb omv_ota_tree_download\n"
+                                 "#define tud_dfu_upload_cb omv_ota_tree_upload\n")
+    assert ".rdonly = 1, .start = 0x08000000, .limit = 0x08007000" in seen["boot"]
+    assert "omv_ota_boot_check" not in seen["mk"]                   # its jump, as it was
+
+
+def test_an_m4_tree_whose_bootloader_cannot_be_gated_is_refused(tmp_path):
+    overlay = tmp_path / "board"
+    overlay.mkdir()
+    (overlay / "board_config.h").write_text("#define X 1\n")
+    fw._bootloader_gates_dfu(None, "OPENMV4P", overlay, tmp_path, 1)    # checks a stub: no gate
+    assert (overlay / "board_config.h").read_text() == "#define X 1\n"
+    with pytest.raises(BuildError, match="OPENMV2: no boot_config.h"):
+        fw._bootloader_gates_dfu(None, "OPENMV2", overlay, tmp_path, 1)
 
 
 def test_a_mislinked_ota_build_is_refused_before_anything_is_collected(make_project, monkeypatch):

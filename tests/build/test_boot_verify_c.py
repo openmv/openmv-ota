@@ -258,6 +258,91 @@ def test_the_h7_gate_is_readout_protection(h7_gate, optsr, closed):
     assert h7_gate(optsr) == [closed, closed]
 
 
+_F4_HAL_H = r"""
+#include <stdint.h>
+#define STM32F4
+typedef struct { volatile uint32_t OPTCR; } FLASH_TypeDef;
+extern FLASH_TypeDef host_flash;
+#define FLASH (&host_flash)
+#define FLASH_OPTCR_RDP_Pos (8U)
+#define FLASH_OPTCR_RDP_Msk (0xFFUL << FLASH_OPTCR_RDP_Pos)
+"""
+
+
+@pytest.mark.parametrize("optcr, closed", [
+    (0x0FFFAAED, "0"),      # level 0, as an F427 resets
+    (0x0FFFBBED, "1"),      # level 1, as `flash lockdown --step close` writes it
+    (0x0FFFCCED, "1"),      # level 2
+])
+def test_the_f4_gate_is_readout_protection_in_optcr(tmp_path, optcr, closed):
+    (tmp_path / "stub_config.h").write_text(_CONFIG_H + "#define STUB_SECURE_BOOT_FUSES 1\n")
+    (tmp_path / "stub_keys.h").write_text(stub_mod.stub_keys_header(trust.root_keys(), PRODUCT_ID, 3))
+    (tmp_path / "h7_hal.h").write_text(_F4_HAL_H)          # the harness's name for the HAL
+    (tmp_path / "harness.c").write_text(_H7_HARNESS_C.replace("OPTSR_CUR", "OPTCR"))
+    exe = tmp_path / "gate"
+    subprocess.run(["gcc", "-O1", "-Wall", "-Werror", "-I", str(tmp_path), "-I", str(COMMON),
+                    "-DSTM32_HAL_H=\"h7_hal.h\"", str(tmp_path / "harness.c"),
+                    str(stub_mod.STUB_DIR / "ports" / "stm32" / "secure_gate.c"), "-o", str(exe)],
+                   check=True)
+    out = subprocess.run([str(exe), str(optcr)], check=True, capture_output=True, text=True)
+    assert out.stdout.split() == [closed, closed]
+
+
+# The M4's bootloader DFU gate (common/boot_gate.c): TinyUSB's two callbacks, the bootloader's own
+# behind them, and the gate a flag.
+_GATE_HARNESS_C = r"""
+#include <stdio.h>
+#include <stdlib.h>
+#include "port.h"
+
+static int g_closed, g_status = -1;
+bool port_secure_boot(void) { return g_closed; }
+void tud_dfu_finish_flashing(uint8_t status) { g_status = status; }
+void omv_ota_tree_download(uint8_t itf, uint16_t block, uint8_t const *buf, uint16_t size) {
+    printf("write block=%d size=%d\n", block, size);
+}
+uint16_t omv_ota_tree_upload(uint8_t itf, uint16_t block, uint8_t *buf, uint16_t size) {
+    printf("read block=%d\n", block);
+    return size;
+}
+void tud_dfu_download_cb(uint8_t itf, uint16_t block, uint8_t const *buf, uint16_t size);
+uint16_t tud_dfu_upload_cb(uint8_t itf, uint16_t block, uint8_t *buf, uint16_t size);
+
+// <closed>: one download block and one upload block -> what the bootloader saw, the download's
+// status ("-1": the bootloader's own to give) and the upload's length
+int main(int argc, char **argv) {
+    uint8_t data[64] = { 0 };
+    if (argc != 2) return 2;
+    g_closed = atoi(argv[1]);
+    tud_dfu_download_cb(0, 3, data, sizeof data);
+    printf("%d\n", g_status);
+    printf("%d\n", tud_dfu_upload_cb(0, 4, data, sizeof data));
+    return 0;
+}
+"""
+
+
+def test_a_closed_m4_bootloader_takes_and_gives_nothing_over_dfu(tmp_path):
+    (tmp_path / "stub_config.h").write_text("#define STUB_SECURE_BOOT_FUSES 1\n")
+    (tmp_path / "harness.c").write_text(_GATE_HARNESS_C)
+    exe = tmp_path / "gate"
+    subprocess.run(["gcc", "-O1", "-Wall", "-Werror", "-Wno-unused-parameter", "-I", str(tmp_path),
+                    "-I", str(COMMON), str(tmp_path / "harness.c"), str(COMMON / "boot_gate.c"),
+                    "-o", str(exe)], check=True)
+
+    def dfu(closed):
+        return subprocess.run([str(exe), str(closed)], check=True, capture_output=True,
+                              text=True).stdout.splitlines()
+    assert dfu(0) == ["write block=3 size=64", "-1", "read block=4", "64"]   # open: as it was
+    assert dfu(1) == ["3", "0"]           # closed: errWRITE, an empty upload, the flash untouched
+
+
+def test_the_m4_stub_config_says_its_bootloader_gates_dfu():
+    assert stub_mod.boot_gate("OPENMV2")
+    assert not stub_mod.boot_gate("OPENMV4P") and not stub_mod.boot_gate("NO_SUCH_BOARD")
+    assert stub_mod.boot_magic("OPENMV2") is None                 # nothing to check: no stub
+
+
 # A DFU upload, on the host: the harness is the bootloader's own answer and the gate.
 _UPLOAD_HARNESS_C = r"""
 #include <stdio.h>
@@ -603,6 +688,7 @@ def _gnu_make_4() -> bool:
     ("OPENMVPT", "ports/stm32/secure_gate.c"),
     ("OPENMV_N6", "ports/stm32/secure_gate.c"),
     ("OPENMV_RT1060", "ports/mimxrt/secure_gate.c"),
+    ("OPENMV2", "ports/stm32/secure_gate.c"),   # no stub: the bootloader's DFU gate, the lockdown
     ("ARDUINO_GIGA", ""),                   # Arduino's bootloader: no check, no gate, no lockdown
 ])
 def test_the_stub_makefile_gives_each_board_its_gate(board, gate, tmp_path):
@@ -614,6 +700,8 @@ def test_the_stub_makefile_gives_each_board_its_gate(board, gate, tmp_path):
     out = subprocess.run(
         ["make", "-s", "-C", str(stub_mod.STUB_DIR), "BOARD=%s" % board, "OMV_DIR=%s" % tmp_path,
          "KEYS_DIR=%s" % tmp_path, "BUILD=%s" % (tmp_path / "build"),
-         "--eval=show-gate: ; @echo '[$(LOCKDOWN_APPLIES)] [$(BOOT_VERIFY_PORT_SRC)]'", "show-gate"],
+         "--eval=show-gate: ; @echo '[$(LOCKDOWN_APPLIES)] [$(BOOT_VERIFY_PORT_SRC)] "
+         "[$(LOCKDOWN_CHANNELS)]'", "show-gate"],
         check=True, capture_output=True, text=True).stdout.strip().splitlines()[-1]
-    assert out == "[%s] [%s]" % ("1" if gate else "", gate)
+    # the M4's RAM takes three channel copies; the others, the lockdown's default
+    assert out == "[%s] [%s] [%s]" % ("1" if gate else "", gate, "3" if board == "OPENMV2" else "")

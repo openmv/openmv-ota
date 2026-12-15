@@ -236,10 +236,19 @@ def boot_magic(name: str) -> tuple[int, int] | None:
     return found["MAGIC_ADDR"], found["MAGIC_VALUE"]
 
 
-def build_boot_verify(p, name: str, dest: Path, jobs) -> Path:
-    """The bootloader's check of the stub (``common/boot_verify.c``) for ``name``: one object,
-    written to ``dest``, built with the roots, product id and secure-boot setting the stub is
-    built with, for ``build firmware`` to link into the bootloader."""
+def boot_gate(name: str) -> bool:
+    """Whether ``name`` is a board with no stub whose bootloader gates DFU instead of checking a
+    stub (``STUB_BOOT_GATE`` in its stub-tree config: the OpenMV Cam M4, ``common/boot_gate.c``)."""
+    try:
+        text = (STUB_DIR / "boards" / name / "stub_config.h").read_text(encoding="utf-8")
+    except OSError:
+        return False
+    return re.search(r"(?m)^[ \t]*#define[ \t]+STUB_BOOT_GATE[ \t]+\(?1\)?", text) is not None
+
+
+def _build_boot_object(p, name: str, target: str, dest: Path, jobs) -> Path:
+    """The stub build's ``target`` object for the bootloader of ``name``, written to ``dest``,
+    built with the roots, product id and secure-boot setting the stub is built with."""
     from openmv_ota.ota.errors import OtaError
     from openmv_ota.ota.keys import read_root_keys
     try:
@@ -248,14 +257,26 @@ def build_boot_verify(p, name: str, dest: Path, jobs) -> Path:
         raise BuildError(str(e)) from None
     tmp = Path(tempfile.mkdtemp(prefix="openmv-ota-bootcheck-"))
     try:
-        _run_make(_make_args(p, name, roots, tmp, jobs) + ["boot_verify"])
-        built = tmp / "build" / "boot_verify.o"
+        _run_make(_make_args(p, name, roots, tmp, jobs) + [target])
+        built = tmp / "build" / (target + ".o")
         if not built.is_file():
-            raise BuildError("the stub build produced no boot_verify.o for %s" % name)
+            raise BuildError("the stub build produced no %s.o for %s" % (target, name))
         shutil.copyfile(built, dest)
         return dest
     finally:
         shutil.rmtree(tmp, ignore_errors=True)
+
+
+def build_boot_verify(p, name: str, dest: Path, jobs) -> Path:
+    """The bootloader's check of the stub (``common/boot_verify.c``) for ``name``: one object,
+    written to ``dest``, for ``build firmware`` to link into the bootloader."""
+    return _build_boot_object(p, name, "boot_verify", dest, jobs)
+
+
+def build_boot_gate(p, name: str, dest: Path, jobs) -> Path:
+    """The bootloader's DFU gate (``common/boot_gate.c``) for ``name``, a board with no stub: one
+    object, written to ``dest``, for ``build firmware`` to link into the bootloader."""
+    return _build_boot_object(p, name, "boot_gate", dest, jobs)
 
 
 # The firmware symbols the device lockdown wraps (``common/lockdown.c``): the REPL's two entry

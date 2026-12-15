@@ -112,16 +112,16 @@ def register(flash_parser: argparse.ArgumentParser):
 
     p_ld = sub.add_parser("lockdown", help="close a camera's boot chain with fuses, one step at "
                                            "a time (OPENMV_N6, OPENMV_RT1060): status, hash, close; "
-                                           "on OPENMV_AE3, status only; on OPENMV4P and OPENMVPT, "
-                                           "readout protection: status, close, open")
+                                           "on OPENMV_AE3, status only; on OPENMV4P, OPENMVPT and "
+                                           "OPENMV2, readout protection: status, close, open")
     p_ld.add_argument("project", nargs="?", default=".", help="project directory (default: .)")
     p_ld.add_argument("-b", "--board", required=True, metavar="NAME",
-                      help="the board (OPENMV_N6, OPENMV_RT1060, OPENMV_AE3, OPENMV4P, OPENMVPT)")
+                      help="the board (OPENMV_N6, OPENMV_RT1060, OPENMV_AE3, OPENMV4P, OPENMVPT, OPENMV2)")
     p_ld.add_argument("--step", required=True, choices=("status", "hash", "close", "open"),
                       help="status: read only. hash: burn the ROM key table's hash (fuse words "
-                           "160-167). close: make the boot ROM enforce it (on the STM32H7: "
-                           "readout protection level 1). open: the STM32H7's level 1 back to 0 "
-                           "from its ROM's DFU, which erases the whole camera")
+                           "160-167). close: make the boot ROM enforce it (on the STM32H7 and the "
+                           "M4: readout protection level 1). open: their level 1 back to 0 "
+                           "from the ROM's DFU, which erases the whole camera")
     p_ld.add_argument("--confirm", metavar="UID",
                       help="the camera's unique id, as --step status prints it: what a burning "
                            "step needs, because nothing burned comes back (--step open: erase)")

@@ -1,7 +1,7 @@
 """``flash lockdown``: close a camera's boot chain, one irreversible step at a time (OPENMV_N6
 here; the RT1062's HAB steps are in ``lockdown_rt``, the AE3's status in ``lockdown_alif``, and
-the H7 Plus's and the Pure Thermal's readout protection, the one lock that comes back, in
-``lockdown_stm32``).
+the H7 Plus's, the Pure Thermal's and the M4's readout protection, the one lock that comes back,
+in ``lockdown_stm32``).
 
 The N6's boot ROM checks the bootloader against the project's ROM key table (``project keys
 rom``) once the table's hash is in fuse words 160-167, and enforces the check once the life
@@ -54,7 +54,7 @@ REPL_RETRY_S = 3.0
 N6_BOARDS = ("OPENMV_N6",)
 RT_BOARDS = ("OPENMV_RT1060",)
 ALIF_BOARDS = ("OPENMV_AE3",)      # status only: lockdown_alif
-STM32_BOARDS = ("OPENMV4P", "OPENMVPT")   # readout protection: lockdown_stm32
+STM32_BOARDS = ("OPENMV4P", "OPENMVPT", "OPENMV2")   # readout protection: lockdown_stm32
 BOARDS = N6_BOARDS + RT_BOARDS + ALIF_BOARDS + STM32_BOARDS
 
 # The device side: MicroPython, run with `mpremote exec`, and plain Python too, so the tests run
@@ -294,8 +294,9 @@ def run(root, board: str, step: str, *, serial: str | None = None, mpremote: str
         return 0
     if stm32:
         print("readout protection is at level 1: the debug port and the ROM's DFU no longer "
-              "reach this camera's flash, and from its next boot its firmware has no REPL. Only "
-              "--step open (BOOT0 held at power-on) takes it back, and that erases the camera.")
+              "reach this camera's flash%s, and from its next boot its firmware has no REPL. Only "
+              "--step open (BOOT0 held at power-on) takes it back, and that erases the camera."
+              % (" from its next reset" if board == "OPENMV2" else ""))
         return 0
     if rt:
         print("SEC_CONFIG[1] burned: HAB is closed from the next boot, and the boot ROM runs only "
