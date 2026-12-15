@@ -608,6 +608,19 @@ of its flash as the project's bootloader has), and `--step open` takes level 1 b
 ROM's DFU: dfu-util's read-unprotect, then a read of the flash's first bytes, which the ROM
 gives only on an open chip and which must come back erased.
 
+The M4 (STM32F427) has the same gate, in `FLASH_OPTCR` (where the RDP byte, the option lock and
+the start bit share one register, and a new level protects from the next reset), and no stub.
+Its bootloader jumps to whatever firmware DFU wrote, so a check of what it wrote would have
+nothing to check with. On a closed chip it writes nothing over DFU instead: the bootloader an OTA
+build makes for it links `stub/common/boot_gate.c` (built from the stub tree, which has a board
+directory for the M4 with only that gate and the lockdown in it), which takes TinyUSB's download
+and upload callbacks, answers a download with errWRITE and an upload with nothing, and calls the
+bootloader's own, renamed in the overlay's `boot_config.h`, only on an open chip. The build reads
+TinyUSB's object afterwards for both callbacks, as it does for the upload alone on the others. A
+locked M4 changes only through its firmware until `--step open`. Its firmware links the device
+lockdown too, with three channel copies: its CCM holds the data, the stack and the heap, and had
+some 370 bytes to spare.
+
 ### The firmware refuses the REPL and script injection
 
 Secure boot decides what a camera boots. It says nothing about what the firmware, once booted,
@@ -645,7 +658,7 @@ frozen `boot.py` runs the app from `/rom`), and everything the cloud SDK does ov
 "Locked" is `port_secure_closed()`, a read beside the stub's gate in each port's `secure_gate.c`:
 the N6's fuse word 18, bits 3:0 (the life cycle, which `flash lockdown --step close` burns), the
 RT1062's SEC_CONFIG[1], the AE3's SE life cycle past DM, each failing closed when it cannot be
-read, and the STM32H743's readout protection at any level but 0. Not `port_secure_boot()`, which the stub's gate also takes on the key hash alone: with the
+read, and the STM32H743's and the M4's readout protection at any level but 0. Not `port_secure_boot()`, which the stub's gate also takes on the key hash alone: with the
 hash burned and the ROM still open, whoever holds the camera reflashes it with firmware of their
 own, so a lockdown there protects nothing, and `flash lockdown` has its `close` step still to run
 over the REPL. So `close` is the last command a camera takes over its REPL, and `--step status`

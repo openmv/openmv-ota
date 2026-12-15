@@ -108,6 +108,10 @@ def test_firmware_lockdown_is_nothing_where_it_does_not_apply(make_project, monk
     monkeypatch.setattr(stub_mod, "build_lockdown",
                         lambda *a: pytest.fail("no stub, no lockdown"))
     assert fw._firmware_lockdown(p, repo, "OPENMV4", overlay, tmp_path, 1) == []
+    # no stub but a bootloader gate (the M4): asked, and linked
+    monkeypatch.setattr(stub_mod, "build_lockdown", lambda _p, n, dest, _j: dest)
+    assert fw._firmware_lockdown(p, repo, "OPENMV2", overlay, tmp_path, 1) == list(stub_mod.LOCKDOWN_WRAPS)
+    (overlay / "board_config.h").write_text("#define OMV_X 1\n")
     # a stub board whose port cannot read its fuses (nothing forced): no object, nothing added
     monkeypatch.setattr(stub_mod, "build_lockdown", lambda *a: None)
     assert fw._firmware_lockdown(p, repo, "OPENMV_N6", overlay, tmp_path, 1) == []

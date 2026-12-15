@@ -142,6 +142,10 @@ $(LOCKDOWN_OBJS): CFLAGS += -I$(OMV_DIR)/protocol -I$(OMV_DIR)/common -I$(OMV_DI
 ifeq ($(LOCKDOWN_FORCE), 1)
 $(LOCKDOWN_OBJS): CFLAGS += -DOMV_OTA_LOCKDOWN_FORCE -DSTUB_SECURE_BOOT_FORCE
 endif
+# The pool of sanitized channel copies (lockdown.c), where a board's RAM wants it smaller.
+ifneq ($(LOCKDOWN_CHANNELS),)
+$(LOCKDOWN_OBJS): CFLAGS += -DOMV_OTA_LOCKDOWN_CHANNELS=$(LOCKDOWN_CHANNELS)
+endif
 
 $(BUILD)/lockdown:
 	mkdir -p $@
@@ -161,9 +165,31 @@ lockdown:
 	@echo "lockdown: $(BOARD)'s port cannot read its secure boot fuses and nothing forces it -- no object"
 endif
 
+# The bootloader's DFU GATE (common/boot_gate.c), for `build firmware` to link into the
+# bootloader of a board with no stub (stub_config.h: STUB_BOOT_GATE, the OpenMV Cam M4), in place
+# of its check of the stub: nothing checks what such a bootloader writes before it runs it, so on
+# a closed chip it takes no DFU download and gives out no upload. One object, built as
+# boot_verify.o is, every symbol local but TinyUSB's two DFU callbacks.
+BOOT_GATE_ENTRY := tud_dfu_download_cb tud_dfu_upload_cb
+BOOT_GATE_SRC := common/boot_gate.c $(BOOT_VERIFY_PORT_SRC)
+BOOT_GATE_OBJS := $(addprefix $(BUILD)/gate/, $(notdir $(BOOT_GATE_SRC:.c=.o)))
+
+$(BUILD)/gate:
+	mkdir -p $@
+
+$(BUILD)/gate/%.o: %.c | $(BUILD)/gate
+	@echo "CC $(notdir $<) (bootloader DFU gate)"
+	@$(CC) $(CFLAGS) -c -o $@ $<
+
+$(BUILD)/boot_gate.o: $(BOOT_GATE_OBJS)
+	$(CC) -mthumb -mcpu=$(CPU) -r -nostdlib -o $(BUILD)/gate/combined.o $^
+	$(OBJCOPY) $(addprefix --keep-global-symbol=,$(BOOT_GATE_ENTRY)) $(BUILD)/gate/combined.o $@
+
+boot_gate: $(BUILD)/boot_gate.o
+
 clean:
 	rm -rf $(BUILD)
 
-.PHONY: all clean boot_verify lockdown
+.PHONY: all clean boot_verify boot_gate lockdown
 
--include $(OBJS:%.o=%.d) $(BOOT_VERIFY_OBJS:%.o=%.d) $(LOCKDOWN_OBJS:%.o=%.d)
+-include $(OBJS:%.o=%.d) $(BOOT_VERIFY_OBJS:%.o=%.d) $(LOCKDOWN_OBJS:%.o=%.d) $(BOOT_GATE_OBJS:%.o=%.d)

@@ -82,6 +82,15 @@ $(BUILD)/boot/secure_gate.o: CFLAGS += -mcmse
 $(BUILD)/lockdown/secure_gate.o: CFLAGS += -mcmse
 endif
 
+# A board with no stub (the OpenMV Cam M4) builds only the bootloader's DFU gate and the
+# firmware's lockdown here, both reading readout protection (board.mk: STUB_RDP_GATE := 1).
+ifeq ($(HAL_SERIES),f4)
+ifeq ($(STUB_RDP_GATE),1)
+CFLAGS += -DSTUB_SECURE_BOOT_FUSES
+BOOT_VERIFY_PORT_SRC := $(PORT_DIR)/secure_gate.c
+endif
+endif
+
 ifeq ($(HAL_SERIES),h7)
 CFLAGS += -Ilib/aes
 # A board whose bootloader checks the stub (board.mk: STUB_RDP_GATE := 1, the OpenMV H7 Plus and

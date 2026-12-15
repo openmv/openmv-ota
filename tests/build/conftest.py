@@ -110,6 +110,9 @@ def _fake_stub_make(request, monkeypatch):
         if "boot_verify" in args:       # the bootloader's check of the stub (an N6 firmware)
             (Path(kv["BUILD"]) / "boot_verify.o").write_bytes(b"\x7fELF boot check")
             return
+        if "boot_gate" in args:         # the bootloader's DFU gate (an M4 firmware: no stub)
+            (Path(kv["BUILD"]) / "boot_gate.o").write_bytes(b"\x7fELF boot gate")
+            return
         (Path(kv["BUILD"]) / "stub.bin").write_bytes(b"STUB" * 64)
     monkeypatch.setattr(stub_mod, "_run_make", fake)
 

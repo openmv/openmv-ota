@@ -291,6 +291,7 @@ def _build_one(p, repo: Path, name: str, out_dir: Path, *, jobs, incremental,
             overlay = _board_overlay(repo, name, tmp)
             if overlay is not None:
                 _bootloader_checks_stub(p, repo, name, overlay, tmp, jobs)
+                _bootloader_gates_dfu(p, name, overlay, tmp, jobs)
                 _bootloader_keeps_keys(name, overlay)
                 _bootloader_rewritable(p, name, overlay)
                 lockdown_wraps = _firmware_lockdown(p, repo, name, overlay, tmp, jobs)
@@ -897,6 +898,35 @@ def _bootloader_checks_stub(p, repo: Path, name: str, overlay: Path, tmp: Path, 
                  "closed chip.\n#define tud_dfu_upload_cb omv_ota_tree_upload\n", encoding="utf-8")
 
 
+def _bootloader_gates_dfu(p, name: str, overlay: Path, tmp: Path, jobs) -> None:
+    """On a board with no stub (``STUB_BOOT_GATE``: the OpenMV Cam M4), have the bootloader this
+    build makes take no DFU download and give out no upload on a closed chip
+    (``stub/common/boot_gate.c``). Nothing checks what its DFU writes before the bootloader runs
+    it, so a closed one writes nothing. The object takes TinyUSB's two DFU callbacks, and the
+    overlay's ``boot_config.h`` renames the bootloader's own, which it calls on an open chip
+    only; the overlay's ``board_config.h`` adds it to the bootloader's link alone. The firmware
+    tree is not edited."""
+    from . import stub as stub_mod
+    if not stub_mod.boot_gate(name):
+        return
+    c = overlay / "boot_config.h"
+    if not c.is_file():
+        raise BuildError("%s: no boot_config.h in the firmware tree's board: its bootloader's DFU "
+                         "cannot be gated, and a locked camera would take any firmware over USB"
+                         % name, exit_code=2)
+    obj = stub_mod.build_boot_gate(p, name, tmp / "boot_gate.o", jobs)
+    h = overlay / "board_config.h"
+    h.write_text(h.read_text(encoding="utf-8")
+                 + "\n// openmv-ota: the bootloader's DFU gate, in its link only (once: the link\n"
+                 "// script includes this file more than once).\n"
+                 "#if defined(LINKER_SCRIPT) && defined(BOOTLOADER) && !defined(OMV_OTA_BOOT_GATE)\n"
+                 "#define OMV_OTA_BOOT_GATE\nINPUT(%s)\n#endif\n" % obj.as_posix(), encoding="utf-8")
+    c.write_text(c.read_text(encoding="utf-8")
+                 + "\n// openmv-ota: DFU goes to boot_gate.o first, which refuses it on a closed chip.\n"
+                 "#define tud_dfu_download_cb omv_ota_tree_download\n"
+                 "#define tud_dfu_upload_cb omv_ota_tree_upload\n", encoding="utf-8")
+
+
 def _firmware_lockdown(p, repo: Path, name: str, overlay: Path, tmp: Path, jobs) -> list[str]:
     """Have the firmware this build makes refuse, on a locked camera, the USB paths that could
     change what it runs: the REPL, and the IDE protocol's channel writes/ioctls/exec (script
@@ -910,9 +940,10 @@ def _firmware_lockdown(p, repo: Path, name: str, overlay: Path, tmp: Path, jobs)
     carries that hook until openmv has it). On an open camera every wrapper calls straight
     through, so dev cameras are unchanged. Returns the wrapped symbols, for the link check
     (:func:`_check_lockdown_links`); empty when the lockdown does not apply to this board -- no
-    boot stub, or a port that cannot read its fuses with no ``[ota].lockdown`` to force it."""
+    boot stub (and no bootloader gate: the M4 has the lockdown without a stub), or a port that
+    cannot read its fuses with no ``[ota].lockdown`` to force it."""
     from . import stub as stub_mod
-    if get_board(name).stub is None:
+    if get_board(name).stub is None and not stub_mod.boot_gate(name):
         return []
     obj = stub_mod.build_lockdown(p, name, tmp / "lockdown.o", jobs)
     if obj is None:                                  # no fuse read on this port, nothing forced
@@ -1615,26 +1646,28 @@ def _check_dfu_gate_links(repo: Path, name: str) -> None:
     renamed reader. The symbol names live in the object's string table, so a byte scan sees
     them without a toolchain ``nm``."""
     from . import stub as stub_mod
-    if stub_mod.boot_magic(name) is None:        # this board's bootloader has no DFU upload gate
+    gated = ["upload"] + (["download"] if stub_mod.boot_gate(name) else [])
+    if stub_mod.boot_magic(name) is None and len(gated) == 1:   # no DFU gate on this bootloader
         return
     objs = list((repo / "build" / name / "boot").rglob("dfu_device.o"))
     if not objs:                                 # no TinyUSB DFU class in the bootloader: nothing to gate
         return
     for obj in objs:
         data = obj.read_bytes()
-        if b"omv_ota_tree_upload" in data:
-            raise BuildError(
-                "%s: the bootloader's DFU upload gate is bypassed -- TinyUSB's %s carries the "
-                "renamed reader (omv_ota_tree_upload), so an upload reaches the camera's flash "
-                "without the closed-chip check. boot_config.h's rename leaked into TinyUSB's "
-                "translation unit (a force-include?); a locked camera would read its flash back "
-                "over USB. The gate must stay boot_verify.o's tud_dfu_upload_cb."
-                % (name, obj.name), exit_code=1)
-        if b"tud_dfu_upload_cb" not in data:
-            raise BuildError(
-                "%s: TinyUSB's %s does not reference tud_dfu_upload_cb, the callback the read "
-                "block gates -- the firmware tree's DFU stack is not the one this openmv-ota "
-                "knows how to gate" % (name, obj.name), exit_code=1)
+        for op in gated:
+            if b"omv_ota_tree_" + op.encode() in data:
+                raise BuildError(
+                    "%s: the bootloader's DFU %s gate is bypassed -- TinyUSB's %s carries the "
+                    "renamed callback (omv_ota_tree_%s), so a DFU %s reaches the camera's flash "
+                    "without the closed-chip check. boot_config.h's rename leaked into TinyUSB's "
+                    "translation unit (a force-include?); a locked camera would answer it over "
+                    "USB. The gate must stay the object's tud_dfu_%s_cb."
+                    % (name, op, obj.name, op, op, op), exit_code=1)
+            if b"tud_dfu_%s_cb" % op.encode() not in data:
+                raise BuildError(
+                    "%s: TinyUSB's %s does not reference tud_dfu_%s_cb, the callback the DFU "
+                    "gate takes -- the firmware tree's DFU stack is not the one this openmv-ota "
+                    "knows how to gate" % (name, obj.name, op), exit_code=1)
 
 
 def _check_bootloader_room(name: str, boot: Path) -> None:
