@@ -65,7 +65,10 @@ int __wrap_omv_protocol_init_default(void);
 static const omv_protocol_channel_t *registry[64];
 static int n;
 int __real_omv_protocol_register_channel(const omv_protocol_channel_t *c) {
-    if (c == NULL) return -1;
+    if (c == NULL) {                    /* openmv's reads the channel first: never hand it NULL */
+        printf("NULL reached register_channel\n");
+        exit(1);
+    }
     registry[n++] = c;
     return 0;
 }
@@ -114,7 +117,7 @@ int main(int argc, char **argv) {
     printf("%d\n", registry[n - 1] == &stdout_ch);
     __wrap_omv_protocol_register_channel(&usb);                /* the transport: as it is */
     printf("%d\n", registry[n - 1] == &usb);
-    printf("%d\n", __wrap_omv_protocol_register_channel(NULL));
+    printf("%d\n", n);                                       /* (no NULL registered) */
 
     /* an app's channels, each with a write path: copies until the pool is full, then refused */
     static omv_protocol_channel_t app[12];
@@ -165,7 +168,7 @@ def test_a_locked_camera_registers_only_what_the_host_cannot_write(lockdown):
         "1",                # registered again (protocol.init): the same copy
         "1",                # stdout has nothing to strip: registered as it is
         "1",                # the transport writes the host's answers: registered as it is
-        "-1",               # nothing is nothing
+        "7",                # usb, stdin, stdout, stdin's copy; stdin's again, stdout, usb
         "7 5",              # stdin took one of the eight copies; past that, refused
         "0 1",              # full, a channel it already copied still gets that copy
     ]

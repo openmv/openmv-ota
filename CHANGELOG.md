@@ -15,7 +15,10 @@ follow [Semantic Versioning](https://semver.org/spec/v2.0.0.html).
   locked chip, and the stub and the firmware's lockdown read the same option byte. Until now a
   stub written over DFU ran whatever it was, so readout protection would have kept nothing.
   `--step status` reads where a camera stands; `--step open` takes level 1 back from the ROM's
-  DFU, which erases the whole camera.
+  DFU, which erases the whole camera. The stub's version is now 2, and a bootloader that checks
+  the stub runs none older: a version-1 H7 stub, sealed by the project's own factory key, treats
+  every chip as open, so written over DFU to a locked camera it would boot a firmware that read
+  the keys out (found by a security review of this change).
 - **A camera's key report was signed only in part, and signed what a desk chose.** At a
   desk the camera signed the desk's challenge, as it came, and nothing else: its exchange key
   and its id rode unsigned, so something between the camera and the desk could swap them, and

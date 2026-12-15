@@ -91,8 +91,9 @@ def check(tmp_path_factory):
     return _check_with(tmp_path_factory.mktemp("bootcheck"), PRODUCT_ID)
 
 
-def _sealed(code=b"\x00\xbf" * 600, *, signer=None, stub_version=1, product_id=PRODUCT_ID):
+def _sealed(code=b"\x00\xbf" * 600, *, signer=None, stub_version=None, product_id=PRODUCT_ID):
     signer = signer or _Signer()
+    stub_version = stub_mod.stub_version() if stub_version is None else stub_version
     return F.seal(code, SECTOR, stub_version=stub_version, product_id=product_id,
                   certificate=signer.certificate, signer=signer)
 
@@ -405,6 +406,17 @@ def test_the_rt_bootloader_runs_a_sealed_stub_whose_vectors_the_hash_covers(sbl)
     sector[0x2004] ^= 1                                            # a changed entry point
     assert sbl.app(bytes(sector)) == "stay"
     assert sbl.app(_sealed(code, signer=_Signer(root_priv=keys.generate_private_key(trust.SPEC)))) == "stay"
+
+
+def test_a_bootloader_built_now_runs_no_stub_from_before_the_h7_gate(sbl):
+    """Version-1 stubs sealed for the H7 Plus treat every chip as open and boot whatever DFU
+    wrote: on a chip locked since, a firmware of the holder's that reads the keys out. A
+    bootloader that checks the stub is built with STUB_VERSION as its floor (2 and up), so it
+    runs none, sealed by the project's own factory key or not."""
+    code = b"\x00\xbf" * 0x1100
+    assert stub_mod.stub_version() >= 2
+    assert sbl.app(_sealed(code, stub_version=1)) == "stay"
+    assert sbl.app(_sealed(code)) == "run"
 
 
 def test_the_rt_bootloader_runs_anything_on_an_open_chip(sbl):

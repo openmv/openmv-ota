@@ -101,8 +101,8 @@ static size_t omv_lockdown_channels_n;
 // STATUS_INVALID (a NULL handler), and omv_protocol_exec_script() returns false (NULL exec).
 // Read-only monitoring (read/readp/poll/size/shape/lock/unlock) is kept. A copy already made of
 // the same channel is shared (protocol.init registers the default channels again). With the pool
-// full it refuses by returning NULL, which the real register_channel rejects -- failing closed,
-// not passing a live channel through.
+// full it returns NULL, and the caller refuses the channel itself -- failing closed, not passing a
+// live channel through. (Not to the real register_channel: that reads the channel it is given.)
 static const omv_protocol_channel_t *omv_lockdown_sanitize(const omv_protocol_channel_t *channel) {
     if (channel->write == NULL && channel->ioctl == NULL && channel->exec == NULL &&
         !(channel->flags & (uint32_t) OMV_PROTOCOL_CHANNEL_FLAG_WRITE)) {
@@ -134,6 +134,9 @@ int __real_omv_protocol_init_default(void);
 int __wrap_omv_protocol_register_channel(const omv_protocol_channel_t *channel) {
     if (omv_lockdown_active() && channel != NULL && !OMV_PROTOCOL_CHANNEL_IS_TRANSPORT(channel)) {
         channel = omv_lockdown_sanitize(channel);
+        if (channel == NULL) {
+            return -1;                  // the pool is full: refused
+        }
     }
     return __real_omv_protocol_register_channel(channel);
 }

@@ -257,7 +257,8 @@ def test_the_sealed_stub_is_refused_when_its_code_leaves_no_room_for_the_footer(
 
 
 def test_stub_version_comes_from_the_stub_sources(monkeypatch, tmp_path):
-    assert stub_mod.stub_version() >= 1
+    # 2: the first H7 stub that reads readout protection; no bootloader built now runs a 1
+    assert stub_mod.stub_version() >= 2
     (tmp_path / "common").mkdir()
     (tmp_path / "common" / "stub.h").write_text("#define STUB_OTHER (3)\n")
     monkeypatch.setattr(stub_mod, "STUB_DIR", tmp_path)
