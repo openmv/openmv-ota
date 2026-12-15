@@ -32,12 +32,15 @@
  * [ota].lockdown) forces the locked behavior on an unlocked bench camera so it can be tested
  * without burning fuses.
  *
- * RAM BUDGET: the only allocation here is one fixed array of OMV_PROTOCOL_CHANNEL_MAX channel
- * descriptors (the registry's own size), sized by a constant we control -- never by anything
- * off the wire. Each is a copy of a channel the firmware itself registered.
+ * RAM BUDGET: the only allocation here is one fixed array of OMV_OTA_LOCKDOWN_CHANNELS (8)
+ * channel descriptors, ~90 bytes each, sized by a constant we control -- never by anything off
+ * the wire. Each is a copy of a channel the firmware registered with something to strip; a
+ * channel with nothing to strip is registered as it is, and one registered again shares its
+ * copy. The registry's own size (32) was ~2.8 KB of copies, which the H7 Plus's SRAM1 has not.
  */
 #include <stdbool.h>
 #include <stddef.h>
+#include <string.h>
 
 #include "stub.h"
 #include "port.h"                       // port_secure_closed(): the stub's own fuse/SE read
@@ -84,33 +87,43 @@ int __wrap_pyexec_raw_repl(void) {
 
 /* ---- The IDE protocol: strip behavior-changing ops from channels when locked. ---------- */
 
-// The registry's size: OMV_PROTOCOL_CHANNEL_MAX in openmv today; a tree from before the rename
-// still says OMV_PROTOCOL_MAX_CHANNELS.
-#if !defined(OMV_PROTOCOL_CHANNEL_MAX) && defined(OMV_PROTOCOL_MAX_CHANNELS)
-#define OMV_PROTOCOL_CHANNEL_MAX OMV_PROTOCOL_MAX_CHANNELS
+// The sanitized copies: the registry keeps the POINTER we pass it, so they live for the program.
+// The firmware's own channels need three (stdin, stream, profile: stdout has nothing to strip),
+// the rest are for an app's.
+#ifndef OMV_OTA_LOCKDOWN_CHANNELS
+#define OMV_OTA_LOCKDOWN_CHANNELS (8)
 #endif
-
-// A sanitized copy of a registered channel: the registry keeps the POINTER we pass it, so the
-// copies live for the program. One per channel the registry can hold.
-static omv_protocol_channel_t omv_lockdown_channels[OMV_PROTOCOL_CHANNEL_MAX];
+static omv_protocol_channel_t omv_lockdown_channels[OMV_OTA_LOCKDOWN_CHANNELS];
 static size_t omv_lockdown_channels_n;
 
-// Return a copy of channel with the host's write/ioctl/exec paths removed: CHANNEL_WRITE and
-// CHANNEL_IOCTL then answer STATUS_INVALID (a NULL handler), and omv_protocol_exec_script()
-// returns false (NULL exec). Read-only monitoring (read/readp/poll/size/shape/lock/unlock) is
-// kept. On overflow (never: the pool is the registry's size) it refuses by returning NULL,
-// which the real register_channel rejects -- failing closed, not passing a live channel through.
+// The channel to register in place of ``channel``: the channel itself when it has no host write,
+// ioctl or exec path, else a copy with those removed -- CHANNEL_WRITE and CHANNEL_IOCTL then answer
+// STATUS_INVALID (a NULL handler), and omv_protocol_exec_script() returns false (NULL exec).
+// Read-only monitoring (read/readp/poll/size/shape/lock/unlock) is kept. A copy already made of
+// the same channel is shared (protocol.init registers the default channels again). With the pool
+// full it refuses by returning NULL, which the real register_channel rejects -- failing closed,
+// not passing a live channel through.
 static const omv_protocol_channel_t *omv_lockdown_sanitize(const omv_protocol_channel_t *channel) {
-    if (omv_lockdown_channels_n >= OMV_PROTOCOL_CHANNEL_MAX) {
+    if (channel->write == NULL && channel->ioctl == NULL && channel->exec == NULL &&
+        !(channel->flags & (uint32_t) OMV_PROTOCOL_CHANNEL_FLAG_WRITE)) {
+        return channel;
+    }
+    omv_protocol_channel_t s;
+    memcpy(&s, channel, sizeof(s));     // padding too: memcmp below compares every byte
+    s.write = NULL;
+    s.ioctl = NULL;
+    s.exec = NULL;
+    s.flags &= ~(uint32_t) OMV_PROTOCOL_CHANNEL_FLAG_WRITE;
+    for (size_t i = 0; i < omv_lockdown_channels_n; i++) {
+        if (memcmp(&omv_lockdown_channels[i], &s, sizeof(s)) == 0) {
+            return &omv_lockdown_channels[i];
+        }
+    }
+    if (omv_lockdown_channels_n >= OMV_OTA_LOCKDOWN_CHANNELS) {
         return NULL;
     }
-    omv_protocol_channel_t *s = &omv_lockdown_channels[omv_lockdown_channels_n++];
-    *s = *channel;
-    s->write = NULL;
-    s->ioctl = NULL;
-    s->exec = NULL;
-    s->flags &= ~(uint32_t) OMV_PROTOCOL_CHANNEL_FLAG_WRITE;
-    return s;
+    memcpy(&omv_lockdown_channels[omv_lockdown_channels_n], &s, sizeof(s));
+    return &omv_lockdown_channels[omv_lockdown_channels_n++];
 }
 
 int __real_omv_protocol_register_channel(const omv_protocol_channel_t *channel);

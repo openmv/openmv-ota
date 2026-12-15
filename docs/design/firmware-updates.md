@@ -626,9 +626,13 @@ fuses), under the linker's `--wrap` of four of the firmware's symbols:
 - `omv_protocol_init_default`, which registers the firmware's default channels: the wrapper lets
   it, then registers over the stdin channel's slot a copy with `write`, `ioctl` and `exec`
   cleared and the write flag off. `omv_protocol_register_channel`, for a channel the firmware or
-  the app adds later: the same copy, from a fixed pool of `OMV_PROTOCOL_CHANNEL_MAX` descriptors
-  (the registry's own size; a full pool refuses the channel). The transport channel, which the
-  protocol itself reads and writes through, is passed through whole. A host's reads (the frame
+  the app adds later: the same copy, from a fixed pool of eight (`OMV_OTA_LOCKDOWN_CHANNELS`; a
+  full pool refuses the channel). A channel with nothing to strip (stdout) is registered as it
+  is, and one registered again (`protocol.init` registers the default channels a second time)
+  shares the copy it already has: the firmware's own channels take three copies, and the pool
+  costs ~700 bytes of RAM, where one copy per registry slot (32) overflowed the H7 Plus's SRAM1
+  by 1.3 KB. The transport channel, which the protocol itself reads and writes through, is
+  passed through whole. A host's reads (the frame
   buffer, stdout, channel lists and statistics) answer; its writes and ioctls get
   `STATUS_INVALID`. `SYS_RESET` and `SYS_BOOT` are system commands the parser handles itself
   and are left alone: a reset starts the app over, and the bootloader a closed chip boots into
