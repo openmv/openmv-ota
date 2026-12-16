@@ -1357,18 +1357,19 @@ def test_soft_a_full_key_area_refuses_new_keys(area):
         soft.SecureElement.provision()
 
 
-def test_soft_keys_never_take_the_two_lowest_slots(area):
-    """The lowest slot is the flash key's and the next the boot stub's lock floor
-    (stub/common/lockfloor.h): fourteen slots hold key records, and the two below them are
-    neither written nor read as one."""
-    for i in range(14):                                    # every key slot a cut-off write
+def test_soft_keys_never_take_the_three_lowest_slots(area):
+    """The lowest slot is the flash key's and the next two the boot stub's lock floor and stub
+    pin (stub/common/lockfloor.h): thirteen slots hold key records, and the three below them
+    are neither written nor read as one."""
+    for i in range(13):                                    # every key slot a cut-off write
         area.flash[4096 - (i + 1) * 256] = 0x00
     with pytest.raises(OSError, match="no blank slot"):
         soft.SecureElement.provision()
     assert area.writes == []
-    area.flash[256:512] = _soft_record([1, 2], [_key_bytes(1), _key_bytes(2)])  # a record there
-    with pytest.raises(soft.NotProvisioned):
-        soft.SecureElement()
+    for lo in (256, 512):                                  # a record in either: not one
+        area.flash[lo:lo + 256] = _soft_record([1, 2], [_key_bytes(1), _key_bytes(2)])
+        with pytest.raises(soft.NotProvisioned):
+            soft.SecureElement()
 
 
 class _SealedArea(_KeyArea):

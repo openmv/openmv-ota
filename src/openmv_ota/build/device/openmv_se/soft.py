@@ -8,11 +8,11 @@ rewritten: firmware and romfs updates don't touch the boot partition. Opening on
 in the field either has its keys or fails, and never makes new ones on its own. All
 elliptic-curve work is mbedtls's, with the camera's keys, through ``key_store`` (below).
 
-THE KEY AREA is 4 KB: sixteen 256-byte slots. The lowest two are not this module's: on a board
+THE KEY AREA is 4 KB: sixteen 256-byte slots. The lowest three are not this module's: on a board
 whose firmware keys its flash cipher itself (the AE3) the lowest holds the camera's flash key
-(``openmv_slot_engine``, ``make_flash_key``), and the next is the boot stub's lock floor on a
-locked camera (``stub/common/lockfloor.h``); both are left alone everywhere. The other fourteen
-are filled from the top of the area down (so the area could later be made smaller without losing
+(``openmv_slot_engine``, ``make_flash_key``), and the next two are the boot stub's lock floor and
+stub pin on a locked camera (``stub/common/lockfloor.h``); all three are left alone everywhere.
+The other thirteen are filled from the top of the area down (so the area could later be made smaller without losing
 the slots in use). Each of those is one record or blank. A
 record is eight 32-byte words -- 32 bytes is the largest flash write unit here (the H7's), and
 fields are aligned to their size:
@@ -116,8 +116,9 @@ def _scan():
     blank = bytes([key_store.BLANK]) * _WORD
     newest = free = None
     damaged = False
-    for i in range(key_store.SIZE // _SLOT - 2):       # top down: the order they're written in;
-        #                                                the lowest two: the flash key, the lock floor
+    for i in range(key_store.SIZE // _SLOT - 3):       # top down: the order they're written in;
+        #                                                the lowest three: the flash key, the lock
+        #                                                floor, the stub pin
         off = key_store.SIZE - (i + 1) * _SLOT
         empty, digest = key_store.digest(off, 7 * _WORD)
         try:

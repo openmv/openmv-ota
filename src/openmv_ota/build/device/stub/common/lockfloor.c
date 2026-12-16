@@ -1,6 +1,7 @@
 /*
- * OpenMV boot stub -- the lock floor's entries (lockfloor.h has the design). Pure C over a
- * buffer: the stub reads the key area's slot into it and writes the entry it is given.
+ * OpenMV boot stub -- the lock floor's entries and the stub pin's (lockfloor.h has the
+ * design). Pure C over a buffer: the stub reads the area into it and writes the entry it is
+ * given, and the bootloader's check of the stub reads the same.
  */
 #include <string.h>
 
@@ -88,4 +89,48 @@ bool lock_floor_fallback(const lock_floor_t slots[2], const bool kept[2], lock_f
         }
     }
     return any;
+}
+
+static bool all_blank(const uint8_t *p, uint32_t n, uint8_t blank) {
+    bool is_blank = true;
+    for (uint32_t j = 0; j < n; j++) {
+        is_blank = is_blank && p[j] == blank;
+    }
+    return is_blank;
+}
+
+int lock_pin_parse(const uint8_t area[LOCK_PIN_SIZE], const bool readable[LOCK_PIN_ENTRIES],
+                   uint8_t blank, uint8_t pin[LOCK_PIN_HASH], bool *pinned) {
+    int free_at = -1;
+    *pinned = false;
+    for (int i = 0; i < LOCK_PIN_ENTRIES; i++) {
+        const uint8_t *e = area + i * LOCK_PIN_ENTRY;
+        if (!readable[i]) {
+            continue;                   // a word that faults: no entry, and never written again
+        }
+        if (all_blank(e, LOCK_PIN_ENTRY, blank)) {
+            if (free_at < 0) {
+                free_at = i;
+            }
+            continue;
+        }
+        bool valid = rd32(e) == LOCK_PIN_MAGIC;
+        for (uint32_t j = 0; j < LOCK_PIN_HASH; j++) {
+            valid = valid && (uint8_t) (e[4 + j] ^ e[32 + j]) == 0xFFU;
+        }
+        if (valid) {                    // the last valid one: entries are appended in order
+            memcpy(pin, e + 4, LOCK_PIN_HASH);
+            *pinned = true;
+        }
+    }
+    return free_at;
+}
+
+void lock_pin_entry(uint8_t out[LOCK_PIN_ENTRY], const uint8_t hash[LOCK_PIN_HASH]) {
+    memset(out, 0, LOCK_PIN_ENTRY);
+    wr32(out, LOCK_PIN_MAGIC);
+    for (uint32_t j = 0; j < LOCK_PIN_HASH; j++) {
+        out[4 + j] = hash[j];
+        out[32 + j] = (uint8_t) ~hash[j];
+    }
 }

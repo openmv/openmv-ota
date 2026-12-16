@@ -13,7 +13,10 @@
  * (openmv_ota.ota.stub_footer) verifies: a factory certificate from one of the project's
  * roots, the certified key's signature over the footer, the code hashing to what the footer
  * names, this project's product and a stub at least BOOT_MIN_STUB (the stub the bootloader
- * was built with, so an older signed stub cannot come back). Otherwise the bootloader asks
+ * was built with, so an older signed stub cannot come back). Where the board keeps a lock
+ * floor it is also the stub the camera pinned, or one whose certificate's epoch is the lock
+ * floor's or above (lockfloor.h): a factory key the project has retired seals no stub a
+ * locked camera runs, and the camera's own stub, sealed before, still runs. Otherwise the bootloader asks
  * itself for DFU and resets: it then waits in DFU, without its timeout, until a download
  * ends with a reset. DFU stays open on a closed chip; what it takes, nothing runs, and it
  * reads nothing back.
@@ -24,6 +27,7 @@
 #include "port.h"
 #include "sha256.h"
 #include "p256-m.h"
+#include "lockfloor.h"
 
 #define FOOTER_SIZE         (512)
 #define FOOTER_MAGIC        (0x53564D4FU)   // "OMVS"
@@ -43,6 +47,7 @@ typedef struct __attribute__((packed)) {
 
 _Static_assert(sizeof(footer_header_t) == FOOTER_HEADER, "footer header");
 _Static_assert(FOOTER_SIGNED == 224, "footer signed region");
+_Static_assert(LOCK_PIN_HASH_AT(0U, 0x1000U) == 0x1000U - FOOTER_SIZE + FOOTER_HEADER, "pin hash");
 
 static uint32_t boot_crc32(const uint8_t *data, size_t len) {
     uint32_t crc = 0xFFFFFFFFU;
@@ -74,6 +79,32 @@ int p256_generate_random(uint8_t *output, unsigned output_size) {
     (void) output_size;
     return P256_RANDOM_FAILED;
 }
+
+#ifdef STUB_LOCK_FLOOR_ADDR
+// Whether the stub whose code hashes to ``digest``, certified at ``epoch``, is the one the
+// camera pinned, or is at the lock floor's epoch or above (lockfloor.h). Each entry is read on
+// its own: one that cannot be read is no entry, as in the stub.
+static bool boot_stub_current(uint32_t epoch, const uint8_t digest[32]) {
+    static uint8_t area[LOCK_AREA_SIZE] __attribute__((aligned(4)));
+    bool floor_ok[LOCK_FLOOR_ENTRIES], pin_ok[LOCK_PIN_ENTRIES], pinned;
+    uint8_t pin[LOCK_PIN_HASH];
+    for (uint32_t i = 0; i < LOCK_FLOOR_ENTRIES; i++) {
+        floor_ok[i] = port_boot_read(STUB_LOCK_FLOOR_ADDR + i * LOCK_FLOOR_ENTRY,
+                                     area + i * LOCK_FLOOR_ENTRY, LOCK_FLOOR_ENTRY) == 0;
+    }
+    for (uint32_t i = 0; i < LOCK_PIN_ENTRIES; i++) {
+        pin_ok[i] = port_boot_read(STUB_LOCK_FLOOR_ADDR + LOCK_PIN_OFFSET + i * LOCK_PIN_ENTRY,
+                                   area + LOCK_PIN_OFFSET + i * LOCK_PIN_ENTRY, LOCK_PIN_ENTRY) == 0;
+    }
+    lock_pin_parse(area + LOCK_PIN_OFFSET, pin_ok, STUB_LOCK_FLOOR_BLANK, pin, &pinned);
+    if (pinned && memcmp(pin, digest, LOCK_PIN_HASH) == 0) {
+        return true;
+    }
+    lock_floor_t floor;
+    lock_floor_parse(area, floor_ok, STUB_LOCK_FLOOR_BLANK, &floor);
+    return epoch >= floor.epoch;
+}
+#endif
 
 // The stub's sector as flashed (code, 0xFF pad, footer in its last 512 bytes): does the
 // bootloader run it? On false, *why names the check it failed (`why` may be NULL).
@@ -128,6 +159,11 @@ bool omv_ota_stub_ok(const uint8_t *sector, uint32_t sector_size, uint32_t min_s
     if (memcmp(digest, f + FOOTER_HEADER, sizeof(digest)) != 0) {
         return *why = "hash", false;
     }
+    #ifdef STUB_LOCK_FLOOR_ADDR
+    if (!boot_stub_current(cert.epoch, digest)) {
+        return *why = "stub-epoch", false;
+    }
+    #endif
     return *why = NULL, true;
 }
 

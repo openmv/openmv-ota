@@ -22,12 +22,19 @@ pytestmark = pytest.mark.skipif(not (shutil.which("gcc") and shutil.which("gcov"
                                 reason="needs gcc and gcov")
 
 ENTRY, ENTRIES = 32, 8
+PIN_ENTRY, PIN_ENTRIES, PIN_HASH = 64, 4, 24
 
 
 def entry(key, epoch):
     """An entry as lockfloor.h lays it out."""
     return (b"OMVF" + struct.pack("<QQII", key, key ^ (2**64 - 1), epoch, epoch ^ (2**32 - 1))
             + bytes(4))
+
+
+def pin_entry(digest):
+    """A stub pin entry as lockfloor.h lays it out: the first 24 bytes of the stub's code hash."""
+    h = digest[:PIN_HASH]
+    return b"OMVP" + h + bytes(4) + bytes(b ^ 0xFF for b in h) + bytes(8)
 
 
 _HARNESS_C = r"""
@@ -40,7 +47,33 @@ _HARNESS_C = r"""
 // entry <key> <epoch>                         -> its 32 bytes, hex
 // raise <key> <epoch> <want key> <want epoch> -> "<raised> <key> <epoch>"
 // fallback <keyA> <epochA> <keptA> <keyB> <epochB> <keptB> -> "<any> <key> <epoch>"
+// pinparse <area file> <unreadable mask> <blank> -> "<pinned> <pin hex> <free>"
+// pinentry <hash hex>                         -> its 64 bytes, hex
 int main(int argc, char **argv) {
+    if (argc > 1 && !strcmp(argv[1], "pinparse") && argc == 5) {
+        uint8_t area[LOCK_PIN_SIZE];
+        FILE *f = fopen(argv[2], "rb");
+        if (!f || fread(area, 1, sizeof area, f) != sizeof area) return 1;
+        fclose(f);
+        bool readable[LOCK_PIN_ENTRIES], pinned;
+        unsigned mask = (unsigned) strtoul(argv[3], NULL, 0);
+        for (int i = 0; i < LOCK_PIN_ENTRIES; i++) readable[i] = !(mask & (1U << i));
+        uint8_t pin[LOCK_PIN_HASH];
+        memset(pin, 0xEE, sizeof pin);
+        int free_at = lock_pin_parse(area, readable, (uint8_t) strtoul(argv[4], NULL, 0), pin, &pinned);
+        printf("%d ", pinned);
+        for (int i = 0; i < LOCK_PIN_HASH; i++) printf("%02x", pin[i]);
+        printf(" %d\n", free_at);
+        return 0;
+    }
+    if (argc > 1 && !strcmp(argv[1], "pinentry") && argc == 3) {
+        uint8_t h[LOCK_PIN_HASH], e[LOCK_PIN_ENTRY];
+        for (int i = 0; i < LOCK_PIN_HASH; i++) sscanf(argv[2] + 2 * i, "%2hhx", &h[i]);
+        lock_pin_entry(e, h);
+        for (int i = 0; i < LOCK_PIN_ENTRY; i++) printf("%02x", e[i]);
+        printf("\n");
+        return 0;
+    }
     if (argc > 1 && !strcmp(argv[1], "parse") && argc == 5) {
         uint8_t area[LOCK_FLOOR_SIZE];
         FILE *f = fopen(argv[2], "rb");
@@ -103,7 +136,13 @@ def _build(d):
         key, epoch, free_at = run("parse", d / "area.bin", unreadable, blank)
         return int(key), int(epoch), int(free_at)
 
+    def pin_parse(area, unreadable=0, blank=0xFF):
+        (d / "pins.bin").write_bytes(area)
+        pinned, pin, free_at = run("pinparse", d / "pins.bin", unreadable, blank)
+        return pinned == "1", bytes.fromhex(pin) if pinned == "1" else None, int(free_at)
+
     run.parse = parse
+    run.pin_parse = pin_parse
     return run
 
 
@@ -176,9 +215,60 @@ def test_the_floor_asked_for_is_what_a_fallback_could_still_boot(floor, a, b, ou
     assert " ".join(got if got[0] == "1" else got[:1]) == out
 
 
+def _pins(*entries, blank=0xFF):
+    body = b"".join(entries)
+    return body + bytes([blank]) * (PIN_ENTRY * PIN_ENTRIES - len(body))
+
+
+A, B = bytes(range(32)), bytes(range(100, 132))         # two stubs' code hashes
+
+
+def test_a_pin_entry_is_laid_out_as_the_header_says(floor):
+    [hexed] = floor("pinentry", A[:PIN_HASH].hex())
+    assert bytes.fromhex(hexed) == pin_entry(A)
+    assert len(pin_entry(A)) == PIN_ENTRY
+
+
+def test_a_blank_pin_slot_pins_nothing_and_its_first_entry_is_free(floor):
+    assert floor.pin_parse(_pins()) == (False, None, 0)
+    assert floor.pin_parse(_pins(blank=0x00), blank=0x00) == (False, None, 0)    # MRAM
+    assert floor.pin_parse(_pins(blank=0x00)) == (False, None, -1)               # not 0xFF's blank
+
+
+def test_the_pin_is_the_last_valid_entry(floor):
+    assert floor.pin_parse(_pins(pin_entry(A))) == (True, A[:PIN_HASH], 1)
+    assert floor.pin_parse(_pins(pin_entry(A), pin_entry(B))) == (True, B[:PIN_HASH], 2)
+    assert floor.pin_parse(_pins(pin_entry(B), pin_entry(A))) == (True, A[:PIN_HASH], 2)
+
+
+def test_a_torn_pin_is_none_and_is_never_written_again(floor):
+    half = pin_entry(B)[:32] + b"\xff" * 32                  # its second write unit never landed
+    assert floor.pin_parse(_pins(pin_entry(A), half)) == (True, A[:PIN_HASH], 2)
+    flipped = bytearray(pin_entry(B))
+    flipped[10] ^= 0x01                                       # the hash, not its complement
+    assert floor.pin_parse(_pins(bytes(flipped))) == (False, None, 1)
+    assert floor.pin_parse(_pins(b"XXXX" + pin_entry(A)[4:])) == (False, None, 1)   # not the magic
+
+
+def test_a_pin_word_that_faults_is_no_entry_and_not_free(floor):
+    assert floor.pin_parse(_pins(pin_entry(A), pin_entry(B)), unreadable=0b10) == (True, A[:PIN_HASH], 2)
+    assert floor.pin_parse(_pins(), unreadable=0b1) == (False, None, 1)
+
+
+def test_a_full_pin_slot_has_no_entry_left_and_keeps_its_last_pin(floor):
+    area = b"".join(pin_entry(bytes([i]) * 32) for i in range(1, PIN_ENTRIES + 1))
+    assert floor.pin_parse(area) == (True, bytes([PIN_ENTRIES]) * PIN_HASH, -1)
+
+
 def test_every_line_of_the_lock_floor_runs(tmp_path):
     """The cases above, in one process tree, under gcov: each of lockfloor.c's lines runs."""
     run = _build(tmp_path)
+    test_a_pin_entry_is_laid_out_as_the_header_says(run)
+    test_a_blank_pin_slot_pins_nothing_and_its_first_entry_is_free(run)
+    test_the_pin_is_the_last_valid_entry(run)
+    test_a_torn_pin_is_none_and_is_never_written_again(run)
+    test_a_pin_word_that_faults_is_no_entry_and_not_free(run)
+    test_a_full_pin_slot_has_no_entry_left_and_keeps_its_last_pin(run)
     test_an_entry_is_laid_out_as_the_header_says(run)
     test_a_blank_slot_is_no_floor_and_the_first_entry_is_free(run)
     test_the_floor_is_the_highest_valid_entry_each_way(run)

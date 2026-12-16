@@ -234,8 +234,8 @@ checks what boots), so whoever holds the camera could wipe a slot's floors with 
 an older release, signed and so bootable: one from before the device lockdown has its REPL,
 which reads the camera's keys. So on a chip that runs only signed code (`port_secure_boot()`),
 the stub keeps one more floor where no DFU partition reaches: the key area's second slot
-(`stub/common/lockfloor.c`; `openmv_se.soft` leaves it, its key records taking the top
-fourteen). It refuses every slot below it, confirmed or not (cause `lock-floor`).
+(`stub/common/lockfloor.c`; `openmv_se.soft` leaves it and the third, its key records taking
+the top thirteen). It refuses every slot below it, confirmed or not (cause `lock-floor`).
 
 It trails one release, so the A/B fallback stands. Each boot that boots a slot, the stub raises
 it to the older of the slots that are confirmed and verify (what a fallback could still boot),
@@ -252,6 +252,31 @@ the stub. The ROM loads and authenticates only the bootloader's boot image (48 K
 flash's start), the host erases only what it writes, and on a closed chip the bootloader's
 command filter refuses any erase or write that reaches a byte of that sector, so only the stub
 writes it.
+
+### The stub pin
+
+The bootloader checks the stub against the project's roots, and a factory key the project has
+retired still has a valid certificate: whoever holds one could seal a stub of their own and
+write it over USB to a locked camera, whose bootloader takes images there. Holding the stub to
+the lock floor's epoch would refuse that one, and every camera's own stub with it: the stub
+never updates in the field, so once its factory key is retired each camera's stub is below the
+floor.
+
+So the stub pins itself. In the 256 bytes after the lock floor's entries (the key area's third
+slot; on the RT1062, in the same sector), on a chip that runs only signed code, each boot that
+boots a slot appends its own code hash (the first 24 bytes of the hash its footer names) when
+the last pin is another stub's or there is none. An entry is 64 bytes, two write units: `"OMVP"`,
+the 24 bytes, 4 zero bytes, their complement, 8 zero bytes; a torn one fails its complement and
+counts as none. The last valid entry is the pin. Four entries: the first locked boot and three
+stubs written at a desk since; then the last pin stays, and any other stub runs on its epoch.
+
+The bootloader runs the pinned stub whatever the lock floor's epoch, and any other only if its
+certificate's epoch is the lock floor's or above: a stub sealed with the project's keys now
+runs, and pins itself; one sealed by a retired factory key does not run. The window is the one
+every revocation has: until the camera confirms a release at the new epoch, its floor is below
+it. The bootloader reads the area an entry at a time, and an entry it cannot read is none, as
+in the stub: on the H7 Plus and the Pure Thermal a word a power cut tore faults its ECC, so the
+bootloader reads it with bus faults ignored and brings an NMI handler for the read.
 
 ## Install record
 
@@ -435,6 +460,11 @@ board's `stub_config.h`; the build refuses a tree whose bootloader listens elsew
 resets: it then waits in DFU, without its timeout, until a download ends with a reset. DFU
 stays open on a closed chip; what it takes still has to verify. A chip without a secure boot
 key jumps as it always has.
+
+Where the board keeps a lock floor, the stub must also be the one the camera pinned, or one
+certified at the lock floor's epoch or above (cause `stub-epoch`; [the stub
+pin](#the-stub-pin)). Without that, a factory key the project had retired would still seal a
+stub the bootloader runs, and a stub runs before everything else, keys and all.
 
 Nor does it read anything back there. A DFU upload gives the host a partition as stored,
 with nothing to unlock, so on a closed chip every upload is a short frame of four zeros, which

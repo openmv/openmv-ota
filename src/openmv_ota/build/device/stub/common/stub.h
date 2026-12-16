@@ -22,7 +22,11 @@
 // read readout protection as their gate. A version-1 H7 stub, sealed by the same project's
 // factory key, treats every chip as open and boots whatever firmware DFU wrote -- on a chip
 // locked since, a firmware that reads the keys out -- so no bootloader built now runs one.
-#define STUB_VERSION                (2)
+// 3: every locking board's stub keeps the lock floor (the RT1062's too) and pins itself
+// (lockfloor.h). A version-2 stub, sealed by a factory key the project still uses, keeps no
+// lock floor on the RT1062 (nor on the others, built before it), so a holder who wrote one back
+// could then install a release from before the device lockdown.
+#define STUB_VERSION                (3)
 
 // Where the firmware's vector table is (the stub jumps there): the start of the install
 // window unless the board puts a second text region below the firmware.

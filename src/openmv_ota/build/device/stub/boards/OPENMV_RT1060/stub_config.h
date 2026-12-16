@@ -24,8 +24,8 @@
 // Where the host puts the FlexSPI option word the bootloader configures the flash from, when
 // the ROM's serial download runs it (boards.json's blhost cfg_addr): ITCM, which it does not use.
 #define STUB_SBL_CONFIG_ADDR        0x2000
-// The lock floor (common/lockfloor.h). The RT1062 keeps its keys in its secure element and has
-// no key area, so the floor has a sector of its own: the last of the bootloader's 256 KiB,
+// The lock floor and the stub pin (common/lockfloor.h). The RT1062 keeps its keys in its secure
+// element and has no key area, so they have a sector of its own: the last of the bootloader's 256 KiB,
 // before the stub. The ROM loads and authenticates only the SBL's boot image (its boot data:
 // 48 KiB from the flash's start), the host erases only what it writes (the FCB's sector, the
 // SBL's own size, the stub and firmware from STUB_FLASH_ORIGIN), and a closed chip's bootloader

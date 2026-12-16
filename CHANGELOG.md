@@ -8,6 +8,16 @@ follow [Semantic Versioning](https://semver.org/spec/v2.0.0.html).
 
 ### Security
 
+- **A retired factory key could still seal a stub a locked camera runs.** The bootloader
+  checked a stub's certificate against the project's roots but not its epoch, so whoever held a
+  factory key the project had retired could seal a stub that reads the keys out and write it
+  over USB. A locked camera now pins its own stub on its first locked boot (its code hash,
+  beside the lock floor), and its bootloader runs the pinned stub and any other only at the lock
+  floor's epoch or above. The stub never updates in the field, so the camera's own, sealed
+  before the key was retired, still runs; one written at a desk with the project's current keys
+  runs and pins itself. The key area's third slot holds the pin; key records take the top
+  thirteen. The stub is version 3: a bootloader built now runs no older one, which kept no lock
+  floor on the RT1062 and pinned nothing.
 - **A camera that keeps its own keys held them in RAM for as long as it ran.** The private keys
   of the M4, M7, H7, H7 Plus, Pure Thermal, N6 and AE3 were read once and kept in Python's heap,
   and the H7 Plus's and the Pure Thermal's flash key in the slot cipher. A probe can read the RAM

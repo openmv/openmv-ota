@@ -134,6 +134,22 @@ static inline bool port_secure_closed(void) {
 }
 #endif
 
+// The bootloader's read of the lock area (lockfloor.h; boot_verify.c reads the stub pin and the
+// lock floor out of it): 0, or -1 for bytes it cannot read. On most chips the area reads as
+// memory. A port whose flash faults on a read -- the H743, where a word a power cut tore fails
+// its ECC -- supplies its own (STUB_BOOT_READ_PORT), and so does a host test.
+#if defined(STUB_BOOT_READ_PORT)
+int port_boot_read(uint32_t addr, uint8_t *buf, uint32_t len);
+#else
+static inline int port_boot_read(uint32_t addr, uint8_t *buf, uint32_t len) {
+    const volatile uint8_t *p = (const volatile uint8_t *) (uintptr_t) addr;
+    for (uint32_t i = 0; i < len; i++) {
+        buf[i] = p[i];
+    }
+    return 0;
+}
+#endif
+
 // The bootloader's check of the stub (boot_verify.c), on a port whose bootloader has one: keep
 // the boot ROM's verdict on the bootloader where the firmware can read it, and open debug on a
 // closed chip when the project asks (STUB_BOOT_DEBUG_OPEN).
