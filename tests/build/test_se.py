@@ -1208,6 +1208,22 @@ def test_soft_provision_makes_keys_once_in_the_top_slot(area):
     assert se.ecdh_public_key() != se.public_key()
 
 
+def test_soft_provision_binds_the_flash_key_where_the_firmware_keeps_one(area):
+    """Where the camera keeps its own flash key (the AE3, the H7 Plus, the Pure Thermal), the
+    key store gives its binding (key_store.bind: a hash, never the key) and a new record carries
+    it in word 6, under the check: no one who cannot read the keys can change it, and the
+    firmware ciphers nothing under a flash key the newest record does not bind."""
+    from openmv_ota.ota import slot_crypt
+    bind = slot_crypt.flash_key_binding(bytes(range(16)))
+    area.bind = lambda: bind
+    se, made = soft.SecureElement.provision()
+    slot = bytes(area.flash[TOP:])
+    assert made and slot[192:224] == bind
+    assert slot[224:] == hashlib.sha256(slot[:224]).digest()
+    assert [o for o, _ in area.writes] == [TOP, TOP + 192, TOP + 224]   # keys, binding, check last
+    assert soft.SecureElement().public_key() == se.public_key()          # a record as any other
+
+
 def test_soft_identity_signs_and_exchange_key_agrees(area):
     se, _ = soft.SecureElement.provision()
     digest = hashlib.sha256(b"challenge").digest()

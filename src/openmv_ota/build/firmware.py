@@ -1470,8 +1470,10 @@ def _install_key_store_module(repo: Path, name: str) -> Path | None:
     if se is None or dst.exists():
         return None
     dst.parent.mkdir(parents=True, exist_ok=True)
+    # Where the firmware makes the camera's flash key, a key record binds it (key_store.bind).
+    bind = "#define OMV_FLASH_KEY_BIND (1)\n" if _firmware_makes_key(name) else ""
     dst.write_text("// Added by `openmv-ota build firmware`: %s's key area (boards.json).\n"
-                   "#define OMV_KEY_AREA_ADDR (0x%08XUL)\n\n" % (name, se["key_area"])
+                   "#define OMV_KEY_AREA_ADDR (0x%08XUL)\n%s\n" % (name, se["key_area"], bind)
                    + _KEY_STORE_C.read_text(encoding="utf-8"), encoding="utf-8")
     return dst
 

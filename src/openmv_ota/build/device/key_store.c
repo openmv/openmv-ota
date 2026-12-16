@@ -525,6 +525,23 @@ static mp_obj_t mod_key_store_digest(mp_obj_t offset_in, mp_obj_t length_in) {
 }
 static MP_DEFINE_CONST_FUN_OBJ_2(key_store_digest_obj, mod_key_store_digest);
 
+#if defined(OMV_FLASH_KEY_BIND)
+// key_store.bind() -> bytes: the binding of the camera's flash key (the stub's flash_key.h), for a
+// new key record's word 6 (openmv_se.soft). Only a hash of the key: the key stays here. OSError
+// EACCES while the camera has made no flash key. Where the camera keeps its own flash key.
+int omv_flash_key_binding(uint8_t out[32]);         // flash_crypt.c
+
+static mp_obj_t mod_key_store_bind(void) {
+    uint8_t out[32];
+    int r = omv_flash_key_binding(out);
+    if (r != 0) {
+        mp_raise_OSError(-r);
+    }
+    return mp_obj_new_bytes(out, sizeof(out));
+}
+static MP_DEFINE_CONST_FUN_OBJ_0(key_store_bind_obj, mod_key_store_bind);
+#endif
+
 // key_store.job(job, rec, index, data, entropy) -> bytes: KEY_JOB_PUBLIC (65 bytes; ``data``
 // unused), KEY_JOB_SIGN (64, over the 32-byte digest ``data``), KEY_JOB_ECDH (32, with the peer
 // point ``data``), with key ``index`` of the record at ``rec``. As for digest, a negative ``rec``
@@ -556,6 +573,9 @@ static const mp_rom_map_elem_t key_store_globals_table[] = {
     { MP_ROM_QSTR(MP_QSTR_write),    MP_ROM_PTR(&key_store_write_obj) },
     { MP_ROM_QSTR(MP_QSTR_digest),   MP_ROM_PTR(&key_store_digest_obj) },
     { MP_ROM_QSTR(MP_QSTR_job),      MP_ROM_PTR(&key_store_job_obj) },
+    #if defined(OMV_FLASH_KEY_BIND)
+    { MP_ROM_QSTR(MP_QSTR_bind),     MP_ROM_PTR(&key_store_bind_obj) },
+    #endif
     #if defined(STM32N6)
     { MP_ROM_QSTR(MP_QSTR_seal),     MP_ROM_PTR(&key_store_seal_obj) },
     #endif

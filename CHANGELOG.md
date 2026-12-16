@@ -8,6 +8,15 @@ follow [Semantic Versioning](https://semver.org/spec/v2.0.0.html).
 
 ### Security
 
+- **A holder of an AE3 could swap its flash key for one they know.** The AE3's Secure Enclave
+  writes an MRAM image over its UART before it checks the image's signature, and its flash key
+  sits in MRAM: a key written in by someone who knows it would have put the next app the camera
+  installed on its external flash under that key. A key record made where the camera keeps its
+  own flash key (the AE3, the H7 Plus, the Pure Thermal) now carries the key's binding in its
+  word 6, under the record's check, which no one who cannot read the private keys can change;
+  the firmware's `flash_crypt` ciphers nothing under a flash key the newest record does not
+  bind. The binding trusts the key there when the record is made. `key_store.bind` gives
+  `provision` the binding (a hash: the key stays in C).
 - **A retired factory key could still seal a stub a locked camera runs.** The bootloader
   checked a stub's certificate against the project's roots but not its epoch, so whoever held a
   factory key the project had retired could seal a stub that reads the keys out and write it

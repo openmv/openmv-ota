@@ -20,7 +20,10 @@ fields are aligned to their size:
     word 0   description: "OMVK", version 1, protection (0 plain, 1 sealed by the chip), key
              count, a type byte per key (1 identity, 2 exchange); every other byte blank
     word 1-5 the keys, 32 bytes each, in the order of their types; unused words blank
-    word 6   sealed records only: GCM IV (bytes 0-11) and tag (bytes 16-31); else blank
+    word 6   sealed records: GCM IV (bytes 0-11) and tag (bytes 16-31); where the camera keeps its
+             own flash key (the AE3, the H7 Plus, the Pure Thermal), that key's binding
+             (``key_store.bind``: a hash, the stub's flash_key.h), which the firmware holds the
+             key to before it ciphers anything under it; else blank
 
 On the N6 the key area is in the external NOR, which can be read off the board: there the keys
 are SEALED -- encrypted with AES-256-GCM under the chip's own hardware key (``key_store.seal``,
@@ -185,14 +188,16 @@ class SecureElement:
         desc = _MAGIC + bytes([_VERSION, _SEALED if sealed else _PLAIN, len(types)]) + b + types
         desc += b * (_WORD - len(desc))
         keys = _new_key() + _new_key()
-        crypto = b * _WORD                                   # word 6: blank unless sealed
+        crypto = b * _WORD                                   # word 6: blank unless sealed or bound
         if sealed:
             iv = os.urandom(12)
             out = key_store.seal(desc, iv, keys)
             keys, crypto = out[:-16], iv + b * 4 + out[-16:]
+        elif hasattr(key_store, "bind"):
+            crypto = key_store.bind()                        # the flash key's binding
         head = desc + keys                                   # words 0-2
         key_store.write(free, head)
-        if sealed:
+        if crypto != b * _WORD:
             key_store.write(free + 6 * _WORD, crypto)
         body = head + b * (6 * _WORD - len(head)) + crypto   # as the memory will read it
         key_store.write(free + 7 * _WORD, hashlib.sha256(body).digest())   # last: commits it

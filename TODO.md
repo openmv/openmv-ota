@@ -24,8 +24,11 @@ file's own history has the longer design notes behind each line.
     and RMA password fuses and the RT1062's JTAG fuses, each permanent.
   - The N6's bootloader with the four-zero-byte upload frame written to its secure node (its
     read block was measured with the empty frame; the AE3's with the frame, 2026-12-15).
-  - The AE3's SE-UART, where an image sent with another image's signature is refused only once it
-    is written: whether that can plant anything.
+  - The AE3's Secure Enclave writes an MRAM image over its UART before it checks the signature
+    (a forged lock-floor entry landed on the locked node, 2026-12-15): ask Alif for firmware that
+    checks first. Until then a holder rewrites the AE3's lock floor and stub pin (residual
+    threats). The flash key is bound to the key records; that wants proving on the node, which
+    needs its identity made again (its record predates bindings).
   - Readout protection proven on the secure rack's H7 Plus (MT9V034) and M4 (OV2640), once the
     nodes are built (each a YKUSH port and an MCP2221A on BOOT0): `close`, then the debug port
     and the bootloader's DFU read nothing back, the M4's takes no download, the firmware has no
