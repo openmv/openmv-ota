@@ -237,6 +237,11 @@ A backup never replaces one of other keys: after `project new --force
 that trusts them) moves to `keys/private/keys-backup-<time>.bin`, and the
 command says so.
 
+It carries the **boot ROM keys** too, once the project has them (`project keys rom`):
+what a camera whose boot chain is closed trusts for good, the N6's ROM table, the RT1062's
+HAB keys and the AE3's Alif keys. `restore` checks each against the public half its
+`keys/secure_boot/<board>.json` records.
+
 That archive also carries the project's **payload keys** — the board keys that
 encrypt what a camera downloads.
 They are minted with the signing keys, encrypted at rest under the same passphrase,

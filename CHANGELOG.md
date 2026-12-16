@@ -222,6 +222,13 @@ follow [Semantic Versioning](https://semver.org/spec/v2.0.0.html).
   bootloader (the N6's, the AE3's, the H7 Plus's, the Pure
   Thermal's and the M4's) now answers with four zero bytes, the frame it ends a partition with,
   and the host reads an empty partition.
+- **A project's boot ROM keys did not come back from its key backup.** `project keys backup`
+  archived the N6's ROM keys, the RT1062's HAB keys and the AE3's Alif keys with the others, but
+  `project keys restore` refused any archive holding them (their file names were not ones it
+  knew), and would have skipped them past that (it checked only keys it records an EC point
+  for). These are what a camera whose boot chain is closed trusts for good. A restore now writes
+  them back, each checked against the public half its board's `keys/secure_boot/<board>.json`
+  records.
 - **A flash that worked could be reported as failed.** dfu-util resets the camera after the
   last write, and exits 74 when that reset gets any answer but "device gone"; an OPENMV2 gave
   `LIBUSB_ERROR_OTHER` with the image written and was running it a second later. `flash`,

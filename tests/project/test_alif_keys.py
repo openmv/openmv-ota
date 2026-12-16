@@ -396,3 +396,21 @@ def test_rom_cli_for_the_ae3(tmp_path, fast, capsys):
     assert main(["project", "keys", "rom", "import", "-b", BOARD, "--from", str(src),
                  "--password-file", str(pw), str(other)]) == 0
     assert "Alif secure boot keys for OPENMV_AE3 imported" in capsys.readouterr().out
+
+
+def test_the_key_backup_gives_the_alif_keys_back(keys):
+    """The Alif root key's hash is burned into the chip: the key backup holds the three keys,
+    and a restore writes them back, each checked against the public key the table records."""
+    from openmv_ota.project import project as proj
+    from tests.conftest import TEST_KEY_PASSPHRASE
+
+    root, _ = keys
+    private = ProjectPaths(root).private_keys_dir
+    names = [ak.private_name(BOARD, n) for n in ak.KEYS]
+    pems = {n: (private / n).read_bytes() for n in names}
+    blob = proj.backup_private_keys(root).read_bytes()
+    for n in names:
+        (private / n).unlink()
+    restored, skipped = proj.restore_private_keys(root, blob, lambda: TEST_KEY_PASSPHRASE)
+    assert set(names) <= set(restored) and skipped == []
+    assert {n: (private / n).read_bytes() for n in names} == pems

@@ -273,3 +273,30 @@ def test_rom_import_cli(tmp_path, capsys):
     assert main(["project", "keys", "rom", "import", "-b", BOARD, "--from", str(src),
                  "--password-file", str(tmp_path / "missing"), str(tmp_path / "p2")]) != 0
     assert "--password-file" in capsys.readouterr().err
+
+
+def test_the_key_backup_gives_the_rom_keys_back(tmp_path):
+    """The ROM keys are what a closed chip trusts for good: the key backup holds them, and a
+    restore writes them back -- each checked against the public key the table records."""
+    from openmv_ota.project import project as proj
+    from tests.conftest import TEST_KEY_PASSPHRASE
+
+    t = sb.create(tmp_path, BOARD)
+    private = ProjectPaths(tmp_path).private_keys_dir
+    names = [sb.private_name(BOARD, i) for i in range(len(t.keys))]
+    pems = {n: (private / n).read_bytes() for n in names}
+    blob = proj.backup_private_keys(tmp_path).read_bytes()
+    for n in names:
+        (private / n).unlink()
+    restored, skipped = proj.restore_private_keys(tmp_path, blob, lambda: TEST_KEY_PASSPHRASE)
+    assert set(names) <= set(restored) and skipped == []
+    assert {n: (private / n).read_bytes() for n in names} == pems
+    # a backup whose ROM key is not the one the table records restores nothing
+    from openmv_ota.project import keybackup
+    files = keybackup.unpack_keys(blob)
+    files[names[0]], files[names[1]] = files[names[1]], files[names[0]]
+    for n in names:
+        (private / n).unlink()
+    with pytest.raises(ProjectError, match="not the key this project records"):
+        proj.restore_private_keys(tmp_path, keybackup.pack_keys(files), lambda: TEST_KEY_PASSPHRASE)
+    assert not any((private / n).exists() for n in names)

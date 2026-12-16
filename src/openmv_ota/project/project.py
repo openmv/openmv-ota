@@ -820,6 +820,42 @@ def _recorded_publics(root: str | Path) -> dict[str, str]:
     return out
 
 
+def _recorded_rom_publics(root: str | Path) -> dict[str, bytes]:
+    """The public half the project records for each boot ROM key file, by file name, as
+    SubjectPublicKeyInfo DER: the N6's table points, the RT1062's HAB certificates and the AE3's
+    Alif public keys (``keys/secure_boot/<board>.json``, committed)."""
+    from cryptography import x509
+    from cryptography.hazmat.primitives import serialization
+    from cryptography.hazmat.primitives.asymmetric import ec
+
+    from . import alif_keys, hab_keys, secure_boot
+
+    def der(public_key) -> bytes:
+        return public_key.public_bytes(serialization.Encoding.DER,
+                                       serialization.PublicFormat.SubjectPublicKeyInfo)
+
+    out = {}
+    tables = Path(root) / "keys" / "secure_boot"
+    for path in sorted(tables.glob("*.json")) if tables.is_dir() else []:
+        board = path.stem
+        if alif_keys.is_alif_board(board):
+            keys = alif_keys.read(root, board)
+            for name in alif_keys.KEYS:
+                out[alif_keys.private_name(board, name)] = der(keys.key(name))
+        elif hab_keys.is_hab_board(board):
+            keys = hab_keys.read(root, board)
+            for name in hab_keys.KEYS:
+                cert = x509.load_pem_x509_certificate(keys.certs[name].encode("ascii"))
+                out[hab_keys.private_name(board, name)] = der(cert.public_key())
+        elif board in secure_boot.SCHEMES:
+            table = secure_boot.read(root, board)
+            for i, point in enumerate(table.keys):
+                public = ec.EllipticCurvePublicKey.from_encoded_point(ec.SECP256R1(),
+                                                                      bytes.fromhex(point))
+                out[secure_boot.private_name(board, i)] = der(public)
+    return out
+
+
 def restore_private_keys(root: str | Path, blob: bytes, passphrase) -> tuple[list[str], list[str]]:
     """Unpack a backup ``blob`` and write its files (still encrypted at rest, exactly as
     archived) into the project's private-key dir. Returns ``(restored, skipped)`` file names.
@@ -827,19 +863,22 @@ def restore_private_keys(root: str | Path, blob: bytes, passphrase) -> tuple[lis
 
     NOTHING IS WRITTEN until every file has been checked: each key opens with the project's
     passphrase (``passphrase()``, asked only once the archive itself has unpacked) and is the
-    key the project records under its name -- a well-named archive of other keys used to
-    overwrite this project's in place. The payload keys are symmetric, so for them opening is
+    key the project records under its name (a boot ROM key: its board's table) -- a well-named
+    archive of other keys used to overwrite this project's in place. The payload keys are symmetric, so for them opening is
     the check. A key the project records nothing for (an issuer since replaced) is skipped."""
     from openmv_ota.ota.errors import OtaError
     from openmv_ota.ota.keys import load_private_key_pem, public_point_hex
 
     from . import keybackup
 
+    from cryptography.hazmat.primitives import serialization
+
     check_project(root)              # a linked keys/ is another project's keys, replaced
     pem_dir = ProjectPaths(Path(root)).private_keys_dir
     pems = keybackup.unpack_keys(blob)
     phrase = passphrase()
     publics = _recorded_publics(root)
+    roms = _recorded_rom_publics(root)
     payload_name = payload_keys.path_for(pem_dir).name
     keep, skipped = {}, []
     for name, data in sorted(pems.items()):
@@ -847,8 +886,8 @@ def restore_private_keys(root: str | Path, blob: bytes, passphrase) -> tuple[lis
             payload_keys.check(data, phrase)
             keep[name] = data
             continue
-        want = publics.get(name)
-        if want is None:
+        want, rom = publics.get(name), roms.get(name)
+        if want is None and rom is None:
             skipped.append(name)
             continue
         try:
@@ -856,7 +895,12 @@ def restore_private_keys(root: str | Path, blob: bytes, passphrase) -> tuple[lis
         except OtaError:
             raise ProjectError("%s in the backup does not open with this project's passphrase; "
                                "nothing restored" % name, exit_code=1) from None
-        if public_point_hex(key.public_key()) != want:
+        if rom is not None:
+            same = key.public_key().public_bytes(
+                serialization.Encoding.DER, serialization.PublicFormat.SubjectPublicKeyInfo) == rom
+        else:
+            same = public_point_hex(key.public_key()) == want
+        if not same:
             raise ProjectError("%s in the backup is not the key this project records under that "
                                "name; nothing restored" % name, exit_code=1)
         keep[name] = data

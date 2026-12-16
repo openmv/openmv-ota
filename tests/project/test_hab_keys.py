@@ -371,3 +371,21 @@ def test_the_real_tools_agree(tmp_path):
                     str(tmp_path / "signed.bin"), "-o", str(tmp_path / "parsed")], check=True,
                    capture_output=True)
     assert (tmp_path / "parsed" / "csf.bin").stat().st_size > 0
+
+
+def test_the_key_backup_gives_the_hab_keys_back(keys):
+    """The SRK table's hash is burned into the chip: the key backup holds the PKI's private
+    keys, and a restore writes them back, each checked against its certificate."""
+    from openmv_ota.project import project as proj
+    from tests.conftest import TEST_KEY_PASSPHRASE
+
+    root, _ = keys
+    private = ProjectPaths(root).private_keys_dir
+    names = [hk.private_name(BOARD, n) for n in hk.KEYS]
+    pems = {n: (private / n).read_bytes() for n in names}
+    blob = proj.backup_private_keys(root).read_bytes()
+    for n in names:
+        (private / n).unlink()
+    restored, skipped = proj.restore_private_keys(root, blob, lambda: TEST_KEY_PASSPHRASE)
+    assert set(names) <= set(restored) and skipped == []
+    assert {n: (private / n).read_bytes() for n in names} == pems
