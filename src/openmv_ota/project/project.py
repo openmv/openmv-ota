@@ -778,6 +778,8 @@ def backup_private_keys(root: str | Path, on_kept=None, passphrase: str | None =
     payload_blob = payload_keys.path_for(pem_dir)
     if payload_blob.exists():
         pems[payload_blob.name] = payload_blob.read_bytes()
+    if pem_dir.exists():
+        pems.update({p.name: p.read_bytes() for p in sorted(pem_dir.glob("alif-*-assets.bin"))})
     if not pems:
         raise ProjectError("no private keys in %s to back up" % pem_dir, exit_code=1)
     out = Path(root) / KEY_BACKUP_NAME
@@ -884,6 +886,11 @@ def restore_private_keys(root: str | Path, blob: bytes, passphrase) -> tuple[lis
     for name, data in sorted(pems.items()):
         if name == payload_name:
             payload_keys.check(data, phrase)
+            keep[name] = data
+            continue
+        if name.endswith("-assets.bin"):            # the AE3's OEM assets: symmetric, as above
+            from . import alif_keys
+            alif_keys.read_assets(data, phrase)
             keep[name] = data
             continue
         want, rom = publics.get(name), roms.get(name)

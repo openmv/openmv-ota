@@ -25,6 +25,12 @@ holds the public half -- the three public keys, Key1 and Key2 (committed) -- and
 passphrase and in the key backup. Only the content key signs a build; the root key and the
 secure boot key sign the two key certificates once.
 
+Provisioning burns HBK1 into the chip's OTP with two more of the project's: the OEM keys Kcp
+(asset provisioning) and Kce (code encryption), sixteen random bytes each, which nothing here
+uses yet but which the chip keeps for good. They are made with the keys and kept beside them,
+under the project passphrase, as ``keys/private/alif-<board>-assets.bin`` (and in the key
+backup): :func:`assets`. :func:`provision_package` is what goes to the SE (``flash lockdown``).
+
 The certificate layout and the signature (RSASSA-PSS, SHA-256, 32-byte salt, stored byte-
 reversed) are what the toolkit's ``utils/common`` writes; :func:`check_key_cert` checks the
 toolkit's own certificates, and every signing build checks the TOC it made with them.
@@ -70,6 +76,18 @@ TOOLKIT_KEYS = {"rot": "utils/key/OEMRoT.pem", "sbkey": "utils/key/OEMSBKey.pem"
 TOOLKIT_CERTS = {"key1": "cert/OEMSBKey1.crt", "key2": "cert/OEMSBKey2.crt"}
 TOOLKIT_UNLOCK = "utils/key/oem_keys_pass.pwd"     # the file the toolkit reads its keys' password from
 TOOLKIT_HBK1 = "utils/key/hbk1.bin"
+TOOLKIT_ASSETS = {"kcp": "utils/key/oem_prov_asset.bin", "kce": "utils/key/oem_enc_asset.bin"}
+
+ASSETS = ("kcp", "kce")                # the OEM keys provisioning burns beside HBK1
+ASSET_BYTES = 16
+ASSETS_MAGIC = b"OMVAA1"
+# The SE's provisioning package (the toolkit's app-assets-gen, the "APP" assets): magic,
+# version 1, a 16-bit checksum making the package's 16-bit words sum to zero, the flags, then
+# HBK1, Kcp and Kce at fixed places. TEST_MODE: the SE checks the package and burns nothing.
+PACKAGE_MAGIC = b"APPASSET"
+PACKAGE_SIZE = 160
+PACKAGE_TEST_MODE = 1 << 1
+PACKAGE_HBK1, PACKAGE_KCP, PACKAGE_KCE = 16, 32, 96
 
 
 def is_alif_board(board: str) -> bool:
@@ -247,7 +265,10 @@ def create(root: Path, board: str, *, key_passphrase_file=None) -> AlifKeys:
     path = _check_board(root, board)
     privs = {n: rsa.generate_private_key(public_exponent=65537, key_size=KEY_BITS) for n in KEYS}
     certs = {c: key_cert(privs[s], privs[n].public_key()) for c, (s, n) in SIGNS.items()}
-    return _keep(root, board, path, privs, certs, key_passphrase_file)
+    keys = _keep(root, board, path, privs, certs, key_passphrase_file)
+    _write_assets(root, board, {n: secrets.token_bytes(ASSET_BYTES) for n in ASSETS},
+                  key_passphrase_file)
+    return keys
 
 
 def import_keys(root: Path, board: str, source: Path, password: str | None, *,
@@ -292,7 +313,80 @@ def import_keys(root: Path, board: str, source: Path, password: str | None, *,
     if recorded is not None and recorded != hbk(privs["rot"].public_key()):
         raise ProjectError("%s is not the hash of %s" % (source / TOOLKIT_HBK1,
                                                          source / TOOLKIT_KEYS["rot"]))
-    return _keep(root, board, path, privs, certs, key_passphrase_file)
+    found = {n: source / rel for n, rel in TOOLKIT_ASSETS.items() if (source / rel).is_file()}
+    adopted = {n: f.read_bytes() for n, f in found.items()}
+    if any(len(v) != ASSET_BYTES for v in adopted.values()):
+        raise ProjectError("an Alif OEM asset in %s is not %d bytes" % (source, ASSET_BYTES))
+    keys = _keep(root, board, path, privs, certs, key_passphrase_file)
+    if len(adopted) == len(ASSETS):          # a chip may have been provisioned with these
+        _write_assets(root, board, adopted, key_passphrase_file)
+    return keys
+
+
+def assets_name(board: str) -> str:
+    return "alif-%s-assets.bin" % board
+
+
+def _write_assets(root: Path, board: str, assets: dict[str, bytes], key_passphrase_file) -> None:
+    from openmv_ota.ota.keys import write_private
+
+    from . import passphrase as passphrase_mod
+    from .payload_keys import seal
+    from .project import ProjectPaths
+
+    phrase, _ = passphrase_mod.resolve_passphrase(root, passphrase_file=key_passphrase_file)
+    private_dir = ProjectPaths(root).private_keys_dir
+    private_dir.mkdir(mode=0o700, parents=True, exist_ok=True)
+    body = json.dumps({n: assets[n].hex() for n in ASSETS}).encode("utf-8")
+    write_private(private_dir / assets_name(board), seal(body, phrase, ASSETS_MAGIC))
+
+
+def read_assets(blob: bytes, passphrase: str) -> dict[str, bytes]:
+    """The OEM assets out of their file's bytes; ``ProjectError`` when they do not open."""
+    from .payload_keys import unseal
+
+    body = unseal(blob, passphrase, ASSETS_MAGIC, "Alif OEM asset file")
+    d = json.loads(body)
+    out = {n: bytes.fromhex(d[n]) for n in ASSETS}
+    if any(len(v) != ASSET_BYTES for v in out.values()):
+        raise ProjectError("the Alif OEM asset file holds keys of the wrong size")
+    return out
+
+
+def assets(root: Path, board: str, *, key_passphrase_file=None,
+           create: bool = False) -> tuple[dict[str, bytes], bool]:
+    """``(assets, made)``: the board's OEM assets (Kcp, Kce). A project whose keys came before
+    them gets them made here when ``create`` (``made`` True: back them up); else
+    ``ProjectError``."""
+    from . import passphrase as passphrase_mod
+    from .project import ProjectPaths
+
+    require(root, board)
+    path = ProjectPaths(root).private_keys_dir / assets_name(board)
+    phrase, _ = passphrase_mod.resolve_passphrase(root, passphrase_file=key_passphrase_file)
+    if path.is_file():
+        return read_assets(path.read_bytes(), phrase), False
+    if not create:
+        raise ProjectError("%s: no Alif OEM assets (Kcp, Kce) for %s: `flash lockdown --step "
+                           "rehearse` makes them" % (path, board))
+    made = {n: secrets.token_bytes(ASSET_BYTES) for n in ASSETS}
+    _write_assets(root, board, made, key_passphrase_file)
+    return made, True
+
+
+def provision_package(hbk1: bytes, kcp: bytes, kce: bytes, *, test: bool) -> bytes:
+    """The package the SE burns (``test``: checks only): HBK1 and the OEM keys, as the toolkit's
+    app-assets-gen lays them out."""
+    if not (len(hbk1) == len(kcp) == len(kce) == ASSET_BYTES):
+        raise ProjectError("HBK1, Kcp and Kce are 16 bytes each")
+    d = bytearray(PACKAGE_SIZE)
+    d[:8] = PACKAGE_MAGIC
+    struct.pack_into("<HHI", d, 8, 1, 0, PACKAGE_TEST_MODE if test else 0)
+    d[PACKAGE_HBK1:PACKAGE_HBK1 + 16] = hbk1
+    d[PACKAGE_KCP:PACKAGE_KCP + 16] = kcp
+    d[PACKAGE_KCE:PACKAGE_KCE + 16] = kce
+    struct.pack_into("<H", d, 10, -sum(struct.unpack("<80H", d)) & 0xFFFF)
+    return bytes(d)
 
 
 def require(root: Path, board: str) -> AlifKeys:

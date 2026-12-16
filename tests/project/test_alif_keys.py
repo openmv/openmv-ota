@@ -135,9 +135,11 @@ def test_a_key_certificate_made_here_is_the_toolkits_but_for_its_salt(fast):
 def test_create_keeps_the_keys_once(tmp_path, fast, keys):
     root, k = keys
     priv = ProjectPaths(root).private_keys_dir
-    assert sorted(p.name for p in priv.iterdir()) == sorted(ak.private_name(BOARD, n) for n in ak.KEYS)
+    assert sorted(p.name for p in priv.iterdir()) == sorted(
+        [ak.private_name(BOARD, n) for n in ak.KEYS] + [ak.assets_name(BOARD)])
     for p in priv.iterdir():
-        assert b"ENCRYPTED" in p.read_bytes() and stat.S_IMODE(p.stat().st_mode) == 0o600
+        sealed = p.read_bytes().startswith(ak.ASSETS_MAGIC)                # the OEM assets
+        assert (sealed or b"ENCRYPTED" in p.read_bytes()) and stat.S_IMODE(p.stat().st_mode) == 0o600
     d = json.loads(ak.table_path(root, BOARD).read_text())
     assert d["scheme"] == "alif-cc312-rsa3072" and d["hbk1"] == k.hbk1.hex()
     assert set(d["certs"]) == {"key1", "key2"} and "PRIVATE" not in json.dumps(d)
@@ -414,3 +416,71 @@ def test_the_key_backup_gives_the_alif_keys_back(keys):
     restored, skipped = proj.restore_private_keys(root, blob, lambda: TEST_KEY_PASSPHRASE)
     assert set(names) <= set(restored) and skipped == []
     assert {n: (private / n).read_bytes() for n in names} == pems
+
+
+# Alif's own sample provisioning package (the toolkit's build/assets-app-cfg.bin, from its
+# app-assets-gen with TEST_MODE on): the format the SE takes, byte for byte.
+_SAMPLE_PACKAGE = bytes.fromhex(
+    "4150504153534554" "0100" "b962" "02000000"
+    "74be63bbfbc365ffbcd59dd4fc44b94e" "17466c9f7c5a52471fbea0585519fb66" + "00" * 48
+    + "3a9ede51a0fd2fe7559a32b2b1765732" + "00" * 48)
+
+
+def test_the_provisioning_package_is_the_toolkits():
+    hbk1, kcp, kce = _SAMPLE_PACKAGE[16:32], _SAMPLE_PACKAGE[32:48], _SAMPLE_PACKAGE[96:112]
+    assert ak.provision_package(hbk1, kcp, kce, test=True) == _SAMPLE_PACKAGE
+    real = ak.provision_package(hbk1, kcp, kce, test=False)
+    assert real[12:16] == bytes(4) and sum(struct.unpack("<80H", real)) & 0xFFFF == 0
+    with pytest.raises(ProjectError, match="16 bytes each"):
+        ak.provision_package(hbk1[:15], kcp, kce, test=True)
+
+
+def test_the_oem_assets_come_with_the_keys_and_back_from_the_backup(keys):
+    from openmv_ota.project import project as proj
+    from tests.conftest import TEST_KEY_PASSPHRASE
+
+    root, _ = keys
+    got, made = ak.assets(root, BOARD)
+    assert not made and set(got) == set(ak.ASSETS) and got["kcp"] != got["kce"]
+    assert all(len(v) == ak.ASSET_BYTES for v in got.values())
+    path = ProjectPaths(root).private_keys_dir / ak.assets_name(BOARD)
+    assert got["kcp"].hex() not in path.read_bytes().hex()           # sealed, not in the clear
+    blob = proj.backup_private_keys(root).read_bytes()
+    path.unlink()
+    with pytest.raises(ProjectError, match="no Alif OEM assets"):
+        ak.assets(root, BOARD)
+    restored, _ = proj.restore_private_keys(root, blob, lambda: TEST_KEY_PASSPHRASE)
+    assert ak.assets_name(BOARD) in restored and ak.assets(root, BOARD) == (got, False)
+    with pytest.raises(ProjectError, match="did not open"):
+        ak.read_assets(path.read_bytes(), "another passphrase")
+
+
+def test_keys_from_before_the_assets_get_them_at_a_rehearsal(keys):
+    root, _ = keys
+    (ProjectPaths(root).private_keys_dir / ak.assets_name(BOARD)).unlink()
+    made, fresh = ak.assets(root, BOARD, create=True)
+    assert fresh and ak.assets(root, BOARD) == (made, False)
+
+
+def test_import_adopts_the_toolkits_oem_assets(tmp_path, fast):
+    privs = dict(zip(ak.KEYS, fast, strict=True))
+    src = _toolkit_layout(tmp_path / "tk", privs, _chain(privs))
+    (src / ak.TOOLKIT_ASSETS["kcp"]).write_bytes(b"\x0c" * 16)
+    (src / ak.TOOLKIT_ASSETS["kce"]).write_bytes(b"\x0e" * 16)
+    root = tmp_path / "proj"
+    root.mkdir()
+    ak.import_keys(root, BOARD, src, None)
+    assert ak.assets(root, BOARD) == ({"kcp": b"\x0c" * 16, "kce": b"\x0e" * 16}, False)
+    (src / ak.TOOLKIT_ASSETS["kce"]).write_bytes(b"\x0e" * 15)
+    other = tmp_path / "other"
+    other.mkdir()
+    with pytest.raises(ProjectError, match="is not 16 bytes"):
+        ak.import_keys(other, BOARD, src, None)
+
+
+def test_an_asset_file_of_the_wrong_size_is_refused():
+    import json as _json
+    from openmv_ota.project.payload_keys import seal
+    blob = seal(_json.dumps({"kcp": "11" * 15, "kce": "22" * 16}).encode(), "pw", ak.ASSETS_MAGIC)
+    with pytest.raises(ProjectError, match="wrong size"):
+        ak.read_assets(blob, "pw")

@@ -64,34 +64,47 @@ def _derive(passphrase: str, salt: bytes) -> tuple[bytes, bytes]:
     return dk[:32], dk[32:]
 
 
-def _dump(keys: dict[str, dict[int, bytes]], passphrase: str) -> bytes:
+def seal(body: bytes, passphrase: str, magic: bytes = MAGIC) -> bytes:
+    """``body`` in the container above, under ``passphrase``, after ``magic``: the payload
+    keys' file, and any other secret of the project's kept the same way (the AE3's Alif OEM
+    assets, ``alif_keys``)."""
     salt, iv = secrets.token_bytes(_SALT), secrets.token_bytes(_IV)
     enc_key, mac_key = _derive(passphrase, salt)
-    body = json.dumps({board: {str(kid): key.hex() for kid, key in sorted(per.items())}
-                       for board, per in sorted(keys.items())}).encode("utf-8")
     padder = PKCS7(128).padder()
     enc = Cipher(algorithms.AES(enc_key), modes.CBC(iv)).encryptor()
     ciphertext = enc.update(padder.update(body) + padder.finalize()) + enc.finalize()
     mac = hmac.new(mac_key, salt + iv + ciphertext, sha256).digest()
-    return MAGIC + salt + iv + mac + ciphertext
+    return magic + salt + iv + mac + ciphertext
 
 
-def _load(blob: bytes, passphrase: str) -> dict[str, dict[int, bytes]]:
-    head = len(MAGIC) + _SALT + _IV + _MAC
-    if len(blob) < head or bytes(blob[:len(MAGIC)]) != MAGIC:
-        raise ProjectError("not an openmv-ota payload key file")
-    salt = bytes(blob[len(MAGIC):len(MAGIC) + _SALT])
-    iv = bytes(blob[len(MAGIC) + _SALT:len(MAGIC) + _SALT + _IV])
-    mac, ciphertext = bytes(blob[len(MAGIC) + _SALT + _IV:head]), bytes(blob[head:])
+def unseal(blob: bytes, passphrase: str, magic: bytes = MAGIC,
+           what: str = "payload key file") -> bytes:
+    """What :func:`seal` sealed; ``ProjectError`` naming ``what`` when it does not open."""
+    head = len(magic) + _SALT + _IV + _MAC
+    if len(blob) < head or bytes(blob[:len(magic)]) != magic:
+        raise ProjectError("not an openmv-ota %s" % what)
+    salt = bytes(blob[len(magic):len(magic) + _SALT])
+    iv = bytes(blob[len(magic) + _SALT:len(magic) + _SALT + _IV])
+    mac, ciphertext = bytes(blob[len(magic) + _SALT + _IV:head]), bytes(blob[head:])
     enc_key, mac_key = _derive(passphrase, salt)
     if not hmac.compare_digest(hmac.new(mac_key, salt + iv + ciphertext, sha256).digest(), mac):
         # One message for both cases on purpose: from the outside a wrong passphrase
         # and an edited file are the same event -- this file did not open.
-        raise ProjectError("the payload key file did not open: wrong passphrase, or the "
-                           "file has been altered")
+        raise ProjectError("the %s did not open: wrong passphrase, or the file has been "
+                           "altered" % what)
     dec = Cipher(algorithms.AES(enc_key), modes.CBC(iv)).decryptor()
     unpadder = PKCS7(128).unpadder()
-    body = unpadder.update(dec.update(ciphertext) + dec.finalize()) + unpadder.finalize()
+    return unpadder.update(dec.update(ciphertext) + dec.finalize()) + unpadder.finalize()
+
+
+def _dump(keys: dict[str, dict[int, bytes]], passphrase: str) -> bytes:
+    body = json.dumps({board: {str(kid): key.hex() for kid, key in sorted(per.items())}
+                       for board, per in sorted(keys.items())}).encode("utf-8")
+    return seal(body, passphrase)
+
+
+def _load(blob: bytes, passphrase: str) -> dict[str, dict[int, bytes]]:
+    body = unseal(blob, passphrase)
     return {board: {int(kid): bytes.fromhex(key) for kid, key in per.items()}
             for board, per in json.loads(body).items()}
 

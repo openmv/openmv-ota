@@ -1,5 +1,5 @@
 """``flash lockdown``: close a camera's boot chain, one irreversible step at a time (OPENMV_N6
-here; the RT1062's HAB steps are in ``lockdown_rt``, the AE3's status in ``lockdown_alif``, and
+here; the RT1062's HAB steps are in ``lockdown_rt``, the AE3's Secure Enclave in ``lockdown_alif``, and
 the H7 Plus's, the Pure Thermal's and the M4's readout protection, the one lock that comes back,
 in ``lockdown_stm32``).
 
@@ -53,7 +53,7 @@ REPL_TRIES = 3
 REPL_RETRY_S = 3.0
 N6_BOARDS = ("OPENMV_N6",)
 RT_BOARDS = ("OPENMV_RT1060",)
-ALIF_BOARDS = ("OPENMV_AE3",)      # status only: lockdown_alif
+ALIF_BOARDS = ("OPENMV_AE3",)      # status, rehearse, close: lockdown_alif
 STM32_BOARDS = ("OPENMV4P", "OPENMVPT", "OPENMV2")   # readout protection: lockdown_stm32
 BOARDS = N6_BOARDS + RT_BOARDS + ALIF_BOARDS + STM32_BOARDS
 
@@ -266,6 +266,19 @@ def run(root, board: str, step: str, *, serial: str | None = None, mpremote: str
         print(line)
     if step == "status":
         return 0
+    if chip is lockdown_alif:
+        if step == "close" and confirm != s["uid"]:
+            raise FlashError("--step close burns camera %s's HBK1, its OEM keys and its SE life "
+                             "cycle, and shuts its debug port: nothing of it comes back. Pass "
+                             "--confirm %s to do it" % (s["uid"], s["uid"]))
+        from .flash import _alif_toolkit
+        sys.stdout.flush()
+        return lockdown_alif.provision(
+            root, board, step, s, plan,
+            run_on_camera=lambda script: runner.run_quiet([*mp, "connect", camera().port, "exec",
+                                                           script]),
+            toolkit=_alif_toolkit(str(root), raw["bootloader"], False),
+            comports=device._comports)
     if confirm != s["uid"]:
         what = ("sets readout protection on camera %s, which only erasing its whole flash, keys "
                 "and all, takes back" if stm32 else

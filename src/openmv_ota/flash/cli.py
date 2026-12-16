@@ -112,16 +112,20 @@ def register(flash_parser: argparse.ArgumentParser):
 
     p_ld = sub.add_parser("lockdown", help="close a camera's boot chain with fuses, one step at "
                                            "a time (OPENMV_N6, OPENMV_RT1060): status, hash, close; "
-                                           "on OPENMV_AE3, status only; on OPENMV4P, OPENMVPT and "
+                                           "on OPENMV_AE3, its Secure Enclave's provisioning: "
+                                           "status, rehearse, close; on OPENMV4P, OPENMVPT and "
                                            "OPENMV2, readout protection: status, close, open")
     p_ld.add_argument("project", nargs="?", default=".", help="project directory (default: .)")
     p_ld.add_argument("-b", "--board", required=True, metavar="NAME",
                       help="the board (OPENMV_N6, OPENMV_RT1060, OPENMV_AE3, OPENMV4P, OPENMVPT, OPENMV2)")
-    p_ld.add_argument("--step", required=True, choices=("status", "hash", "close", "open"),
+    p_ld.add_argument("--step", required=True,
+                      choices=("status", "hash", "rehearse", "close", "open"),
                       help="status: read only. hash: burn the ROM key table's hash (fuse words "
-                           "160-167). close: make the boot ROM enforce it (on the STM32H7 and the "
-                           "M4: readout protection level 1). open: their level 1 back to 0 "
-                           "from the ROM's DFU, which erases the whole camera")
+                           "160-167). rehearse (AE3): send the Secure Enclave its provisioning "
+                           "package in TEST_MODE, which burns nothing. close: make the boot ROM "
+                           "enforce it (on the AE3: burn HBK1 and the SE life cycle; on the "
+                           "STM32H7 and the M4: readout protection level 1). open: their level 1 "
+                           "back to 0 from the ROM's DFU, which erases the whole camera")
     p_ld.add_argument("--confirm", metavar="UID",
                       help="the camera's unique id, as --step status prints it: what a burning "
                            "step needs, because nothing burned comes back (--step open: erase)")

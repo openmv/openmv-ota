@@ -14,7 +14,7 @@ file's own history has the longer design notes behind each line.
   hosted cloud).
 - **Device lockdown** — the debug port on the N6 and the RT1062. In place: the bootloaders check
   the stub (N6, RT1062, AE3, H7 Plus, Pure Thermal); the ROM keys and signed bootloaders
-  (`project keys rom`); `flash lockdown` (N6, RT1062; on the AE3 it only reads; readout
+  (`project keys rom`); `flash lockdown` (N6, RT1062, AE3; readout
   protection level 1 on the H7 Plus, the Pure Thermal and the M4, whose bootloader takes no DFU
   once locked); and on a closed chip the bootloader gives out nothing over USB and the firmware
   refuses the REPL and the IDE protocol's script injection. The three secure nodes are closed and boot the signed
@@ -26,7 +26,6 @@ file's own history has the longer design notes behind each line.
     read block was measured with the empty frame; the AE3's with the frame, 2026-12-15).
   - The AE3's SE-UART, where an image sent with another image's signature is refused only once it
     is written: whether that can plant anything.
-  - `flash lockdown` provisioning an AE3. The secure node's was done with a script of its own.
   - Readout protection proven on the secure rack's H7 Plus (MT9V034) and M4 (OV2640), once the
     nodes are built (each a YKUSH port and an MCP2221A on BOOT0): `close`, then the debug port
     and the bootloader's DFU read nothing back, the M4's takes no download, the firmware has no

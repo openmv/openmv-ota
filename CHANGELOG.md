@@ -83,6 +83,14 @@ follow [Semantic Versioning](https://semver.org/spec/v2.0.0.html).
 
 ### Added
 
+- **`flash lockdown` provisions the AE3.** `--step rehearse` sends the Secure Enclave its
+  provisioning package in TEST_MODE, which burns nothing; `--step close --confirm <uid>` burns it:
+  HBK1 (the project's Alif root), the OEM keys Kcp and Kce, and the SE life cycle, from which the
+  SE boots only what the project's keys sign and keeps debug shut. Both go over the SE's UART,
+  which the camera's running firmware hands its USB port to, and only to a camera in DM whose
+  boot table the project's keys sign. The OEM keys are made with the project's Alif keys (`project
+  keys rom create`), adopted from a toolkit's (`import`), or made at a first rehearsal, and kept
+  sealed beside them, in the key backup.
 - **A locked camera's firmware refuses the REPL and script injection over USB.** With secure
   boot the bootloader of a closed N6, RT1062 or AE3 writes only signed images and reads nothing
   back, but the firmware it then booted still offered whoever held the USB cable a Python

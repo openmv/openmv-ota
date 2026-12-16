@@ -24,11 +24,13 @@ MAGIC = b"OMVKB2"
 _HASH_LEN = 32
 # What a backup holds: the key PEMs (``ota-0100.pem``, ``root-0.pem``, ...), the boot ROMs'
 # keys (``rom-OPENMV_N6-0.pem``, ``hab-OPENMV_RT1060-srk0.pem``, ``alif-OPENMV_AE3-rot.pem``:
-# what a closed chip trusts for good) and the payload keys. The SHA-256 below is integrity
+# what a closed chip trusts for good), the AE3's OEM assets (``alif-OPENMV_AE3-assets.bin``) and
+# the payload keys. The SHA-256 below is integrity
 # against rot, not authenticity -- anyone can make an archive that passes it -- so a name is
 # checked before it is ever used as a path.
 _NAME = re.compile(r"(?:[a-z]{1,16}-[0-9a-f]{1,16}\.pem"
                    r"|(?:rom|hab|alif)-[A-Z][A-Z0-9_]{0,31}-[a-z0-9]{1,16}\.pem"
+                   r"|alif-[A-Z][A-Z0-9_]{0,31}-assets\.bin"
                    r"|payload-keys\.bin)")
 
 

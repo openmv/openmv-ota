@@ -504,11 +504,34 @@ secure state at every boot, and treats an active debug port as a security violat
 probe has touched the chip, even to read it, the next boot fails until a power cycle, and the
 camera comes up in the ROM's serial downloader instead. Power it off and on and it boots.
 
-On the AE3 `flash lockdown` only reads: provisioning the SE (HBK1, then its SE life cycle)
-also closes the debug port, so it is the last step a chip takes, and `--step status` shows where
-the chip stands: the SE firmware, the life cycle, HBK1, and whether the boot table (the TOC) in
-MRAM is signed whole with the project's keys and names the bootloader in MRAM. A provisioned SE
-takes no unsigned entry, so a camera whose table is not signed whole is not ready for it.
+On the AE3 `flash lockdown` provisions the Secure Enclave: it burns HBK1, the hash of the
+project's Alif root key, with the project's two OEM keys (Kcp, Kce: sixteen random bytes each,
+made with the keys and kept beside them, in the key backup) and moves the chip from its DM life
+cycle to SE. The SE then boots only what the project's keys sign, and keeps the debug port shut
+(it opens for one boot to a certificate the same keys sign). That is the last step a chip takes.
+`--step status` shows where the chip stands: the SE firmware, the life cycle, HBK1, and whether
+the boot table (the TOC) in MRAM is signed whole with the project's keys and names the
+bootloader in MRAM. A provisioned SE takes no unsigned entry, so a camera whose table is not
+signed whole is refused the next two steps. `--step rehearse` sends the SE the package in its
+TEST_MODE: it checks it and burns nothing. `--step close --confirm <uid>` sends it for real.
+Both go over the SE's UART: the running firmware hands the camera's USB port to it, and the
+camera stays there until it is power-cycled. The SE-UART's speed follows the SE firmware the
+camera reports (1.112 and later at 57600, before that the toolkit's 55000), and a package is
+sent once: an answer that cannot be read after it went is reported as that, never resent. After
+`close` the camera boots locked: its firmware opens no REPL, so `status` no longer reaches it,
+and its bootloader's DFU reads back nothing.
+
+```
+$ openmv-ota flash lockdown -b OPENMV_AE3 --step close --confirm 0860680000000000
+camera 0860680000000000
+  SE firmware       SES B4 v1.112.0 Aug  5 2026 19:55:28
+  life cycle        DM (1): not provisioned, debug open
+  HBK1              blank
+  boot table        signed with this project's keys (26864 bytes)
+handing the camera's USB to its Secure Enclave's UART...
+HBK1, Kcp and Kce burned: from the camera's next power-on its Secure Enclave is in SE, boots only what this project's keys sign, and keeps the debug port shut. ...
+``` A project whose Alif keys came before the OEM
+keys gets them made at its first rehearsal, and is told to back them up.
 
 ```
 $ openmv-ota flash lockdown -b OPENMV_AE3 --step status
