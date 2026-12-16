@@ -27,11 +27,11 @@
 //                                    every byte there is blank, and its SHA-256 (None if a flash
 //                                    word there can't be read). The record check, computed here
 //                                    so a record's private keys never pass through Python.
-//   key_store.public_key(rec, index, entropy) -> 65 bytes, 04 || X || Y
-//   key_store.sign(rec, index, digest, entropy) -> 64 bytes, R || S
-//   key_store.ecdh(rec, index, peer, entropy) -> 32 bytes
-//                                    the job done with key ``index`` of the record in the slot
-//                                    at offset ``rec`` (P-256, mbedtls through ecdsa_verify.c):
+//   key_store.job(job, rec, index, data, entropy) -> bytes: job 0 the public half (65 bytes,
+//                                    04 || X || Y; ``data`` unused), 1 a signature R || S (64)
+//                                    over the 32-byte digest ``data``, 2 the ECDH secret (32)
+//                                    with the peer point ``data`` -- done with key ``index`` of
+//                                    the record in the slot at offset ``rec`` (P-256, mbedtls through ecdsa_verify.c):
 //                                    the key is read -- and on the N6 unsealed -- into a buffer
 //                                    on the stack, used, and wiped, so it is in RAM for that one
 //                                    job only (on the STM32H743 a probe reads RAM through readout
@@ -525,40 +525,27 @@ static mp_obj_t mod_key_store_digest(mp_obj_t offset_in, mp_obj_t length_in) {
 }
 static MP_DEFINE_CONST_FUN_OBJ_2(key_store_digest_obj, mod_key_store_digest);
 
-// The three jobs: (rec, index, [digest | peer,] entropy) -> bytes
-static mp_obj_t key_store_job(int job, size_t n_args, const mp_obj_t *args, size_t out_len) {
-    mp_buffer_info_t in = { 0 }, ent;
-    if (n_args == 4) {
-        mp_get_buffer_raise(args[2], &in, MP_BUFFER_READ);
-    }
-    mp_get_buffer_raise(args[n_args - 1], &ent, MP_BUFFER_READ);
-    mp_int_t rec = mp_obj_get_int(args[0]), index = mp_obj_get_int(args[1]);
+// key_store.job(job, rec, index, data, entropy) -> bytes: KEY_JOB_PUBLIC (65 bytes; ``data``
+// unused), KEY_JOB_SIGN (64, over the 32-byte digest ``data``), KEY_JOB_ECDH (32, with the peer
+// point ``data``), with key ``index`` of the record at ``rec``.
+static mp_obj_t mod_key_store_job(size_t n_args, const mp_obj_t *args) {
+    static const uint8_t out_len[3] = { 65, 64, 32 };
+    mp_buffer_info_t in, ent;
+    mp_get_buffer_raise(args[3], &in, MP_BUFFER_READ);
+    mp_get_buffer_raise(args[4], &ent, MP_BUFFER_READ);
+    mp_int_t job = mp_obj_get_int(args[0]), rec = mp_obj_get_int(args[1]), index = mp_obj_get_int(args[2]);
     uint8_t out[65];
-    int r = rec < 0 || index < 0 ? -22 :
-            omv_key_store_job(job, (size_t)rec, (size_t)index, (const uint8_t *)in.buf, in.len, out,
+    int r = job < 0 || job > KEY_JOB_ECDH || rec < 0 || index < 0 ? -22 :
+            omv_key_store_job((int)job, (size_t)rec, (size_t)index, (const uint8_t *)in.buf, in.len, out,
                               (const uint8_t *)ent.buf, ent.len);
     if (r != 0) {
         key_store_raise(r);
     }
-    mp_obj_t o = mp_obj_new_bytes(out, out_len);
+    mp_obj_t o = mp_obj_new_bytes(out, out_len[job]);
     omv_key_store_wipe(out, sizeof(out));        // an ECDH secret, as long as Python lets it
     return o;
 }
-
-static mp_obj_t mod_key_store_public_key(size_t n_args, const mp_obj_t *args) {
-    return key_store_job(KEY_JOB_PUBLIC, n_args, args, 65);
-}
-static MP_DEFINE_CONST_FUN_OBJ_VAR_BETWEEN(key_store_public_key_obj, 3, 3, mod_key_store_public_key);
-
-static mp_obj_t mod_key_store_sign(size_t n_args, const mp_obj_t *args) {
-    return key_store_job(KEY_JOB_SIGN, n_args, args, 64);
-}
-static MP_DEFINE_CONST_FUN_OBJ_VAR_BETWEEN(key_store_sign_obj, 4, 4, mod_key_store_sign);
-
-static mp_obj_t mod_key_store_ecdh(size_t n_args, const mp_obj_t *args) {
-    return key_store_job(KEY_JOB_ECDH, n_args, args, 32);
-}
-static MP_DEFINE_CONST_FUN_OBJ_VAR_BETWEEN(key_store_ecdh_obj, 4, 4, mod_key_store_ecdh);
+static MP_DEFINE_CONST_FUN_OBJ_VAR_BETWEEN(key_store_job_obj, 5, 5, mod_key_store_job);
 
 static const mp_rom_map_elem_t key_store_globals_table[] = {
     { MP_ROM_QSTR(MP_QSTR___name__), MP_ROM_QSTR(MP_QSTR_key_store) },
@@ -567,9 +554,7 @@ static const mp_rom_map_elem_t key_store_globals_table[] = {
     { MP_ROM_QSTR(MP_QSTR_read),     MP_ROM_PTR(&key_store_read_obj) },
     { MP_ROM_QSTR(MP_QSTR_write),    MP_ROM_PTR(&key_store_write_obj) },
     { MP_ROM_QSTR(MP_QSTR_digest),   MP_ROM_PTR(&key_store_digest_obj) },
-    { MP_ROM_QSTR(MP_QSTR_public_key), MP_ROM_PTR(&key_store_public_key_obj) },
-    { MP_ROM_QSTR(MP_QSTR_sign),     MP_ROM_PTR(&key_store_sign_obj) },
-    { MP_ROM_QSTR(MP_QSTR_ecdh),     MP_ROM_PTR(&key_store_ecdh_obj) },
+    { MP_ROM_QSTR(MP_QSTR_job),      MP_ROM_PTR(&key_store_job_obj) },
     #if defined(STM32N6)
     { MP_ROM_QSTR(MP_QSTR_seal),     MP_ROM_PTR(&key_store_seal_obj) },
     #endif

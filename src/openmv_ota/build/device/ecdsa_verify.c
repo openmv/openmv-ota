@@ -9,11 +9,9 @@
 //     pubkey : uncompressed EC public point, 04 || X || Y
 //     sig    : raw R || S signature (fixed width for the curve)
 //     msg    : the trailer's signed region; hashed here with the alg's hash
-//   ecdsa_verify.public_key(priv, entropy) -> 65 bytes, 04 || X || Y   (P-256)
-//   ecdsa_verify.sign(priv, digest, entropy) -> 64 bytes, R || S        (P-256)
-//   ecdsa_verify.ecdh(priv, peer, entropy) -> 32 bytes, the shared secret (P-256)
-//     for keys a caller holds; the camera's own keys, on a board with no secure element, are
-//     used through key_store (key_store.c), which calls these from C so they never reach Python
+//   the camera's own keys, on a board with no secure element, sign and agree through key_store
+//   (key_store.c), which calls omv_ecdsa_public_key / omv_ecdsa_sign / omv_ecdh below from C:
+//   they never reach Python
 //
 // It reuses the firmware's already-compiled mbedtls (ECDSA + the NIST P-curves +
 // SHA-256/384/512 -- the same primitives TLS uses), so there is no bespoke crypto.
@@ -233,56 +231,12 @@ static mp_obj_t mod_ecdsa_verify(size_t n_args, const mp_obj_t *args) {
 }
 static MP_DEFINE_CONST_FUN_OBJ_VAR_BETWEEN(ecdsa_verify_obj, 4, 4, mod_ecdsa_verify);
 
-// ecdsa_verify.public_key(priv, entropy) -> 65 bytes; sign(priv, digest, entropy) -> 64 bytes R||S.
-// ``entropy``: os.urandom bytes, 64 is plenty for either. ValueError on a bad key or input.
-static mp_obj_t mod_ecdsa_public_key(mp_obj_t priv_in, mp_obj_t ent_in) {
-    mp_buffer_info_t priv, ent;
-    mp_get_buffer_raise(priv_in, &priv, MP_BUFFER_READ);
-    mp_get_buffer_raise(ent_in, &ent, MP_BUFFER_READ);
-    uint8_t pub[65];
-    if (!omv_ecdsa_public_key((const uint8_t *)priv.buf, priv.len, pub,
-                              (const uint8_t *)ent.buf, ent.len)) {
-        mp_raise_ValueError(MP_ERROR_TEXT("bad key or entropy"));
-    }
-    return mp_obj_new_bytes(pub, sizeof(pub));
-}
-static MP_DEFINE_CONST_FUN_OBJ_2(ecdsa_public_key_obj, mod_ecdsa_public_key);
-
-static mp_obj_t mod_ecdsa_sign(mp_obj_t priv_in, mp_obj_t digest_in, mp_obj_t ent_in) {
-    mp_buffer_info_t priv, digest, ent;
-    mp_get_buffer_raise(priv_in, &priv, MP_BUFFER_READ);
-    mp_get_buffer_raise(digest_in, &digest, MP_BUFFER_READ);
-    mp_get_buffer_raise(ent_in, &ent, MP_BUFFER_READ);
-    uint8_t sig[64];
-    if (!omv_ecdsa_sign((const uint8_t *)priv.buf, priv.len, (const uint8_t *)digest.buf,
-                        digest.len, sig, (const uint8_t *)ent.buf, ent.len)) {
-        mp_raise_ValueError(MP_ERROR_TEXT("bad key, digest or entropy"));
-    }
-    return mp_obj_new_bytes(sig, sizeof(sig));
-}
-static MP_DEFINE_CONST_FUN_OBJ_3(ecdsa_sign_obj, mod_ecdsa_sign);
-
-// ecdsa_verify.ecdh(priv, peer, entropy) -> 32 bytes. ValueError on a bad key or peer point.
-static mp_obj_t mod_ecdsa_ecdh(mp_obj_t priv_in, mp_obj_t peer_in, mp_obj_t ent_in) {
-    mp_buffer_info_t priv, peer, ent;
-    mp_get_buffer_raise(priv_in, &priv, MP_BUFFER_READ);
-    mp_get_buffer_raise(peer_in, &peer, MP_BUFFER_READ);
-    mp_get_buffer_raise(ent_in, &ent, MP_BUFFER_READ);
-    uint8_t secret[32];
-    if (!omv_ecdh((const uint8_t *)priv.buf, priv.len, (const uint8_t *)peer.buf, peer.len,
-                  secret, (const uint8_t *)ent.buf, ent.len)) {
-        mp_raise_ValueError(MP_ERROR_TEXT("bad key, peer or entropy"));
-    }
-    return mp_obj_new_bytes(secret, sizeof(secret));
-}
-static MP_DEFINE_CONST_FUN_OBJ_3(ecdsa_ecdh_obj, mod_ecdsa_ecdh);
+// (Signing and ECDH with the camera's keys are key_store.c's, in C: no Python binding here takes
+// a private key.)
 
 static const mp_rom_map_elem_t ecdsa_verify_globals_table[] = {
     { MP_ROM_QSTR(MP_QSTR___name__),   MP_ROM_QSTR(MP_QSTR_ecdsa_verify) },
     { MP_ROM_QSTR(MP_QSTR_verify),     MP_ROM_PTR(&ecdsa_verify_obj) },
-    { MP_ROM_QSTR(MP_QSTR_public_key), MP_ROM_PTR(&ecdsa_public_key_obj) },
-    { MP_ROM_QSTR(MP_QSTR_sign),       MP_ROM_PTR(&ecdsa_sign_obj) },
-    { MP_ROM_QSTR(MP_QSTR_ecdh),       MP_ROM_PTR(&ecdsa_ecdh_obj) },
 };
 static MP_DEFINE_CONST_DICT(ecdsa_verify_globals, ecdsa_verify_globals_table);
 

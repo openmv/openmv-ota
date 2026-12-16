@@ -1007,7 +1007,7 @@ def test_der_sig_pads_and_strips():
 
 # --- a board's own keys (no secure element) -------------------------------------------------
 #
-# The device imports the C modules ``key_store`` and ``ecdsa_verify``; here ``key_store`` is a
+# The device imports the C module ``key_store``, which does its jobs on ``ecdsa_verify``'s C; here ``key_store`` is a
 # 256-byte flash that follows the C module's rules (whole 32-byte words, blank flash only) and
 # ``ecdsa_verify`` is the host's own `cryptography` -- so a signature from the soft key is
 # checked by real ECDSA and its ECDH by a real exchange.
@@ -1074,6 +1074,7 @@ class _KeyArea:
         self.reads = []
         self.cut = None                       # (write index, bytes kept) or (index, "bits", seed)
         self.unreadable = set()               # offsets of flash words that fail their ECC
+        self.ecdsa = _Ecdsa()                 # the mbedtls key_store.c calls, in C
 
     def _peek(self, off, n):
         assert 0 <= off and off + n <= self.SIZE
@@ -1107,14 +1108,11 @@ class _KeyArea:
     def _sealed_key(self, rec, desc, n, index):
         raise ValueError("no such key")
 
-    def public_key(self, rec, index, entropy):
-        return soft.ecdsa_verify.public_key(self.key(rec, index), entropy)
-
-    def sign(self, rec, index, digest, entropy):
-        return soft.ecdsa_verify.sign(self.key(rec, index), digest, entropy)
-
-    def ecdh(self, rec, index, peer, entropy):
-        return soft.ecdsa_verify.ecdh(self.key(rec, index), peer, entropy)
+    def job(self, job, rec, index, data, entropy):
+        """As key_store.c's: 0 the public half, 1 a signature, 2 an ECDH."""
+        key, e = self.key(rec, index), self.ecdsa
+        return (e.public_key(key, entropy) if job == 0 else e.sign(key, data, entropy) if job == 1
+                else e.ecdh(key, data, entropy))
 
     def write(self, off, data):
         assert off % 32 == 0 and len(data) % 32 == 0 and off + len(data) <= self.SIZE
@@ -1139,7 +1137,6 @@ class _KeyArea:
 def area(monkeypatch):
     a = _KeyArea()
     monkeypatch.setattr(soft, "key_store", a)
-    monkeypatch.setattr(soft, "ecdsa_verify", _Ecdsa())
     return a
 
 
@@ -1223,7 +1220,7 @@ def test_soft_identity_signs_and_exchange_key_agrees(area):
     assert se.certificate() is None and len(se.random(7)) == 7
     with pytest.raises(ValueError):
         se.sign(digest[:31])
-    assert all(n == soft._ENTROPY for _, n in soft.ecdsa_verify.calls)
+    assert all(n == soft._ENTROPY for _, n in area.ecdsa.calls)
 
 
 def test_soft_draws_again_for_a_key_mbedtls_refuses(area, monkeypatch):
@@ -1411,7 +1408,6 @@ class _SealedArea(_KeyArea):
 def sealed(monkeypatch):
     a = _SealedArea()
     monkeypatch.setattr(soft, "key_store", a)
-    monkeypatch.setattr(soft, "ecdsa_verify", _Ecdsa())
     return a
 
 
@@ -1531,7 +1527,7 @@ def sealer(area, monkeypatch):
     keys, _ = _soft.SecureElement.provision()
     monkeypatch.setattr(_pkg, "_secret", None)
     monkeypatch.setitem(sys.modules, "cryptolib", types.SimpleNamespace(aes=_HostAes))
-    return keys, _soft.ecdsa_verify
+    return keys, _soft.key_store.ecdsa
 
 
 def _host_seal_twin(keys, data, aad, iv):

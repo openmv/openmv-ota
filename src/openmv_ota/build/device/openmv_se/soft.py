@@ -6,8 +6,7 @@ of its boot partition (``key_store``). They are made once, at a desk -- by ``fla
 registration, through :meth:`SecureElement.provision` -- from the hardware RNG, and never
 rewritten: firmware and romfs updates don't touch the boot partition. Opening only reads; a camera
 in the field either has its keys or fails, and never makes new ones on its own. All
-elliptic-curve work is mbedtls's: with the camera's keys through ``key_store`` (below), and
-``ecdsa_verify`` checks a new key at ``provision``.
+elliptic-curve work is mbedtls's, with the camera's keys, through ``key_store`` (below).
 
 THE KEY AREA is 4 KB: sixteen 256-byte slots. The lowest two are not this module's: on a board
 whose firmware keys its flash cipher itself (the AE3) the lowest holds the camera's flash key
@@ -63,7 +62,6 @@ one 256-byte slot at a time; each operation takes 160 bytes of RNG output for mb
 import hashlib
 import os
 
-import ecdsa_verify
 import key_store
 
 _SLOT = 256                       # bytes per slot: one record
@@ -75,6 +73,7 @@ _PLAIN = 0                        # description protection byte: keys stored as 
 _SEALED = 1                       # ...or sealed by the chip (key_store.seal: the N6's DHUK)
 _IDENTITY, _EXCHANGE = 1, 2       # description key-type bytes
 _ENTROPY = 160                    # RNG bytes per mbedtls call (nonce + blinding, with margin)
+_PUBLIC, _SIGN, _ECDH = 0, 1, 2   # key_store.job: the public half, a signature, an ECDH
 
 
 def _der_int(v):
@@ -90,16 +89,16 @@ def _der_sig(rs):
     return b"\x30" + bytes([len(body)]) + body
 
 
+_N = 0xFFFFFFFF00000000FFFFFFFFFFFFFFFFBCE6FAADA7179E84F3B9CAC2FC632551   # P-256's order
+
+
 def _new_key():
-    """32 RNG bytes that are a valid P-256 private key (mbedtls checks 1 <= d < n; a miss is
-    about 1 in 2**32, and is simply drawn again)."""
+    """32 RNG bytes that are a valid P-256 private key: 1 <= d < n, what mbedtls checks (a miss
+    is about 1 in 2**32, and is simply drawn again)."""
     while True:
         d = os.urandom(32)
-        try:
-            ecdsa_verify.public_key(d, os.urandom(_ENTROPY))
+        if 0 < int.from_bytes(d, "big") < _N:
             return d
-        except ValueError:
-            pass
 
 
 class NotProvisioned(OSError):
@@ -198,7 +197,7 @@ class SecureElement:
     def public_key(self):
         """The identity key's public half: 65 bytes, ``04 || X || Y``."""
         if self._pub is None:
-            self._pub = self._job(key_store.public_key, _IDENTITY)
+            self._pub = self._job(_PUBLIC, _IDENTITY)
         return self._pub
 
     def certificate(self):
@@ -209,7 +208,7 @@ class SecureElement:
         """An ECDSA P-256 signature, DER-encoded, over the 32-byte SHA-256 ``digest``."""
         if len(digest) != 32:
             raise ValueError("digest must be 32 bytes")
-        return _der_sig(self._job(key_store.sign, _IDENTITY, digest))
+        return _der_sig(self._job(_SIGN, _IDENTITY, digest))
 
     def random(self, n):
         """``n`` random bytes from the hardware RNG."""
@@ -218,21 +217,21 @@ class SecureElement:
     def ecdh_public_key(self):
         """The exchange key's public half: 65 bytes, ``04 || X || Y``."""
         if self._kx_pub is None:
-            self._kx_pub = self._job(key_store.public_key, _EXCHANGE)
+            self._kx_pub = self._job(_PUBLIC, _EXCHANGE)
         return self._kx_pub
 
     def ecdh(self, peer):
         """The 32-byte ECDH secret of the exchange key and ``peer`` (65 bytes, ``04 || X || Y``)."""
-        return self._job(key_store.ecdh, _EXCHANGE, peer)
+        return self._job(_ECDH, _EXCHANGE, peer)
 
-    def _job(self, job, kind, *args):
-        """``job`` (a ``key_store`` function) with the record's key of type ``kind``, done where
+    def _job(self, job, kind, data=b""):
+        """``job`` (``key_store.job``'s number) with the record's key of type ``kind``, done where
         the key lies. A record without a key of that type has none to lend."""
         index = self._index.get(kind)
         if index is None:
             raise OSError("key store: the camera's record has no key for that job")
         try:
-            return job(self._off, index, *args, os.urandom(_ENTROPY))
+            return key_store.job(job, self._off, index, data, os.urandom(_ENTROPY))
         except OSError as e:
             if e.args and e.args[0] == 13:      # EACCES: a sealed record the chip won't open
                 raise OSError("key store: the chip can't unseal the camera's keys (its hardware "

@@ -15,7 +15,9 @@ follow [Semantic Versioning](https://semver.org/spec/v2.0.0.html).
   module now does every job with a private key -- the public halves, signatures, ECDH -- reading
   the key into its stack, using it and wiping it, and checks a record's hash where the record
   lies: no private key passes through Python. The flash key is read for each use and wiped. The
-  key store no longer unseals an N6 record for Python.
+  key store no longer unseals an N6 record for Python, and `ecdsa_verify` takes no private key
+  from Python any more (`sign`, `ecdh` and `public_key` are gone; `provision` checks a new key's
+  range itself): the room they took is what the OpenMV Cam H7's OTA firmware needed for this.
 - **A locked camera could be rolled back to a release from before its lockdown.** A slot's
   rollback floor lives beside it, where a locked camera's bootloader still writes over DFU, and a
   confirmed slot skips it: wiped, an older signed release booted, and one from before the device
