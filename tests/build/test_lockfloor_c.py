@@ -14,6 +14,7 @@ import subprocess
 import pytest
 
 from openmv_ota.build import stub as stub_mod
+from openmv_ota.flash.targets import flash_config
 from openmv_ota.romfs.boards import load_boards
 
 COMMON = stub_mod.STUB_DIR / "common"
@@ -197,7 +198,9 @@ def test_every_line_of_the_lock_floor_runs(tmp_path):
 def test_each_locking_board_keeps_its_floor_in_its_key_areas_second_slot():
     """The stub's address for the lock floor is its board's key area (boards.json) plus one
     256-byte slot -- the one openmv_se.soft leaves to it -- on every board that keeps its keys
-    in a key area and boots through a stub; and the AE3's MRAM reads blank as zeros."""
+    in a key area and boots through a stub; and the AE3's MRAM reads blank as zeros. The RT1062,
+    whose keys are in its secure element, keeps the floor in a sector of its own: the last of
+    its bootloader's region, before the stub, past the bootloader the host writes."""
     boards = load_boards()
     found = {}
     for d in sorted((stub_mod.STUB_DIR / "boards").iterdir()):
@@ -209,4 +212,11 @@ def test_each_locking_board_keeps_its_floor_in_its_key_areas_second_slot():
             assert (int(blank.group(1), 16) if blank else 0xFF) == (0 if d.name == "OPENMV_AE3" else 0xFF)
     want = {name: b.secure_element["key_area"] + 0x100 for name, b in boards.items()
             if b.stub is not None and b.secure_element and b.secure_element["chip"] == "soft"}
+    rt = found.pop("OPENMV_RT1060")
     assert found == want and set(found) == {"OPENMV4P", "OPENMVPT", "OPENMV_N6", "OPENMV_AE3"}
+    blhost = flash_config("OPENMV_RT1060").raw["blhost"]
+    stub_origin = int(re.search(r"#define STUB_FLASH_ORIGIN\s+(0x[0-9A-Fa-f]+)",
+                                (stub_mod.STUB_DIR / "boards" / "OPENMV_RT1060" / "stub_config.h")
+                                .read_text()).group(1), 16)
+    assert rt % 0x1000 == 0 and rt + 0x1000 == stub_origin == int(blhost["firmware_addr"], 16)
+    assert rt - int(blhost["sbl_addr"], 16) >= 0x30000          # room for a bootloader 4x today's

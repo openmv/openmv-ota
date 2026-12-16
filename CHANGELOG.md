@@ -24,7 +24,9 @@ follow [Semantic Versioning](https://semver.org/spec/v2.0.0.html).
   lockdown opened its REPL. On a chip that runs only signed code the boot stub now keeps a lock
   floor in the key area, out of every DFU partition's reach, and boots nothing below it,
   confirmed or not. It trails one release, so the A/B fallback stands. The N6, the AE3, the H7
-  Plus and the Pure Thermal; not yet the RT1062.
+  Plus and the Pure Thermal keep it in the key area; the RT1062, whose keys are in its secure
+  element, in a flash sector of its own (the last of its bootloader's), which its locked
+  bootloader will not erase or write over USB.
 - **The M4 can be locked.** `flash lockdown -b OPENMV2` takes the same steps as the H7 Plus's:
   readout protection level 1, in the F427's `FLASH_OPTCR`, once the project's bootloader is in
   flash. The M4 has no stub, so its bootloader jumped to whatever DFU wrote: the one an OTA build

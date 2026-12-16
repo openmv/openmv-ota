@@ -31,12 +31,12 @@ file's own history has the longer design notes behind each line.
     and the bootloader's DFU read nothing back, the M4's takes no download, the firmware has no
     REPL, `open` erases the camera; and what a probe on a running locked H7 Plus reads of RAM.
     The M7 and the plain H7 are not offered it.
-  - The lock floor on the RT1062: it has no key area (its keys are in its secure element), so a
-    locked one still installs an older signed release over USB, one from before the device
-    lockdown included. Wants a sector the closed bootloader's command filter keeps blhost off,
-    as the key area is off DFU's reach elsewhere. Also from the 2026-12-15 security review: the
-    bootloader's check of the stub ignores its factory certificate's epoch, so a stub sealed by a
-    revoked factory key still runs. The lock floor itself wants proving on a secure node.
+  - From the 2026-12-15 security review: the bootloader's check of the stub ignores its factory
+    certificate's epoch, so a stub sealed by a revoked factory key still runs. Comparing it with
+    the lock floor's epoch would refuse every camera's own stub once a factory key is retired
+    (the stub never updates in the field); it wants the stub's hash pinned, with only another
+    stub held to the floor. The lock floor itself wants proving on a secure node (the RT1062's
+    sector included).
 
 ## Before the hosted cloud goes live (required)
 

@@ -246,7 +246,12 @@ the payload version, or the publish counter on a platform stub.
 
 The N6 (the NOR's key-area sector, past the bootloader's DFU partition), the AE3 (MRAM, where
 blank reads as zeros) and the H7 Plus and the Pure Thermal (the end of the bootloader's flash
-sector) keep one. The RT1062 keeps its keys in its secure element and has no key area.
+sector) keep one. The RT1062 keeps its keys in its secure element and has no key area, so its
+floor has a flash sector of its own: the last of the bootloader's 256 KiB (0x6003F000), before
+the stub. The ROM loads and authenticates only the bootloader's boot image (48 KiB from the
+flash's start), the host erases only what it writes, and on a closed chip the bootloader's
+command filter refuses any erase or write that reaches a byte of that sector, so only the stub
+writes it.
 
 ## Install record
 

@@ -7,6 +7,7 @@ Skipped without gcc.
 from __future__ import annotations
 
 import binascii
+import re
 import shutil
 import struct
 import subprocess
@@ -412,6 +413,14 @@ def test_a_closed_bootloader_reads_nothing_back_over_dfu(tmp_path):
 
 # The i.MX RT bootloader's hooks (STUB_BOOT_SBL), on the host: the stub's sector is a buffer
 # the harness fills, the gate a flag it sets, and the flash map the RT1060's.
+def _rt_define(name):
+    """A number the RT1060's stub config defines."""
+    text = (stub_mod.STUB_DIR / "boards" / "OPENMV_RT1060" / "stub_config.h").read_text()
+    return int(re.search(r"(?m)^#define %s\s+(0x[0-9A-Fa-f]+)" % name, text).group(1), 16)
+
+
+RT_FLOOR, RT_BLOCK = _rt_define("STUB_LOCK_FLOOR_ADDR"), _rt_define("STUB_FLASH_BLOCK")
+
 _SBL_CONFIG_H = r"""
 #include <stdint.h>
 extern uint8_t host_flash[];
@@ -423,7 +432,9 @@ extern uint8_t host_flash[];
 #define STUB_FLASH_HEAD_OFFSET      0x2000
 #define STUB_XIP_BASE               0x60000000
 #define STUB_FLASH_SIZE             0x01000000
-"""
+#define STUB_FLASH_BLOCK            0x%X
+#define STUB_LOCK_FLOOR_ADDR        0x%X
+""" % (RT_BLOCK, RT_FLOOR)
 
 _SBL_HARNESS_C = r"""
 #include <stdio.h>
@@ -523,6 +534,7 @@ def test_the_rt_bootloader_runs_anything_on_an_open_chip(sbl):
     assert sbl.cmd(0x09, 0x20000000, closed=False) == "allowed"     # execute
     assert sbl.cmd(0x0E, 0x06, 4, 0x10, closed=False) == "allowed"  # efuse-program-once
     assert sbl.cmd(0x03, 0x60040000, 0x10000, closed=False) == "allowed"    # read back the stub
+    assert sbl.cmd(0x02, RT_FLOOR, RT_BLOCK, closed=False) == "allowed"     # erase the lock floor
 
 
 @pytest.mark.parametrize("tag, params, verdict", [
@@ -562,6 +574,25 @@ def test_the_rt_bootloader_runs_anything_on_an_open_chip(sbl):
 ])
 def test_a_closed_rt_bootloader_answers_only_what_flashing_takes(sbl, tag, params, verdict):
     assert sbl.cmd(tag, *params) == verdict
+
+
+@pytest.mark.parametrize("tag, addr, length, verdict", [
+    (0x02, RT_FLOOR, RT_BLOCK, "refused"),                        # erase the lock floor
+    (0x04, RT_FLOOR, 0x20, "refused"),                            # program over its first entry
+    (0x04, RT_FLOOR + RT_BLOCK - 0x20, 0x20, "refused"),          # ... the sector's last bytes
+    (0x04, RT_FLOOR + 0x100, 0, "refused"),                       # an empty write that starts there
+    (0x02, RT_FLOOR - RT_BLOCK, RT_BLOCK, "allowed"),             # the sector before it
+    (0x02, RT_FLOOR - RT_BLOCK, RT_BLOCK + 1, "refused"),         # ... and one byte into it
+    (0x02, RT_FLOOR + RT_BLOCK, RT_BLOCK, "allowed"),             # the sector after it (the stub's)
+    (0x02, 0x60001000, RT_FLOOR + RT_BLOCK - 0x60001000, "refused"),   # the bootloader's region whole
+    (0x04, 0x60001000, 0xB000, "allowed"),                        # the bootloader as the host writes it
+])
+def test_a_closed_rt_bootloader_keeps_the_host_off_the_lock_floor(sbl, tag, addr, length, verdict):
+    """The RT1062 has no key area for its lock floor: the floor has a sector of its own, and
+    the closed chip's bootloader refuses any erase or write that reaches it, so a host cannot
+    take the floor down and then install an older signed release."""
+    assert RT_FLOOR % RT_BLOCK == 0
+    assert sbl.cmd(tag, addr, length) == verdict
 
 
 def test_a_short_rt_command_packet_is_refused(sbl):

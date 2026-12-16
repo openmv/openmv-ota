@@ -212,12 +212,24 @@ static bool sbl_within(uint32_t addr, uint32_t len, uint32_t start, uint32_t end
     return addr >= start && addr <= end && len <= end - addr;
 }
 
+#ifdef STUB_LOCK_FLOOR_ADDR
+// Whether an erase or a write reaches the lock floor's sector (lockfloor.h), which only the stub
+// writes: a host that erased it, or programmed zeros over an entry, would take the floor down.
+// Any byte of the sector counts, and so does an empty range that starts in it. An erase that
+// the flashloader rounds out to whole sectors reaches it only if its range has a byte there.
+#define SBL_FLOOR_START     (STUB_LOCK_FLOOR_ADDR & ~(STUB_FLASH_BLOCK - 1U))
+static bool sbl_hits_floor(uint32_t addr, uint32_t len) {
+    return addr < SBL_FLOOR_START + STUB_FLASH_BLOCK && addr + (len ? len : 1U) > SBL_FLOOR_START;
+}
+#endif
+
 // Whether a command may run, given the packet (tag, flags, reserved, parameter count, then
 // that many little-endian words). On a closed chip the host can only do what flashing a
 // camera takes -- erase and write the flash, ask the properties, reset, set the flash up from
 // one option word -- and nothing that reads memory, runs code, reaches RAM or a peripheral, or
 // touches a fuse: what it writes, the ROM (the bootloader), this check (the stub) and the stub
-// (the slots) still verify before anything runs.
+// (the slots) still verify before anything runs. Nor does it erase or write the lock floor's
+// sector, the one part of the flash no verify covers.
 bool omv_sbl_command_allowed(const uint8_t *packet, uint32_t length) {
     if (!port_secure_boot()) {
         return true;
@@ -246,8 +258,16 @@ bool omv_sbl_command_allowed(const uint8_t *packet, uint32_t length) {
             return n >= 2U && p[0] == SBL_MEMORY_FLEXSPI_NOR && p[1] == STUB_SBL_CONFIG_ADDR;
         case SBL_CMD_FLASH_ERASE_REGION:
         case SBL_CMD_WRITE_MEMORY:
-            return n >= 2U && (p[2] == SBL_MEMORY_DEFAULT || p[2] == SBL_MEMORY_FLEXSPI_NOR) &&
-                   sbl_within(p[0], p[1], STUB_XIP_BASE, STUB_XIP_BASE + STUB_FLASH_SIZE);
+            if (n < 2U || (p[2] != SBL_MEMORY_DEFAULT && p[2] != SBL_MEMORY_FLEXSPI_NOR) ||
+                !sbl_within(p[0], p[1], STUB_XIP_BASE, STUB_XIP_BASE + STUB_FLASH_SIZE)) {
+                return false;
+            }
+            #ifdef STUB_LOCK_FLOOR_ADDR
+            if (sbl_hits_floor(p[0], p[1])) {
+                return false;
+            }
+            #endif
+            return true;
         default:
             return false;
     }
