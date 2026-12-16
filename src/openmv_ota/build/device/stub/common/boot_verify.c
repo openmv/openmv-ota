@@ -162,13 +162,16 @@ uint32_t omv_ota_boot_check(void) {
 
 // A DFU upload: the host reading a partition back. TinyUSB asks this for each block, and the
 // bootloader's own answer goes by the second name in an OTA build (`build firmware` renames it
-// in the overlay's boot_config.h). A closed chip gives out nothing, which the host sees as the
-// end of an empty partition; it does not count as DFU traffic either, so the bootloader still
-// times out and boots.
+// in the overlay's boot_config.h). A closed chip gives out a short frame of zeros
+// (dfu_upload_refused, port.h), which the host sees as the end of an empty partition; it does
+// not count as DFU traffic either, so the bootloader still times out and boots.
 uint16_t omv_ota_tree_upload(uint8_t alt, uint16_t block, uint8_t *data, uint16_t length);
 
 uint16_t tud_dfu_upload_cb(uint8_t alt, uint16_t block, uint8_t *data, uint16_t length) {
-    return port_secure_boot_dfu() ? 0 : omv_ota_tree_upload(alt, block, data, length);
+    if (port_secure_boot_dfu()) {
+        return dfu_upload_refused(data, length);
+    }
+    return omv_ota_tree_upload(alt, block, data, length);
 }
 #endif
 

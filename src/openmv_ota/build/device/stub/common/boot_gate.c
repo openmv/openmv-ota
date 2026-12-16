@@ -38,7 +38,11 @@ void tud_dfu_download_cb(uint8_t itf, uint16_t block, uint8_t const *buf, uint16
     omv_ota_tree_download(itf, block, buf, size);
 }
 
-// An upload block: on a closed chip, nothing -- the host sees the end of an empty partition.
+// An upload block: on a closed chip, a short frame of zeros (port.h) -- the host sees the end of
+// an empty partition.
 uint16_t tud_dfu_upload_cb(uint8_t itf, uint16_t block, uint8_t *buf, uint16_t size) {
-    return port_secure_boot() ? 0 : omv_ota_tree_upload(itf, block, buf, size);
+    if (port_secure_boot()) {
+        return dfu_upload_refused(buf, size);
+    }
+    return omv_ota_tree_upload(itf, block, buf, size);
 }

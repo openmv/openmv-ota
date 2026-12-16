@@ -432,10 +432,22 @@ stays open on a closed chip; what it takes still has to verify. A chip without a
 key jumps as it always has.
 
 Nor does it read anything back there. A DFU upload gives the host a partition as stored,
-with nothing to unlock, so on a closed chip every upload is empty. The object takes
+with nothing to unlock, so on a closed chip every upload is a short frame of four zeros, which
+the host reads as the end of an empty partition, as the bootloader ends a real one. Not an
+empty frame: the AE3's USB driver takes an empty control IN for the status stage and never
+sends the data stage, so the host's read hangs and the bootloader takes no more requests while
+it stays in DFU. The object takes
 TinyUSB's upload callback (`tud_dfu_upload_cb`), and the overlay's `boot_config.h` renames
 the bootloader's own, which the object calls on an open chip only. A tree whose bootloader
 answers uploads some other way does not link.
+
+Measured on the AE3 secure node (2026-12-15, a provisioned chip, its bootloader rewritten over
+the SE-UART with the camera's keys kept). One USB session, caught at power-on, read block 0 of
+each of the bootloader's eight alts twice: upload, status, abort. With the empty frame, the
+first upload hung until the bootloader's DFU timeout (1.49 s) and every request after it
+failed. With the frame, all sixteen came back as four zero bytes, status OK, dfuIDLE, in 14 ms.
+Both times the firmware came up 4.4 s after power-on. dfu-util's read of alt 1 received 4
+bytes and exited 0.
 
 Measured on the N6 secure node (2026-12-07, an unfused chip, bootloader written with the
 J-Link's flash download): built `always`, a stub with one signature byte flipped (its CRC

@@ -99,6 +99,22 @@ static inline bool port_secure_boot_dfu(void) {
 }
 #endif
 
+// What a closed chip's bootloader answers a DFU upload: a short frame of zeros, which ends the
+// host's read of an empty partition. Not an empty one: the AE3's USB driver (MicroPython's
+// tusb_alif_dcd.c) takes an empty control IN for the status stage and never sends the data
+// stage the host waits on, so the host's read hangs and the bootloader takes no more requests
+// while it stays in DFU. The bootloader ends a partition with the same four bytes
+// (boot/src/common/dfu.c).
+// The buffer is TinyUSB's, which still holds the last block: the frame is written, not left.
+#define DFU_UPLOAD_REFUSED  (4U)
+static inline uint16_t dfu_upload_refused(uint8_t *data, uint16_t length) {
+    uint16_t n = length < DFU_UPLOAD_REFUSED ? length : DFU_UPLOAD_REFUSED;
+    for (uint16_t i = 0; i < n; i++) {
+        data[i] = 0;
+    }
+    return n;
+}
+
 // Is the chip CLOSED: does its boot ROM now run only a bootloader the project's keys sign (the
 // N6's life cycle in fuse word 18, the RT1062's SEC_CONFIG[1], the AE3's SE life cycle)? That
 // is where the device lockdown (common/lockdown.c) starts, not at the key hash alone: with

@@ -22,9 +22,8 @@ file's own history has the longer design notes behind each line.
   debug port and through nothing else. Left:
   - Debug shut on the N6 and the RT1062 (provisioning the AE3 shuts its own): the N6's debug-lock
     and RMA password fuses and the RT1062's JTAG fuses, each permanent.
-  - The bootloader's read block measured on the N6 and the AE3 (the RT1062's is). It needs the
-    board's boot pin driven, which `openmv-hil boot-select` does once each secure node has its
-    MCP2221A.
+  - The N6's bootloader with the four-zero-byte upload frame written to its secure node (its
+    read block was measured with the empty frame; the AE3's with the frame, 2026-12-15).
   - The AE3's SE-UART, where an image sent with another image's signature is refused only once it
     is written: whether that can plant anything.
   - `flash lockdown` provisioning an AE3. The secure node's was done with a script of its own.
