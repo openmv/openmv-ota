@@ -319,3 +319,14 @@ def test_rt1060_golden_falls_back_when_the_cdc_route_fails_and_raises_if_both_do
     _golden_rig(monkeypatch, cdc=True, cdc_rc=2, kick_rc=2)
     with pytest.raises(RuntimeError, match="command failed"):
         ota_cycle._flash_blhost_imx("OPENMV_RT1060")
+
+
+def test_no_slot_secure_gets_the_cdc_back_before_its_brick():
+    """no_slot_secure skips the marker seed, which is what brings no_slot's CDC back, and its
+    brick erases the trailers from the REPL: a board off USB after the previous scenario failed
+    it outright. It recovers the CDC itself, without erasing, before the capture window opens."""
+    branch = _SRC.split('if spec.get("secure_boot"):\n                # boot.py never runs')[1]
+    branch = branch.split("cap = UartCapture(")[0]
+    secure = branch.split("else:")[0]
+    assert 'phase("ensure_cdc", lambda: _ensure_cdc(args.board))' in secure
+    assert secure.index('phase("build_secure"') < secure.index('phase("ensure_cdc"')

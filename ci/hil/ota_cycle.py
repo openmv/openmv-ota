@@ -5148,8 +5148,11 @@ def main():
             # as a forbidden run.checkin. None of it is what this scenario measures.
             if spec.get("secure_boot"):
                 # boot.py never runs here, so it has no marker file to find; what the brick
-                # downloads is the stub built for secure boot.
+                # downloads is the stub built for secure boot. The brick erases the trailers
+                # from the REPL, so the CDC comes back first, outside the window, as the seed
+                # does it for no_slot: an N6 off USB after the previous scenario failed here.
                 phase("build_secure", lambda: set_secure_boot(args.board, True))
+                phase("ensure_cdc", lambda: _ensure_cdc(args.board))
             else:
                 phase("seed_marker", lambda: seed_brick_marker(args.board))
             cap = UartCapture(CFG["uart"])
