@@ -509,13 +509,13 @@ static void key_store_raise(int r) {
     mp_raise_OSError(-r);
 }
 
-// key_store.digest(offset, length) -> (blank, sha256 or None)
+// key_store.digest(offset, length) -> (blank, sha256 or None). A negative offset or length is a
+// size_t past the area, which the C side refuses as it refuses any other (-22).
 static mp_obj_t mod_key_store_digest(mp_obj_t offset_in, mp_obj_t length_in) {
-    mp_int_t offset = mp_obj_get_int(offset_in);
-    mp_int_t length = mp_obj_get_int(length_in);
     uint8_t sha[32];
     int blank = 0;
-    int r = offset < 0 || length < 0 ? -22 : omv_key_store_digest((size_t)offset, (size_t)length, sha, &blank);
+    int r = omv_key_store_digest((size_t)mp_obj_get_int(offset_in), (size_t)mp_obj_get_int(length_in),
+                                 sha, &blank);
     if (r == -22) {
         key_store_raise(r);
     }
@@ -527,7 +527,8 @@ static MP_DEFINE_CONST_FUN_OBJ_2(key_store_digest_obj, mod_key_store_digest);
 
 // key_store.job(job, rec, index, data, entropy) -> bytes: KEY_JOB_PUBLIC (65 bytes; ``data``
 // unused), KEY_JOB_SIGN (64, over the 32-byte digest ``data``), KEY_JOB_ECDH (32, with the peer
-// point ``data``), with key ``index`` of the record at ``rec``.
+// point ``data``), with key ``index`` of the record at ``rec``. As for digest, a negative ``rec``
+// or ``index`` is refused by the C side's own bounds.
 static mp_obj_t mod_key_store_job(size_t n_args, const mp_obj_t *args) {
     static const uint8_t out_len[3] = { 65, 64, 32 };
     mp_buffer_info_t in, ent;
@@ -535,7 +536,7 @@ static mp_obj_t mod_key_store_job(size_t n_args, const mp_obj_t *args) {
     mp_get_buffer_raise(args[4], &ent, MP_BUFFER_READ);
     mp_int_t job = mp_obj_get_int(args[0]), rec = mp_obj_get_int(args[1]), index = mp_obj_get_int(args[2]);
     uint8_t out[65];
-    int r = job < 0 || job > KEY_JOB_ECDH || rec < 0 || index < 0 ? -22 :
+    int r = (mp_uint_t)job > KEY_JOB_ECDH ? -22 :
             omv_key_store_job((int)job, (size_t)rec, (size_t)index, (const uint8_t *)in.buf, in.len, out,
                               (const uint8_t *)ent.buf, ent.len);
     if (r != 0) {

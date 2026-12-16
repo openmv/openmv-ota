@@ -89,15 +89,18 @@ def _der_sig(rs):
     return b"\x30" + bytes([len(body)]) + body
 
 
-_N = 0xFFFFFFFF00000000FFFFFFFFFFFFFFFFBCE6FAADA7179E84F3B9CAC2FC632551   # P-256's order
+_N = (b"\xff\xff\xff\xff\x00\x00\x00\x00\xff\xff\xff\xff\xff\xff\xff\xff"   # P-256's order, big-endian
+      b"\xbc\xe6\xfa\xad\xa7\x17\x9e\x84\xf3\xb9\xca\xc2\xfc\x63\x25\x51")
 
 
 def _new_key():
     """32 RNG bytes that are a valid P-256 private key: 1 <= d < n, what mbedtls checks (a miss
-    is about 1 in 2**32, and is simply drawn again)."""
+    is about 1 in 2**32, and is simply drawn again). Compared as bytes: big-endian and all 32
+    long, their order is the numbers' (and a bytes constant costs the firmware less than an
+    integer that size)."""
     while True:
         d = os.urandom(32)
-        if 0 < int.from_bytes(d, "big") < _N:
+        if bytes(32) < d < _N:
             return d
 
 
