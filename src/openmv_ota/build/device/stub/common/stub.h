@@ -198,6 +198,12 @@ static inline uint32_t slot_status_offset(const slot_t *s) {
 // verify.c
 void slot_read_floors(slot_t *s);
 void verify_slot(slot_t *s, uint64_t rollback_floor, uint64_t epoch_floor);
+// What a slot's rollback floor compares: the payload version, or the publish counter on a
+// platform stub (product id 0).
+uint64_t verify_slot_key(const slot_t *s);
+// The lock floor (lockfloor.h): a slot that verified, confirmed or not, below the floor's key
+// or its certificate epoch is refused ("lock-floor").
+void verify_lock_floor(slot_t *s, uint64_t key, uint32_t epoch);
 bool verify_blob(const slot_t *s, const component_t *c);
 bool slot_body_ok(slot_t *s, bool stored);
 bool slot_in_clear(const slot_t *s);

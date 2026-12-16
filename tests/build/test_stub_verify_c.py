@@ -45,10 +45,11 @@ void port_wdt_kick(void) {}
 void log_line(const char *s) { (void) s; }
 void log_kv(const char *k, uint32_t v) { (void) k; (void) v; }
 
-// <trailer file> <status file> <slot size>: prints "ok" or the word the slot is refused by
+// <trailer file> <status file> <slot size> [<lock floor key> <lock floor epoch>]: prints "ok" or
+// the word the slot is refused by
 int main(int argc, char **argv) {
     static slot_t s;
-    if (argc != 4) return 2;
+    if (argc != 4 && argc != 6) return 2;
     FILE *f = fopen(argv[1], "rb");
     if (!f || fread(s.trailer, 1, sizeof s.trailer, f) != sizeof s.trailer) return 1;
     fclose(f);
@@ -57,6 +58,9 @@ int main(int argc, char **argv) {
     fclose(f);
     s.size = (uint32_t) strtoul(argv[3], NULL, 0);
     verify_slot(&s, 0, 0);
+    if (argc == 6) {
+        verify_lock_floor(&s, strtoull(argv[4], NULL, 0), (uint32_t) strtoul(argv[5], NULL, 0));
+    }
     printf("%s\n", s.ok ? "ok" : s.reject);
     return 0;
 }
@@ -82,12 +86,13 @@ def stub(tmp_path_factory):
                     str(LIB / "sha256" / "sha256.c"), str(LIB / "p256-m" / "p256-m.c"),
                     "-o", str(exe)], check=True)
 
-    def verify(trailer):
+    def verify(trailer, lock_floor=None, *, confirmed=True):
         (d / "trailer.bin").write_bytes(trailer.ljust(BLOCK, b"\xff"))
         (d / "status.bin").write_bytes(host_status.build_status_sector(
-            BLOCK, pending=True, tried=True, confirmed=True))
-        out = subprocess.run([str(exe), str(d / "trailer.bin"), str(d / "status.bin"), str(SLOT)],
-                             check=True, capture_output=True, text=True).stdout
+            BLOCK, pending=True, tried=not confirmed, confirmed=confirmed))
+        floor = [] if lock_floor is None else [str(v) for v in lock_floor]
+        out = subprocess.run([str(exe), str(d / "trailer.bin"), str(d / "status.bin"), str(SLOT),
+                              *floor], check=True, capture_output=True, text=True).stdout
         return out.strip()
     return verify
 
@@ -129,3 +134,18 @@ def test_the_image_kinds_are_the_stubs():
     kinds = {name: int(v) for name, v in re.findall(r"#define CERT_KIND_(\w+)\s+\((\d+)\)", src)}
     assert kinds == {"OTA": C.KIND_OTA, "FACTORY": C.KIND_FACTORY}
     assert set(kinds.values()) == set(C.IMAGE_KINDS)
+
+
+@pytest.mark.parametrize("confirmed", [True, False])
+def test_a_slot_below_the_lock_floor_is_refused_confirmed_or_not(stub, confirmed):
+    """The lock floor (lockfloor.h) is a locked camera's floor out of DFU's reach: a slot below its
+    key or its epoch is refused even when its status says confirmed, which skips the slot's own
+    floors -- the marks the holder of the camera can write over DFU."""
+    priv = trust.keys.generate_private_key(trust.SPEC)
+    t = trust.trailer(priv, b"app" * 100, product_id=PRODUCT_ID, payload_version=5 << 24, epoch=3,
+                      components=[_firmware()])
+    assert stub(t, confirmed=confirmed) == "ok"                       # no lock floor read
+    assert stub(t, (5 << 24, 3), confirmed=confirmed) == "ok"         # at the floor: the fallback
+    assert stub(t, ((5 << 24) + 1, 3), confirmed=confirmed) == "lock-floor"
+    assert stub(t, (5 << 24, 4), confirmed=confirmed) == "lock-floor"  # a revoked signing key
+    assert stub(_trailer(components=[]), (0, 0)) == "components"      # refused already: as it was

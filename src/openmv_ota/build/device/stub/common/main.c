@@ -12,6 +12,7 @@
 #include "stub.h"
 #include "port.h"
 #include "journal.h"
+#include "lockfloor.h"
 
 #define LED_VERIFY_MS   (50)
 #define LED_TRIAL_MS    (250)
@@ -66,8 +67,59 @@ static void arm_wdt(const slot_t *s) {
     log_kv("wdt timeout ms", s->hdr->wdt_timeout_ms);
 }
 
-// Boot a slot: the journal hears of it first.
+#ifdef STUB_LOCK_FLOOR_ADDR
+// The lock floor (lockfloor.h), on a chip that runs only signed code: read once a boot, out of
+// the key area's second slot, an entry at a time (a word a power cut tore faults on the H7).
+#ifndef STUB_LOCK_FLOOR_BLANK
+#define STUB_LOCK_FLOOR_BLANK   (0xFF)
+#endif
+static lock_floor_t lock_floor;
+static int lock_floor_free = -1;
+
+static void lock_floor_load(void) {
+    static uint8_t area[LOCK_FLOOR_SIZE] __attribute__((aligned(4)));
+    bool readable[LOCK_FLOOR_ENTRIES];
+    for (uint32_t i = 0; i < LOCK_FLOOR_ENTRIES; i++) {
+        readable[i] = port_flash_read(STUB_LOCK_FLOOR_ADDR + i * LOCK_FLOOR_ENTRY,
+                                      area + i * LOCK_FLOOR_ENTRY, LOCK_FLOOR_ENTRY) == 0;
+    }
+    lock_floor_free = lock_floor_parse(area, readable, STUB_LOCK_FLOOR_BLANK, &lock_floor);
+}
+
+// Raise the floor to the older of the slots that are confirmed and verify: what a fallback
+// could still boot. Appended, once per raise; nothing when it is already there or full.
+static void lock_floor_keep(void) {
+    lock_floor_t of[2] = { { 0, 0 }, { 0, 0 } }, want, next;
+    bool kept[2];
+    for (uint32_t i = 0; i < 2; i++) {
+        kept[i] = slots[i].ok && slots[i].confirmed;
+        if (kept[i]) {
+            of[i].key = verify_slot_key(&slots[i]);
+            of[i].epoch = slots[i].cert->epoch;
+        }
+    }
+    if (!lock_floor_fallback(of, kept, &want) || lock_floor_free < 0 ||
+        !lock_floor_raise(&lock_floor, &want, &next)) {
+        return;
+    }
+    static uint8_t entry[LOCK_FLOOR_ENTRY] __attribute__((aligned(4)));
+    lock_floor_entry(entry, &next);
+    if (port_flash_prog_begin() == 0) {
+        int r = port_flash_write(STUB_LOCK_FLOOR_ADDR + (uint32_t) lock_floor_free * LOCK_FLOOR_ENTRY,
+                                 entry, LOCK_FLOOR_ENTRY);
+        port_flash_prog_end();
+        log_kv(r == 0 ? "lock floor raised" : "lock floor not written", (uint32_t) next.key);
+    }
+}
+#endif
+
+// Boot a slot: the lock floor follows it, then the journal hears of it.
 static void boot(const slot_t *s, uint32_t reason) {
+    #ifdef STUB_LOCK_FLOOR_ADDR
+    if (port_secure_boot()) {
+        lock_floor_keep();
+    }
+    #endif
     journal_commit(slots, (uint8_t) s->index, (uint8_t) reason);
     arm_wdt(s);
     jump(reason);
@@ -133,6 +185,16 @@ int main(void) {
             verify_slot(&slots[i], rollback_floor, epoch_floor);
         }
     }
+    #ifdef STUB_LOCK_FLOOR_ADDR
+    // A chip that runs only signed code also refuses what is below the lock floor, which DFU
+    // cannot wipe as it can the slots' own floors (and which a confirmed slot does not skip).
+    if (port_secure_boot()) {
+        lock_floor_load();
+        for (uint32_t i = 0; i < 2; i++) {
+            verify_lock_floor(&slots[i], lock_floor.key, lock_floor.epoch);
+        }
+    }
+    #endif
 
     // Candidates, newest first.
     slot_t *order[2] = { &slots[0], &slots[1] };

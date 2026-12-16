@@ -56,6 +56,9 @@
 #define STUB_CRYPT_GRAIN            0x1000          // what a manifest's crypt_size is rounded to
 #define STUB_SLOT_BLOCK             0x1000          // the QSPI part's erase sector
 #define STUB_KEY_AREA               0x0801F000
+// The lock floor (common/lockfloor.h): the key area's second slot, which no bootloader's DFU
+// partition reaches -- a rollback floor a locked camera keeps where its holder cannot wipe it.
+#define STUB_LOCK_FLOOR_ADDR        0x0801F100
 
 // Where firmware may put its stack (the vector-table plausibility check): DTCM, AXI
 // SRAM, the D2/D3 SRAMs.

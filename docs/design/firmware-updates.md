@@ -226,6 +226,28 @@ Today (per slot, 4 KiB, 16-byte stride; `src/openmv_ota/build/device/boot.py`):
 `boot.py` on a stub board never burns an attempt itself; it reads the install
 record to learn the running slot.
 
+### The lock floor
+
+The floors above are marks beside each slot, and a confirmed slot skips them. On a locked
+camera the bootloader still writes those sectors over DFU (it takes images there; the stub
+checks what boots), so whoever holds the camera could wipe a slot's floors with it and write
+an older release, signed and so bootable: one from before the device lockdown has its REPL,
+which reads the camera's keys. So on a chip that runs only signed code (`port_secure_boot()`),
+the stub keeps one more floor where no DFU partition reaches: the key area's second slot
+(`stub/common/lockfloor.c`; `openmv_se.soft` leaves it, its key records taking the top
+fourteen). It refuses every slot below it, confirmed or not (cause `lock-floor`).
+
+It trails one release, so the A/B fallback stands. Each boot that boots a slot, the stub raises
+it to the older of the slots that are confirmed and verify (what a fallback could still boot),
+key and certificate epoch alike, never lower. A raise appends one 32-byte entry (`"OMVF"`, the
+key and its complement, the epoch and its complement); a torn entry counts as none, and is not
+written again. Eight entries, then the floor stays where it is. The key is the rollback floor's:
+the payload version, or the publish counter on a platform stub.
+
+The N6 (the NOR's key-area sector, past the bootloader's DFU partition), the AE3 (MRAM, where
+blank reads as zeros) and the H7 Plus and the Pure Thermal (the end of the bootloader's flash
+sector) keep one. The RT1062 keeps its keys in its secure element and has no key area.
+
 ## Install record
 
 Last 4 KiB of the firmware area, written after all components are installed.

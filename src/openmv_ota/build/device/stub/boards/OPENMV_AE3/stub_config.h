@@ -56,6 +56,10 @@
 #define STUB_CRYPT_KEY_LATE         1
 #define STUB_CRYPT_GRAIN            0x1000          // what a manifest's crypt_size is rounded to
 #define STUB_KEY_AREA               0x8001F000
+// The lock floor (common/lockfloor.h): the key area's second slot, which no bootloader's DFU
+// partition reaches -- a rollback floor a locked camera keeps where its holder cannot wipe it.
+#define STUB_LOCK_FLOOR_ADDR        0x8001F100
+#define STUB_LOCK_FLOOR_BLANK       (0x00)          // MRAM: blank is what an erase writes, zeros
 
 // The bootloader's "stay in DFU" request (its boot_config.h OMV_BOOT_MAGIC_ADDR and header.h
 // OMV_BOOT_MAGIC_VALUE): where the bootloader's check of this stub asks for DFU when the stub

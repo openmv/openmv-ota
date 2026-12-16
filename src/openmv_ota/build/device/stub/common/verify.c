@@ -242,7 +242,7 @@ void verify_slot(slot_t *s, uint64_t rollback_floor, uint64_t epoch_floor) {
         s->ok = true;
         return;
     }
-    uint64_t key = (STUB_PRODUCT_ID != 0) ? h->payload_version : h->publish_seq;
+    uint64_t key = verify_slot_key(s);
     if (key < rollback_floor) {
         return reject(s, "rollback");
     }
@@ -297,4 +297,15 @@ int p256_generate_random(uint8_t *output, unsigned output_size) {
     (void) output;
     (void) output_size;
     return -1;
+}
+
+uint64_t verify_slot_key(const slot_t *s) {
+    return (STUB_PRODUCT_ID != 0) ? s->hdr->payload_version : s->hdr->publish_seq;
+}
+
+void verify_lock_floor(slot_t *s, uint64_t key, uint32_t epoch) {
+    if (s->ok && (verify_slot_key(s) < key || s->cert->epoch < epoch)) {
+        s->trial = false;
+        reject(s, "lock-floor");
+    }
 }
