@@ -215,6 +215,13 @@ follow [Semantic Versioning](https://semver.org/spec/v2.0.0.html).
 
 ### Fixed
 
+- **A DFU read of a locked AE3 hung its bootloader's USB.** A locked camera's bootloader
+  answered an upload with an empty frame, which the AE3's USB driver takes for the end of the
+  request and never sends: dfu-util timed out, and the bootloader took no more USB requests
+  until it left DFU (held there, as by a stub it refuses, until a power cycle). Every locked
+  bootloader (the N6's, the AE3's, the H7 Plus's, the Pure
+  Thermal's and the M4's) now answers with four zero bytes, the frame it ends a partition with,
+  and the host reads an empty partition.
 - **A flash that worked could be reported as failed.** dfu-util resets the camera after the
   last write, and exits 74 when that reset gets any answer but "device gone"; an OPENMV2 gave
   `LIBUSB_ERROR_OTHER` with the image written and was running it a second later. `flash`,

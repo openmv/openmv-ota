@@ -293,6 +293,7 @@ def test_the_f4_gate_is_readout_protection_in_optcr(tmp_path, optcr, closed):
 _GATE_HARNESS_C = r"""
 #include <stdio.h>
 #include <stdlib.h>
+#include <string.h>
 #include "port.h"
 
 static int g_closed, g_status = -1;
@@ -308,15 +309,18 @@ uint16_t omv_ota_tree_upload(uint8_t itf, uint16_t block, uint8_t *buf, uint16_t
 void tud_dfu_download_cb(uint8_t itf, uint16_t block, uint8_t const *buf, uint16_t size);
 uint16_t tud_dfu_upload_cb(uint8_t itf, uint16_t block, uint8_t *buf, uint16_t size);
 
-// <closed>: one download block and one upload block -> what the bootloader saw, the download's
-// status ("-1": the bootloader's own to give) and the upload's length
+// <closed>: one download block and one upload block, into a buffer that holds an earlier block
+// (0xA5s) -> what the bootloader saw, the download's status ("-1": the bootloader's own to
+// give), then the upload's length and the buffer's first five bytes
 int main(int argc, char **argv) {
-    uint8_t data[64] = { 0 };
+    uint8_t data[64];
     if (argc != 2) return 2;
+    memset(data, 0xA5, sizeof data);
     g_closed = atoi(argv[1]);
     tud_dfu_download_cb(0, 3, data, sizeof data);
     printf("%d\n", g_status);
-    printf("%d\n", tud_dfu_upload_cb(0, 4, data, sizeof data));
+    int sent = tud_dfu_upload_cb(0, 4, data, sizeof data);
+    printf("%d %02x%02x%02x%02x %02x\n", sent, data[0], data[1], data[2], data[3], data[4]);
     return 0;
 }
 """
@@ -333,8 +337,10 @@ def test_a_closed_m4_bootloader_takes_and_gives_nothing_over_dfu(tmp_path):
     def dfu(closed):
         return subprocess.run([str(exe), str(closed)], check=True, capture_output=True,
                               text=True).stdout.splitlines()
-    assert dfu(0) == ["write block=3 size=64", "-1", "read block=4", "64"]   # open: as it was
-    assert dfu(1) == ["3", "0"]           # closed: errWRITE, an empty upload, the flash untouched
+    assert dfu(0) == ["write block=3 size=64", "-1", "read block=4", "64 a5a5a5a5 a5"]  # open
+    # closed: errWRITE, the flash untouched, and an upload of a short frame of zeros -- the end
+    # of an empty partition -- with the earlier block's bytes not sent
+    assert dfu(1) == ["3", "4 00000000 a5"]
 
 
 def test_the_m4_stub_config_says_its_bootloader_gates_dfu():
@@ -347,6 +353,7 @@ def test_the_m4_stub_config_says_its_bootloader_gates_dfu():
 _UPLOAD_HARNESS_C = r"""
 #include <stdio.h>
 #include <stdlib.h>
+#include <string.h>
 #include "stub.h"
 
 static int g_closed;
@@ -359,13 +366,15 @@ uint16_t omv_ota_tree_upload(uint8_t alt, uint16_t block, uint8_t *data, uint16_
     return length;
 }
 
-// <closed>: one upload of 64 bytes -> the bootloader's read of it, if any, then "<sent> <first byte>"
+// <closed> [<length>]: one upload (64 bytes) into a buffer that holds an earlier block (0xA5s)
+// -> the bootloader's read of it, if any, then "<sent> <first five bytes>"
 int main(int argc, char **argv) {
-    uint8_t data[64] = { 0 };
-    if (argc != 2) return 2;
+    uint8_t data[64];
+    if (argc != 2 && argc != 3) return 2;
+    memset(data, 0xA5, sizeof data);
     g_closed = atoi(argv[1]);
-    printf("%d ", tud_dfu_upload_cb(2, 7, data, sizeof data));
-    printf("%02x\n", data[0]);
+    int sent = tud_dfu_upload_cb(2, 7, data, argc == 3 ? atoi(argv[2]) : (int) sizeof data);
+    printf("%d %02x%02x%02x%02x %02x\n", sent, data[0], data[1], data[2], data[3], data[4]);
     return 0;
 }
 """
@@ -390,10 +399,15 @@ def test_a_closed_bootloader_reads_nothing_back_over_dfu(tmp_path):
                     str(LIB / "sha256" / "sha256.c"), str(LIB / "p256-m" / "p256-m.c"),
                     "-o", str(exe)], check=True)
 
-    def upload(closed):
-        return subprocess.run([str(exe), str(closed)], check=True, capture_output=True, text=True).stdout
-    assert upload(0) == "read alt=2 block=7 length=64\n64 5a\n"     # open: the bootloader answers
-    assert upload(1) == "0 00\n"                                     # closed: it is not even asked
+    def upload(closed, *length):
+        return subprocess.run([str(exe), str(closed), *length], check=True, capture_output=True,
+                              text=True).stdout
+    assert upload(0) == "read alt=2 block=7 length=64\n64 5aa5a5a5 a5\n"   # open: the bootloader answers
+    # closed: it is not even asked, and the host gets a short frame of zeros, not an empty one
+    # (an empty control IN wedges the AE3's USB driver), with the earlier block's bytes not sent
+    assert upload(1) == "4 00000000 a5\n"
+    assert upload(1, "2") == "2 0000a5a5 a5\n"                      # never past what the host asked
+    assert upload(1, "0") == "0 a5a5a5a5 a5\n"
 
 
 # The i.MX RT bootloader's hooks (STUB_BOOT_SBL), on the host: the stub's sector is a buffer
