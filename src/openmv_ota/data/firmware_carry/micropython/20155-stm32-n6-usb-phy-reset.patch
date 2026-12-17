@@ -1,0 +1,62 @@
+From 60d2d977d8c1c0ce6b4f3b234d59a29895d9ed7a Mon Sep 17 00:00:00 2001
+From: "Kwabena W. Agyeman" <kwagyeman@live.com>
+Date: Wed, 16 Dec 2026 14:57:57 -0800
+Subject: [PATCH] stm32/usbd_conf: Bring up the N6 USB PHY before releasing the
+ core.
+
+On the STM32N6 the USB core and its HS PHY were pulsed through reset for
+a few bus cycles, while their clocks were still gated, and the clocks and
+the PHY's 24MHz reference were set only afterwards.  A bootloader that ran
+USB leaves both running with their clocks gated, and that pulse does not
+always restart the PHY: TinyUSB's core soft reset, which completes in the
+PHY's clock domain, then spins forever on GRSTCTL.CSRST and the board
+never enumerates.
+
+Hold both in reset while the clocks come on and FSEL is set, release the
+PHY, wait for its PLL to lock, then release the core.
+
+On an OpenMV Cam N6 booted through OpenMV's bootloader, machine.reset()
+in a loop hung in the CSRST wait 3 times in 200 resets before this
+change, and 0 times in 300 after it.
+
+Signed-off-by: Kwabena W. Agyeman <kwagyeman@live.com>
+---
+ ports/stm32/usbd_conf.c | 13 +++++++++++--
+ 1 file changed, 11 insertions(+), 2 deletions(-)
+
+diff --git a/ports/stm32/usbd_conf.c b/ports/stm32/usbd_conf.c
+index dff9529..fe9edaf 100644
+--- a/ports/stm32/usbd_conf.c
++++ b/ports/stm32/usbd_conf.c
+@@ -287,10 +287,14 @@ static void mp_usbd_ll_init_hs(void) {
+ 
+         #if defined(STM32N6)
+ 
++        // Hold the core and the PHY in reset while their clocks come on and the PHY is
++        // set for its 24MHz reference, then release the PHY, give its PLL time to lock,
++        // and release the core.  A bootloader can leave both running with their clocks
++        // gated, and a reset pulse of a few cycles on that PHY does not always restart
++        // it: the core's soft reset, which completes in the PHY's clock domain, then
++        // never finishes.
+         __HAL_RCC_USB1_OTG_HS_FORCE_RESET();
+         __HAL_RCC_USB1_OTG_HS_PHY_FORCE_RESET();
+-        __HAL_RCC_USB1_OTG_HS_PHY_RELEASE_RESET();
+-        __HAL_RCC_USB1_OTG_HS_RELEASE_RESET();
+ 
+         LL_AHB5_GRP1_EnableClock(LL_AHB5_GRP1_PERIPH_OTG1);
+         LL_AHB5_GRP1_EnableClock(LL_AHB5_GRP1_PERIPH_OTGPHY1);
+@@ -298,6 +302,11 @@ static void mp_usbd_ll_init_hs(void) {
+         // Select 24MHz clock.
+         MODIFY_REG(USB1_HS_PHYC->USBPHYC_CR, USB_USBPHYC_CR_FSEL, 2 << USB_USBPHYC_CR_FSEL_Pos);
+ 
++        mp_hal_delay_us(100);
++        __HAL_RCC_USB1_OTG_HS_PHY_RELEASE_RESET();
++        mp_hal_delay_us(1000);
++        __HAL_RCC_USB1_OTG_HS_RELEASE_RESET();
++
+         #else
+ 
+         // Enable calling WFI and correct function of the embedded USB_FS_IN_HS phy
+-- 
+2.43.0
+

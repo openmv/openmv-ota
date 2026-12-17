@@ -223,6 +223,15 @@ follow [Semantic Versioning](https://semver.org/spec/v2.0.0.html).
 
 ### Fixed
 
+- **An N6 could hang on boot, off USB, until its power was cut.** Its USB start-up waited for
+  the USB core's soft reset, which finishes only once the PHY's clock runs, and MicroPython
+  pulsed the PHY's reset for a few bus cycles with its clock still gated, as the bootloader
+  leaves it: that did not always restart the PHY, and the wait never ended. On the bench it was
+  3 soft resets in 200, and the first boot after a DFU flash; how often depended on where the
+  build happened to place that code, so a change anywhere in the firmware could bring it on. An
+  OTA firmware build now carries micropython#20155 (the PHY held in reset while its clocks come
+  on and its reference is set, then released and given 1 ms to lock before the core), until
+  openmv's MicroPython fork has it: none of 400 soft resets hung with it.
 - **A DFU read of a locked AE3 hung its bootloader's USB.** A locked camera's bootloader
   answered an upload with an empty frame, which the AE3's USB driver takes for the end of the
   request and never sends: dfu-util timed out, and the bootloader took no more USB requests

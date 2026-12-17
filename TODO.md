@@ -55,9 +55,9 @@ openmv-swd-ids'.
   projects pinned to an older openmv, whose stub boards would otherwise link their OTA firmware at
   the stock origin (a camera that never starts).
 - **Delete the carried MicroPython fixes once openmv's fork has them** — `build firmware` applies
-  `src/openmv_ota/data/firmware_carry/` (micropython#19619, #19658, #19752, #19775, the stm32
-  flash D-cache fix and openmv's mimxrt `main.c` hooks) to each OTA build until then; each goes
-  quiet when the checkout has it.
+  `src/openmv_ota/data/firmware_carry/` (micropython#19619, #19658, #19752, #19775, #20155, the
+  stm32 flash D-cache fix and openmv's mimxrt `main.c` hooks) to each OTA build until then; each
+  goes quiet when the checkout has it.
 - **Pre-launch cleanup** — revoke the test OTA tokens used for board bring-up; log the
   client out on the HIL nodes (`~/cloudtest/xdg`, the AE3's `~/.config/openmv-ota`).
 
