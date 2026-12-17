@@ -8,6 +8,16 @@ follow [Semantic Versioning](https://semver.org/spec/v2.0.0.html).
 
 ### Security
 
+- **A camera that keeps its own keys held them in RAM for as long as it ran.** The private keys
+  of the M4, M7, H7, H7 Plus, Pure Thermal, N6 and AE3 were read once and kept in Python's heap,
+  and the H7 Plus's and the Pure Thermal's flash key in the slot cipher. A probe can read the RAM
+  of a running H7 Plus or Pure Thermal through readout protection level 1. The key store's C
+  module now does every job with a private key -- the public halves, signatures, ECDH -- reading
+  the key into its stack, using it and wiping it, and checks a record's hash where the record
+  lies: no private key passes through Python. The flash key is read for each use and wiped. The
+  key store no longer unseals an N6 record for Python, and `ecdsa_verify` takes no private key
+  from Python any more (`sign`, `ecdh` and `public_key` are gone; `provision` checks a new key's
+  range itself): the room they took is what the OpenMV Cam H7's OTA firmware needed for this.
 - **A locked camera could be rolled back to a release from before its lockdown.** A slot's
   rollback floor lives beside it, where a locked camera's bootloader still writes over DFU, and a
   confirmed slot skips it: wiped, an older signed release booted, and one from before the device

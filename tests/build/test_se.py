@@ -1007,7 +1007,7 @@ def test_der_sig_pads_and_strips():
 
 # --- a board's own keys (no secure element) -------------------------------------------------
 #
-# The device imports the C modules ``key_store`` and ``ecdsa_verify``; here ``key_store`` is a
+# The device imports the C module ``key_store``, which does its jobs on ``ecdsa_verify``'s C; here ``key_store`` is a
 # 256-byte flash that follows the C module's rules (whole 32-byte words, blank flash only) and
 # ``ecdsa_verify`` is the host's own `cryptography` -- so a signature from the soft key is
 # checked by real ECDSA and its ECDH by a real exchange.
@@ -1061,7 +1061,9 @@ class _Ecdsa:
 class _KeyArea:
     """``key_store``: 4 KB of flash, written in whole 32-byte words onto blank flash only.
     ``cut`` stops the Nth write after ``cut_bytes`` bytes, or -- with ``cut_bits`` -- leaves a
-    random subset of that write's bits programmed: a power cut mid-write."""
+    random subset of that write's bits programmed: a power cut mid-write. The record check and
+    the jobs with a record's keys are done here, as the C module does them, on ``ecdsa_verify``
+    (the host's cryptography); ``reads`` is what Python read out of the area itself."""
 
     SIZE = 4096
     BLANK = 0xFF
@@ -1069,14 +1071,48 @@ class _KeyArea:
     def __init__(self):
         self.flash = bytearray(b"\xff" * self.SIZE)
         self.writes = []
+        self.reads = []
         self.cut = None                       # (write index, bytes kept) or (index, "bits", seed)
         self.unreadable = set()               # offsets of flash words that fail their ECC
+        self.ecdsa = _Ecdsa()                 # the mbedtls key_store.c calls, in C
 
-    def read(self, off, n):
+    def _peek(self, off, n):
         assert 0 <= off and off + n <= self.SIZE
         if any(off <= w < off + n for w in self.unreadable):
             raise OSError(5)                    # the H7: a word whose ECC fails reads as EIO
         return bytes(self.flash[off:off + n])
+
+    def read(self, off, n):
+        self.reads.append((off, n))
+        return self._peek(off, n)
+
+    def digest(self, off, n):
+        assert n <= 256
+        try:
+            data = self._peek(off, n)
+        except OSError:
+            return False, None
+        return data == bytes([self.BLANK]) * n, hashlib.sha256(data).digest()
+
+    def key(self, rec, index):
+        """As key_store.c: key ``index`` of the record in the slot at ``rec`` (the C module's
+        own, never handed to Python: here for the tests to compare against)."""
+        desc = self._peek(rec, 32)
+        n = desc[6]
+        if rec % 256 or not 0 < n <= 5 or index >= n:
+            raise ValueError("no such key")
+        if desc[5] == 0:
+            return self._peek(rec + 32 * (1 + index), 32)
+        return self._sealed_key(rec, desc, n, index)
+
+    def _sealed_key(self, rec, desc, n, index):
+        raise ValueError("no such key")
+
+    def job(self, job, rec, index, data, entropy):
+        """As key_store.c's: 0 the public half, 1 a signature, 2 an ECDH."""
+        key, e = self.key(rec, index), self.ecdsa
+        return (e.public_key(key, entropy) if job == 0 else e.sign(key, data, entropy) if job == 1
+                else e.ecdh(key, data, entropy))
 
     def write(self, off, data):
         assert off % 32 == 0 and len(data) % 32 == 0 and off + len(data) <= self.SIZE
@@ -1101,7 +1137,6 @@ class _KeyArea:
 def area(monkeypatch):
     a = _KeyArea()
     monkeypatch.setattr(soft, "key_store", a)
-    monkeypatch.setattr(soft, "ecdsa_verify", _Ecdsa())
     return a
 
 
@@ -1118,6 +1153,36 @@ def _soft_record(types, keys, version=1, protection=0):
 
 def _key_bytes(n):
     return bytes([n]) * 32
+
+
+def _held(se, kind):
+    """The private key of type ``kind`` the camera's record holds, as the C module reads it."""
+    return soft.key_store.key(se._off, se._index[kind])
+
+
+def test_soft_private_keys_never_pass_through_python(area):
+    """Python holds the record's offset and the keys' indexes, and reads the description and the
+    check: the record check and every job with a key are key_store's, where the key lies."""
+    se, _ = soft.SecureElement.provision()
+    area.reads.clear()
+    se = soft.SecureElement()
+    peer = _pub(ec.generate_private_key(ec.SECP256R1()))
+    jobs = (se.public_key(), se.sign(bytes(32)), se.ecdh_public_key(), se.ecdh(peer))
+    keys = (_held(se, 1), _held(se, 2))
+    held = [v for v in vars(se).values()] + list(jobs)
+    assert not any(isinstance(v, bytes) and k in v for v in held for k in keys)
+    key_words = {TOP + 32 * w for w in range(1, 6)}
+    assert area.reads and not any(off <= w < off + n for off, n in area.reads for w in key_words)
+
+
+def test_soft_a_key_word_that_goes_unreadable_fails_its_job_as_it_is(area):
+    """A job reads the key where it lies: a flash word that can't be read is the key store's
+    EIO, passed on as it came (only a sealed record the chip won't open is said otherwise)."""
+    se, _ = soft.SecureElement.provision()
+    area.unreadable.add(TOP + 32)                          # the identity key's word
+    with pytest.raises(OSError) as e:
+        se.sign(bytes(32))
+    assert e.value.args == (5,)
 
 
 def test_soft_open_never_makes_keys(area):
@@ -1155,7 +1220,7 @@ def test_soft_identity_signs_and_exchange_key_agrees(area):
     assert se.certificate() is None and len(se.random(7)) == 7
     with pytest.raises(ValueError):
         se.sign(digest[:31])
-    assert all(n == soft._ENTROPY for _, n in soft.ecdsa_verify.calls)
+    assert all(n == soft._ENTROPY for _, n in area.ecdsa.calls)
 
 
 def test_soft_draws_again_for_a_key_mbedtls_refuses(area, monkeypatch):
@@ -1214,7 +1279,7 @@ def test_soft_an_unreadable_word_before_the_check_is_a_cut_write(area, word):
         soft.SecureElement()
     se, made = soft.SecureElement.provision()
     assert made and area.writes[0][0] == TOP - 256 and se.public_key()
-    assert soft.SecureElement()._id == se._id
+    assert soft.SecureElement().public_key() == se.public_key()
 
 
 @pytest.mark.parametrize("word", range(8))
@@ -1263,9 +1328,9 @@ def test_soft_the_newest_complete_record_wins(area):
     area.flash[TOP:] = _soft_record([1, 2], [_key_bytes(1), _key_bytes(2)])
     area.flash[TOP - 256:TOP] = _soft_record([1, 2], [_key_bytes(3), _key_bytes(4)])
     se = soft.SecureElement()
-    assert se._id == _key_bytes(3) and se._kx == _key_bytes(4)
+    assert _held(se, 1) == _key_bytes(3) and _held(se, 2) == _key_bytes(4)
     area.flash[TOP + 40] ^= 1                              # damage under a newer record: history
-    assert soft.SecureElement()._id == _key_bytes(3)
+    assert _held(soft.SecureElement(), 1) == _key_bytes(3)
     area.flash[TOP - 256 + 40] ^= 1                        # the newest damaged: an error
     with pytest.raises(OSError, match="damaged"):
         soft.SecureElement()
@@ -1274,7 +1339,7 @@ def test_soft_the_newest_complete_record_wins(area):
 def test_soft_keys_are_found_by_type_and_one_job_each(area):
     area.flash[TOP:] = _soft_record([2, 1], [_key_bytes(7), _key_bytes(8)])     # stored the other way
     se = soft.SecureElement()
-    assert se._id == _key_bytes(8) and se._kx == _key_bytes(7)
+    assert _held(se, 1) == _key_bytes(8) and _held(se, 2) == _key_bytes(7)
     area.flash[TOP - 256:TOP] = _soft_record([1], [_key_bytes(9)])              # identity only
     se = soft.SecureElement()
     assert se.sign(bytes(32))
@@ -1322,6 +1387,8 @@ class _SealedArea(_KeyArea):
         return AESGCM(self.DHUK).encrypt(iv, plain, aad)
 
     def unseal(self, aad, iv, ct, tag):
+        """What the C module does inside a job: open the record where it lies (not part of the
+        device's ``key_store``, which hands Python no key)."""
         from cryptography.exceptions import InvalidTag
         from cryptography.hazmat.primitives.ciphers.aead import AESGCM
         if not self.hvalid:
@@ -1331,12 +1398,16 @@ class _SealedArea(_KeyArea):
         except InvalidTag:
             raise OSError(13) from None
 
+    def _sealed_key(self, rec, desc, n, index):
+        crypto = self._peek(rec + 192, 32)
+        plain = self.unseal(desc, crypto[:12], self._peek(rec + 32, 32 * n), crypto[16:])
+        return plain[32 * index:32 * (index + 1)]
+
 
 @pytest.fixture
 def sealed(monkeypatch):
     a = _SealedArea()
     monkeypatch.setattr(soft, "key_store", a)
-    monkeypatch.setattr(soft, "ecdsa_verify", _Ecdsa())
     return a
 
 
@@ -1347,7 +1418,7 @@ def test_soft_sealed_keys_never_reach_the_flash_in_the_clear(sealed):
     word6 = slot[192:224]
     assert word6[12:16] == b"\xff" * 4                     # IV, reserved, tag
     keys = sealed.unseal(slot[:32], word6[:12], slot[32:96], word6[16:])
-    assert se._id == keys[:32] and se._kx == keys[32:]
+    assert _held(se, 1) == keys[:32] and _held(se, 2) == keys[32:]
     assert keys[:32] not in slot and keys[32:] not in slot
     assert [o for o, _ in sealed.writes] == [TOP, TOP + 192, TOP + 224]   # check last
     assert soft.SecureElement().public_key() == se.public_key()
@@ -1456,7 +1527,7 @@ def sealer(area, monkeypatch):
     keys, _ = _soft.SecureElement.provision()
     monkeypatch.setattr(_pkg, "_secret", None)
     monkeypatch.setitem(sys.modules, "cryptolib", types.SimpleNamespace(aes=_HostAes))
-    return keys, _soft.ecdsa_verify
+    return keys, _soft.key_store.ecdsa
 
 
 def _host_seal_twin(keys, data, aad, iv):
@@ -1467,7 +1538,7 @@ def _host_seal_twin(keys, data, aad, iv):
     from cryptography.hazmat.primitives.asymmetric import ec
     from cryptography.hazmat.primitives.ciphers import Cipher, algorithms, modes
     from cryptography.hazmat.primitives.kdf.hkdf import HKDF
-    d = ec.derive_private_key(int.from_bytes(keys._kx, "big"), ec.SECP256R1())
+    d = ec.derive_private_key(int.from_bytes(_held(keys, 2), "big"), ec.SECP256R1())
     secret = d.exchange(ec.ECDH(), d.public_key())
     okm = HKDF(hashes.SHA256(), 64, None, b"omv-seal-v1\x00" + aad).derive(secret)
     n = 16 - len(data) % 16
@@ -1522,9 +1593,11 @@ def test_seal_opens_on_this_camera_only(area, monkeypatch):
     mine, _ = _soft.SecureElement.provision()
     monkeypatch.setattr(_pkg, "_secret", None)
     blob = _pkg.seal(b"mine", keys=mine)
-    other = _soft.SecureElement.__new__(_soft.SecureElement)   # another camera's exchange key
-    other._kx = _soft._new_key()
-    other._pub = other._kx_pub = None
+    other_kx = ec.generate_private_key(ec.SECP256R1())          # another camera's exchange key
+    other = types.SimpleNamespace(ecdh_public_key=lambda: _pub(other_kx),
+                                  ecdh=lambda peer: other_kx.exchange(
+                                      ec.ECDH(), ec.EllipticCurvePublicKey.from_encoded_point(
+                                          ec.SECP256R1(), peer)))
     monkeypatch.setattr(_pkg, "_secret", None)
     with pytest.raises(ValueError, match="isn't this camera's"):
         _pkg.unseal(blob, keys=other)
