@@ -124,3 +124,58 @@ bool port_secure_boot(void) {
 }
 #endif
 #endif
+
+#if defined(STM32H7) && defined(STUB_GATE_IN_BOOTLOADER) && defined(STUB_LOCK_FLOOR_ADDR)
+// The bootloader's read of the lock area (port.h), which on the H743 is the end of the
+// bootloader's own flash sector, in bank 1. A flash word a power cut tore reads as a double ECC
+// error: a bus fault, and an NMI while the bank's flag is set. As the firmware's key_store.c
+// reads the key area: the copy runs with bus faults ignored (FAULTMASK raises the CPU to
+// priority -1, where CCR.BFHFNMIGN applies), and the failed word's address decides -- the
+// NMI's, or the flag's if no NMI took it -- since the M7 fetches ahead and a bad word outside
+// what was read can raise the flag too. The D-cache lines go first and after, so the bytes are
+// the flash's.
+static volatile bool boot_reading = false;
+static volatile uint32_t boot_fault_at = 0;         // the word an NMI saw fail during a read
+
+static uint32_t bank1_failed_word(void) {
+    return FLASH_BANK1_BASE + (FLASH->ECC_FA1 & FLASH_ECC_FA_FAIL_ECC_ADDR) * 32U;
+}
+
+void NMI_Handler(void) {
+    while (!boot_reading) {                         // not a read of ours: parked, as ST's
+    }                                               //   handler parks
+    if (FLASH->SR1 & FLASH_SR_DBECCERR) {
+        boot_fault_at = bank1_failed_word();
+        FLASH->CCR1 = FLASH_CCR_CLR_DBECCERR;       // or the NMI comes straight back
+    }
+}
+
+int port_boot_read(uint32_t addr, uint8_t *buf, uint32_t len) {
+    uint32_t lo = addr & ~31U;
+    uint32_t span = ((addr + len + 31U) & ~31U) - lo;
+    SCB_InvalidateDCache_by_Addr((void *) lo, (int32_t) span);
+    FLASH->CCR1 = FLASH_CCR_CLR_DBECCERR;
+    boot_fault_at = 0;
+    uint32_t ccr = SCB->CCR;
+    boot_reading = true;
+    __disable_fault_irq();
+    SCB->CCR = ccr | SCB_CCR_BFHFNMIGN_Msk;
+    __DSB();
+    __ISB();
+    for (uint32_t i = 0; i < len; i++) {
+        buf[i] = ((const volatile uint8_t *) addr)[i];
+    }
+    __DSB();
+    SCB->CCR = ccr;
+    __ISB();
+    __enable_fault_irq();
+    boot_reading = false;
+    uint32_t at = boot_fault_at;
+    if (FLASH->SR1 & FLASH_SR_DBECCERR) {           // no NMI took it
+        at = bank1_failed_word();
+        FLASH->CCR1 = FLASH_CCR_CLR_DBECCERR;
+    }
+    SCB_InvalidateDCache_by_Addr((void *) lo, (int32_t) span);
+    return (at >= lo && at < lo + span) ? -1 : 0;
+}
+#endif

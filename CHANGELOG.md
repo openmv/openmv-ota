@@ -8,6 +8,25 @@ follow [Semantic Versioning](https://semver.org/spec/v2.0.0.html).
 
 ### Security
 
+- **A holder of an AE3 could swap its flash key for one they know.** The AE3's Secure Enclave
+  writes an MRAM image over its UART before it checks the image's signature, and its flash key
+  sits in MRAM: a key written in by someone who knows it would have put the next app the camera
+  installed on its external flash under that key. A key record made where the camera keeps its
+  own flash key (the AE3, the H7 Plus, the Pure Thermal) now carries the key's binding in its
+  word 6, under the record's check, which no one who cannot read the private keys can change;
+  the firmware's `flash_crypt` ciphers nothing under a flash key the newest record does not
+  bind. The binding trusts the key there when the record is made. `key_store.bind` gives
+  `provision` the binding (a hash: the key stays in C).
+- **A retired factory key could still seal a stub a locked camera runs.** The bootloader
+  checked a stub's certificate against the project's roots but not its epoch, so whoever held a
+  factory key the project had retired could seal a stub that reads the keys out and write it
+  over USB. A locked camera now pins its own stub on its first locked boot (its code hash,
+  beside the lock floor), and its bootloader runs the pinned stub and any other only at the lock
+  floor's epoch or above. The stub never updates in the field, so the camera's own, sealed
+  before the key was retired, still runs; one written at a desk with the project's current keys
+  runs and pins itself. The key area's third slot holds the pin; key records take the top
+  thirteen. The stub is version 3: a bootloader built now runs no older one, which kept no lock
+  floor on the RT1062 and pinned nothing.
 - **A camera that keeps its own keys held them in RAM for as long as it ran.** The private keys
   of the M4, M7, H7, H7 Plus, Pure Thermal, N6 and AE3 were read once and kept in Python's heap,
   and the H7 Plus's and the Pure Thermal's flash key in the slot cipher. A probe can read the RAM
@@ -24,7 +43,9 @@ follow [Semantic Versioning](https://semver.org/spec/v2.0.0.html).
   lockdown opened its REPL. On a chip that runs only signed code the boot stub now keeps a lock
   floor in the key area, out of every DFU partition's reach, and boots nothing below it,
   confirmed or not. It trails one release, so the A/B fallback stands. The N6, the AE3, the H7
-  Plus and the Pure Thermal; not yet the RT1062.
+  Plus and the Pure Thermal keep it in the key area; the RT1062, whose keys are in its secure
+  element, in a flash sector of its own (the last of its bootloader's), which its locked
+  bootloader will not erase or write over USB.
 - **The M4 can be locked.** `flash lockdown -b OPENMV2` takes the same steps as the H7 Plus's:
   readout protection level 1, in the F427's `FLASH_OPTCR`, once the project's bootloader is in
   flash. The M4 has no stub, so its bootloader jumped to whatever DFU wrote: the one an OTA build

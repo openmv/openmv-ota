@@ -24,19 +24,19 @@ file's own history has the longer design notes behind each line.
     and RMA password fuses and the RT1062's JTAG fuses, each permanent.
   - The N6's bootloader with the four-zero-byte upload frame written to its secure node (its
     read block was measured with the empty frame; the AE3's with the frame, 2026-12-15).
-  - The AE3's SE-UART, where an image sent with another image's signature is refused only once it
-    is written: whether that can plant anything.
+  - The AE3's Secure Enclave writes an MRAM image over its UART before it checks the signature
+    (a forged lock-floor entry landed on the locked node, 2026-12-15): ask Alif for firmware that
+    checks first. Until then a holder rewrites the AE3's lock floor and stub pin (residual
+    threats). The flash key is bound to the key records; that wants proving on the node, which
+    needs its identity made again (its record predates bindings).
   - Readout protection proven on the secure rack's H7 Plus (MT9V034) and M4 (OV2640), once the
     nodes are built (each a YKUSH port and an MCP2221A on BOOT0): `close`, then the debug port
     and the bootloader's DFU read nothing back, the M4's takes no download, the firmware has no
     REPL, `open` erases the camera; and what a probe on a running locked H7 Plus reads of RAM.
     The M7 and the plain H7 are not offered it.
-  - The lock floor on the RT1062: it has no key area (its keys are in its secure element), so a
-    locked one still installs an older signed release over USB, one from before the device
-    lockdown included. Wants a sector the closed bootloader's command filter keeps blhost off,
-    as the key area is off DFU's reach elsewhere. Also from the 2026-12-15 security review: the
-    bootloader's check of the stub ignores its factory certificate's epoch, so a stub sealed by a
-    revoked factory key still runs. The lock floor itself wants proving on a secure node.
+  - The lock floor and the stub pin proven on the secure nodes (the RT1062's sector included):
+    the floor raised and a slot below it refused, the stub pinned, and a stub sealed below the
+    floor's epoch refused while the pinned one runs.
 
 ## Before the hosted cloud goes live (required)
 

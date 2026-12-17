@@ -70,9 +70,6 @@ static void arm_wdt(const slot_t *s) {
 #ifdef STUB_LOCK_FLOOR_ADDR
 // The lock floor (lockfloor.h), on a chip that runs only signed code: read once a boot, out of
 // the key area's second slot, an entry at a time (a word a power cut tore faults on the H7).
-#ifndef STUB_LOCK_FLOOR_BLANK
-#define STUB_LOCK_FLOOR_BLANK   (0xFF)
-#endif
 static lock_floor_t lock_floor;
 static int lock_floor_free = -1;
 
@@ -111,12 +108,39 @@ static void lock_floor_keep(void) {
         log_kv(r == 0 ? "lock floor raised" : "lock floor not written", (uint32_t) next.key);
     }
 }
+
+// Pin this stub (lockfloor.h): its code's hash, from its own footer, appended after the floor's
+// entries when the last pin is another stub's or there is none. The bootloader then runs this
+// stub whatever the lock floor's epoch, and another only at that epoch or above.
+static void lock_pin_keep(void) {
+    static uint8_t area[LOCK_PIN_SIZE] __attribute__((aligned(4)));
+    bool readable[LOCK_PIN_ENTRIES], pinned;
+    uint8_t pin[LOCK_PIN_HASH], own[LOCK_PIN_HASH];
+    uint32_t at = STUB_LOCK_FLOOR_ADDR + LOCK_PIN_OFFSET;
+    for (uint32_t i = 0; i < LOCK_PIN_ENTRIES; i++) {
+        readable[i] = port_flash_read(at + i * LOCK_PIN_ENTRY, area + i * LOCK_PIN_ENTRY,
+                                      LOCK_PIN_ENTRY) == 0;
+    }
+    int free_at = lock_pin_parse(area, readable, STUB_LOCK_FLOOR_BLANK, pin, &pinned);
+    if (port_flash_read(LOCK_PIN_HASH_AT(STUB_FLASH_ORIGIN, STUB_FLASH_LENGTH), own, sizeof(own)) != 0 ||
+        (pinned && memcmp(pin, own, sizeof(own)) == 0) || free_at < 0) {
+        return;
+    }
+    static uint8_t entry[LOCK_PIN_ENTRY] __attribute__((aligned(4)));
+    lock_pin_entry(entry, own);
+    if (port_flash_prog_begin() == 0) {
+        int r = port_flash_write(at + (uint32_t) free_at * LOCK_PIN_ENTRY, entry, LOCK_PIN_ENTRY);
+        port_flash_prog_end();
+        log_kv(r == 0 ? "stub pinned" : "stub pin not written", (uint32_t) free_at);
+    }
+}
 #endif
 
 // Boot a slot: the lock floor follows it, then the journal hears of it.
 static void boot(const slot_t *s, uint32_t reason) {
     #ifdef STUB_LOCK_FLOOR_ADDR
     if (port_secure_boot()) {
+        lock_pin_keep();
         lock_floor_keep();
     }
     #endif

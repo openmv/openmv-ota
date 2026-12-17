@@ -53,6 +53,68 @@
 #define FLASH_CRYPT_SOFT        (1)                 // no engine: the booted slot is read into RAM
 #endif
 
+#if (defined(FLASH_CRYPT_SOFT) || defined(FLASH_CRYPT_ECB)) && !defined(OMV_FLASH_CRYPT_HOST_TEST)
+// The flash key's binding (flash_key.h): where the key is the camera's own, kept in its key
+// area, the firmware ciphers nothing under one the newest key record does not bind -- one that
+// someone who can write the area but not read the keys put there. The verdict is reached once
+// a boot: the key and the records change only at a desk, and a key made here resets.
+int omv_ecdsa_sha256(const uint8_t *msg, size_t len, uint8_t out[32]);   // ecdsa_verify.c
+
+static void flash_crypt_sha256(const uint8_t *msg, uint32_t len, uint8_t out[32]) {
+    if (!omv_ecdsa_sha256(msg, len, out)) {
+        memset(out, 0, 32);                         // matches no check and no binding
+    }
+}
+
+#if defined(FLASH_CRYPT_SOFT)
+// The H7's internal flash, read as key_store reads it: a word a power cut tore is unreadable.
+int omv_key_store_copy(uint8_t *dst, uintptr_t addr, size_t len);       // key_store.c
+#define FLASH_CRYPT_AREA_BLANK  (0xFF)
+static int flash_crypt_area_read(uint32_t off, uint8_t *dst, uint32_t len) {
+    return omv_key_store_copy(dst, OMV_KEY_AREA_ADDR + off, len);
+}
+#else
+// The AE3's MRAM, read as memory; blank is zeros.
+#define FLASH_CRYPT_AREA_BLANK  (0x00)
+static int flash_crypt_area_read(uint32_t off, uint8_t *dst, uint32_t len) {
+    memcpy(dst, (const void *)(OMV_KEY_AREA_ADDR + off), len);
+    return 0;
+}
+#endif
+
+// The verdict, and the hash of the key it was reached for: a key read since that is not the
+// same key is judged again, so a key written in while the firmware runs gets no verdict of
+// another's. Only a hash of the key is kept.
+static int8_t flash_crypt_verdict = -1;             // -1 not reached yet, 0 refused, 1 bound
+static uint8_t flash_crypt_judged[32];
+
+static bool flash_crypt_key_bound(const uint8_t key[16]) {
+    uint8_t h[32];
+    flash_crypt_sha256(key, 16, h);
+    if (flash_crypt_verdict < 0 || memcmp(h, flash_crypt_judged, sizeof(h)) != 0) {
+        flash_crypt_verdict = flash_key_bound(key, flash_crypt_area_read, flash_crypt_sha256,
+                                              FLASH_CRYPT_AREA_BLANK) ? 1 : 0;
+        memcpy(flash_crypt_judged, h, sizeof(h));
+    }
+    return flash_crypt_verdict == 1;
+}
+
+// The binding of the camera's flash key, for a new key record's word 6 (key_store.bind): 0, or
+// -13 while the camera has made no flash key.
+int omv_flash_key_binding(uint8_t out[32]) {
+    uint8_t area[FLASH_KEY_AREA], key[16], in[32];
+    int r = (flash_crypt_area_read(0, area, sizeof(area)) == 0 && flash_key_read(area, key)) ? 0 : -13;
+    if (r == 0) {
+        flash_key_bind_input(key, in);
+        flash_crypt_sha256(in, sizeof(in), out);
+    }
+    memset(area, 0, sizeof(area));
+    memset(key, 0, sizeof(key));
+    memset(in, 0, sizeof(in));
+    return r;
+}
+#endif
+
 #if defined(FLASH_CRYPT_MCE) || defined(FLASH_CRYPT_BEE) || defined(FLASH_CRYPT_SOFT)
 
 #define FLASH_CRYPT_TWEAK_SIZE  (10)
@@ -238,8 +300,14 @@ static int omv_flash_crypt_derive(uint8_t key[16]) {
 // area for each call and never kept: readout protection keeps a probe off the flash, not off RAM.
 #if defined(FLASH_CRYPT_SOFT)
 #define flash_crypt_wipe(k) omv_key_store_wipe((k), 16)
+// -1 (EPERM) for a key the newest key record does not bind (flash_crypt_key_bound).
 static int flash_crypt_key_for(uint8_t key[16]) {
-    return omv_flash_crypt_derive(key);
+    int r = omv_flash_crypt_derive(key);
+    if (r == 0 && !flash_crypt_key_bound(key)) {
+        flash_crypt_wipe(key);
+        r = -1;
+    }
+    return r;
 }
 #else
 static uint8_t flash_crypt_key[16];
@@ -306,9 +374,10 @@ static uint8_t *flash_crypt_copy = NULL;
 static size_t flash_crypt_copy_room = 0;            // bytes allocated
 static size_t flash_crypt_copy_len = 0;             // bytes the last load filled
 
+// Whether the camera has made its key, bound or not: boot.py makes one only where there is none.
 static mp_obj_t mod_flash_crypt_keyed(void) {
     uint8_t key[16];
-    bool keyed = flash_crypt_key_for(key) == 0;
+    bool keyed = omv_flash_crypt_derive(key) == 0;
     flash_crypt_wipe(key);
     return mp_obj_new_bool(keyed);
 }
@@ -551,6 +620,10 @@ static void flash_crypt_tweak_key(mp_obj_t tweak_in, uint8_t key[16]) {
     uint8_t flash_key[16];
     if (!flash_key_read((const uint8_t *)OMV_KEY_AREA_ADDR, flash_key)) {
         mp_raise_OSError(MP_EACCES);                // the camera has no flash key
+    }
+    if (!flash_crypt_key_bound(flash_key)) {
+        memset(flash_key, 0, sizeof(flash_key));
+        mp_raise_OSError(MP_EPERM);                 // not the key the camera's keys bind
     }
     ecb_slot_key(flash_key, (const uint8_t *)tweak.buf, key);
     memset(flash_key, 0, sizeof(flash_key));

@@ -1208,6 +1208,22 @@ def test_soft_provision_makes_keys_once_in_the_top_slot(area):
     assert se.ecdh_public_key() != se.public_key()
 
 
+def test_soft_provision_binds_the_flash_key_where_the_firmware_keeps_one(area):
+    """Where the camera keeps its own flash key (the AE3, the H7 Plus, the Pure Thermal), the
+    key store gives its binding (key_store.bind: a hash, never the key) and a new record carries
+    it in word 6, under the check: no one who cannot read the keys can change it, and the
+    firmware ciphers nothing under a flash key the newest record does not bind."""
+    from openmv_ota.ota import slot_crypt
+    bind = slot_crypt.flash_key_binding(bytes(range(16)))
+    area.bind = lambda: bind
+    se, made = soft.SecureElement.provision()
+    slot = bytes(area.flash[TOP:])
+    assert made and slot[192:224] == bind
+    assert slot[224:] == hashlib.sha256(slot[:224]).digest()
+    assert [o for o, _ in area.writes] == [TOP, TOP + 192, TOP + 224]   # keys, binding, check last
+    assert soft.SecureElement().public_key() == se.public_key()          # a record as any other
+
+
 def test_soft_identity_signs_and_exchange_key_agrees(area):
     se, _ = soft.SecureElement.provision()
     digest = hashlib.sha256(b"challenge").digest()
@@ -1357,18 +1373,19 @@ def test_soft_a_full_key_area_refuses_new_keys(area):
         soft.SecureElement.provision()
 
 
-def test_soft_keys_never_take_the_two_lowest_slots(area):
-    """The lowest slot is the flash key's and the next the boot stub's lock floor
-    (stub/common/lockfloor.h): fourteen slots hold key records, and the two below them are
-    neither written nor read as one."""
-    for i in range(14):                                    # every key slot a cut-off write
+def test_soft_keys_never_take_the_three_lowest_slots(area):
+    """The lowest slot is the flash key's and the next two the boot stub's lock floor and stub
+    pin (stub/common/lockfloor.h): thirteen slots hold key records, and the three below them
+    are neither written nor read as one."""
+    for i in range(13):                                    # every key slot a cut-off write
         area.flash[4096 - (i + 1) * 256] = 0x00
     with pytest.raises(OSError, match="no blank slot"):
         soft.SecureElement.provision()
     assert area.writes == []
-    area.flash[256:512] = _soft_record([1, 2], [_key_bytes(1), _key_bytes(2)])  # a record there
-    with pytest.raises(soft.NotProvisioned):
-        soft.SecureElement()
+    for lo in (256, 512):                                  # a record in either: not one
+        area.flash[lo:lo + 256] = _soft_record([1, 2], [_key_bytes(1), _key_bytes(2)])
+        with pytest.raises(soft.NotProvisioned):
+            soft.SecureElement()
 
 
 class _SealedArea(_KeyArea):

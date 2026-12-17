@@ -100,6 +100,11 @@ ifeq ($(STUB_RDP_GATE),1)
 CFLAGS += -DSTUB_SECURE_BOOT_FUSES
 SRC_C += $(PORT_DIR)/secure_gate.c
 BOOT_VERIFY_PORT_SRC := $(PORT_DIR)/secure_gate.c
+# The bootloader reads the lock area at the end of its own flash sector, where a word a power
+# cut tore faults its ECC: its read (secure_gate.c, port_boot_read) survives that, with the NMI
+# handler the bootloader's check brings for it (the bootloader's own is ST's endless loop).
+$(BUILD)/boot/%.o: CFLAGS += -DSTUB_BOOT_READ_PORT -DSTUB_GATE_IN_BOOTLOADER
+BOOT_VERIFY_ENTRY := omv_ota_boot_check tud_dfu_upload_cb NMI_Handler
 endif
 SRC_C += $(PORT_DIR)/qspi.c \
          $(PORT_DIR)/mce_stream.c \

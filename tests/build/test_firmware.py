@@ -1600,12 +1600,18 @@ def test_install_key_store_module_is_for_boards_that_keep_their_own_keys(tmp_pat
     assert fw._install_key_store_module(repo, "OPENMV_RT1060") is None  # a secure element
     ae3 = fw._install_key_store_module(repo, "OPENMV_AE3")             # MRAM, past its bootloader
     assert "#define OMV_KEY_AREA_ADDR (0x8001F000UL)" in ae3.read_text()
+    assert "#define OMV_FLASH_KEY_BIND (1)\n" in ae3.read_text()        # its own flash key: bound
     ae3.unlink()
+    for name in ("OPENMV4P", "OPENMVPT"):                               # the H7s that encrypt
+        h7 = fw._install_key_store_module(repo, name)
+        assert "#define OMV_FLASH_KEY_BIND (1)\n" in h7.read_text()
+        h7.unlink()
     dst = fw._install_key_store_module(repo, "OPENMV4")
     assert dst == repo / "modules" / "key_store.c"
     text = dst.read_text()
     assert text.startswith("// Added by `openmv-ota build firmware`: OPENMV4's key area")
     assert "#define OMV_KEY_AREA_ADDR (0x0801F000UL)\n" in text
+    assert "OMV_FLASH_KEY_BIND" not in text.split("\n\n")[0]           # no flash key to bind
     assert fw._KEY_STORE_C.read_text() in text                        # the module, unchanged
     assert fw._install_key_store_module(repo, "OPENMV4") is None       # not clobbered
 

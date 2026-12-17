@@ -556,6 +556,25 @@ by design.
   area beside the identity keys: four 64-byte places, each a key word (the key, then its
   complement) and a commit word written last. The first whole place is the key; a write a
   power cut stopped is a place that never counts.
+- **The key's binding.** MRAM is inside the chip, but not only the firmware writes it: the
+  Secure Enclave's UART, which anyone holding the camera reaches (a TOC broken over DFU, or the
+  recovery switch), writes an MRAM image before it checks the image's signature, and answers
+  "refused" with the bytes already in place (a forged lock-floor entry landed that way on the
+  locked AE3 node, 2026-12-15). A flash key written there by someone who knows it would put the
+  next app the camera installs -- which arrives sealed to the camera, and which the cloud alone
+  holds in the clear -- on the external part under that key. So a key record made where the
+  camera keeps its own flash key carries the key's binding in its word 6: the SHA-256 of
+  `omv-flash-bind-1` and the key (`key_store.bind`, which hands Python the hash and never the
+  key). The record's check, a SHA-256 over the private keys themselves, seals it: no one who
+  cannot read the keys can change one, and a record someone else makes holds keys of their own,
+  to which nothing sealed is sent. The firmware's `flash_crypt` finds the newest
+  record as `openmv_se.soft` does (`flash_key_record_word6`, held to `soft._scan` by a test)
+  and ciphers nothing under a flash key that record does not bind (EPERM), once a boot. A record
+  from before bindings, or a camera with no record yet, binds no key and the key is used: there
+  is then no sealed app to receive. The binding trusts the flash key there when the record is
+  made: keys made after someone else wrote the key area -- before the camera's first
+  provisioning, or after its records were wiped (on the AE3, zeros) -- bind the key they left,
+  and that camera's next app lands under it.
 - **The first boot.** A camera with no flash key cannot cipher anything: the stub boots the
   slot as it was flashed, in the clear, and says so. boot.py makes the key and resets. On the
   boot after that the stub copies the slot into the other one through the cipher, erases the
@@ -631,7 +650,8 @@ deciphers the QSPI part as it is read, so the booted slot is deciphered once, in
 - **The key.** The camera's own, as on the AE3: sixteen random bytes the firmware makes on the
   first boot and keeps in the first 256 bytes of the key area, which here is the last 4 KiB of
   the bootloader's sector in the chip's flash. The reader is one file shared by both boards
-  (`lib/aes/flash_key.c`). Internal flash keeps an ECC per 32-byte word and a word a power cut
+  (`lib/aes/flash_key.c`), and a key record binds the key as on the AE3: nothing but the
+  firmware writes this key area, but the rule is one for every board that keeps its own key. Internal flash keeps an ECC per 32-byte word and a word a power cut
   tore reads as a bus fault: the stub and the module both read the key area the way that
   turns that into "no key".
 - **The stub.** It reads the QSPI part through the controller and runs the stream both ways

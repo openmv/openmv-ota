@@ -8,11 +8,11 @@ rewritten: firmware and romfs updates don't touch the boot partition. Opening on
 in the field either has its keys or fails, and never makes new ones on its own. All
 elliptic-curve work is mbedtls's, with the camera's keys, through ``key_store`` (below).
 
-THE KEY AREA is 4 KB: sixteen 256-byte slots. The lowest two are not this module's: on a board
+THE KEY AREA is 4 KB: sixteen 256-byte slots. The lowest three are not this module's: on a board
 whose firmware keys its flash cipher itself (the AE3) the lowest holds the camera's flash key
-(``openmv_slot_engine``, ``make_flash_key``), and the next is the boot stub's lock floor on a
-locked camera (``stub/common/lockfloor.h``); both are left alone everywhere. The other fourteen
-are filled from the top of the area down (so the area could later be made smaller without losing
+(``openmv_slot_engine``, ``make_flash_key``), and the next two are the boot stub's lock floor and
+stub pin on a locked camera (``stub/common/lockfloor.h``); all three are left alone everywhere.
+The other thirteen are filled from the top of the area down (so the area could later be made smaller without losing
 the slots in use). Each of those is one record or blank. A
 record is eight 32-byte words -- 32 bytes is the largest flash write unit here (the H7's), and
 fields are aligned to their size:
@@ -20,7 +20,10 @@ fields are aligned to their size:
     word 0   description: "OMVK", version 1, protection (0 plain, 1 sealed by the chip), key
              count, a type byte per key (1 identity, 2 exchange); every other byte blank
     word 1-5 the keys, 32 bytes each, in the order of their types; unused words blank
-    word 6   sealed records only: GCM IV (bytes 0-11) and tag (bytes 16-31); else blank
+    word 6   sealed records: GCM IV (bytes 0-11) and tag (bytes 16-31); where the camera keeps its
+             own flash key (the AE3, the H7 Plus, the Pure Thermal), that key's binding
+             (``key_store.bind``: a hash, the stub's flash_key.h), which the firmware holds the
+             key to before it ciphers anything under it; else blank
 
 On the N6 the key area is in the external NOR, which can be read off the board: there the keys
 are SEALED -- encrypted with AES-256-GCM under the chip's own hardware key (``key_store.seal``,
@@ -116,8 +119,9 @@ def _scan():
     blank = bytes([key_store.BLANK]) * _WORD
     newest = free = None
     damaged = False
-    for i in range(key_store.SIZE // _SLOT - 2):       # top down: the order they're written in;
-        #                                                the lowest two: the flash key, the lock floor
+    for i in range(key_store.SIZE // _SLOT - 3):       # top down: the order they're written in;
+        #                                                the lowest three: the flash key, the lock
+        #                                                floor, the stub pin
         off = key_store.SIZE - (i + 1) * _SLOT
         empty, digest = key_store.digest(off, 7 * _WORD)
         try:
@@ -184,14 +188,16 @@ class SecureElement:
         desc = _MAGIC + bytes([_VERSION, _SEALED if sealed else _PLAIN, len(types)]) + b + types
         desc += b * (_WORD - len(desc))
         keys = _new_key() + _new_key()
-        crypto = b * _WORD                                   # word 6: blank unless sealed
+        crypto = b * _WORD                                   # word 6: blank unless sealed or bound
         if sealed:
             iv = os.urandom(12)
             out = key_store.seal(desc, iv, keys)
             keys, crypto = out[:-16], iv + b * 4 + out[-16:]
+        elif hasattr(key_store, "bind"):
+            crypto = key_store.bind()                        # the flash key's binding
         head = desc + keys                                   # words 0-2
         key_store.write(free, head)
-        if sealed:
+        if crypto != b * _WORD:
             key_store.write(free + 6 * _WORD, crypto)
         body = head + b * (6 * _WORD - len(head)) + crypto   # as the memory will read it
         key_store.write(free + 7 * _WORD, hashlib.sha256(body).digest())   # last: commits it

@@ -159,3 +159,13 @@ def flash_key(area: bytes) -> bytes | None:
         if bytes(b ^ 0xFF for b in key) == place[48:64]:
             return bytes(key)
     return None
+
+
+FLASH_KEY_BIND_LABEL = b"omv-flash-bind-1"
+
+
+def flash_key_binding(key: bytes) -> bytes:
+    """What a key record's word 6 holds for the flash key ``key`` on a camera that keeps its own
+    (the stub's ``flash_key_bind_input``, hashed: ``key_store.bind``): the firmware ciphers
+    nothing under a key the newest record does not bind."""
+    return hashlib.sha256(FLASH_KEY_BIND_LABEL + key).digest()

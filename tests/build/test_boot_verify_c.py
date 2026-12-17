@@ -7,6 +7,7 @@ Skipped without gcc.
 from __future__ import annotations
 
 import binascii
+import re
 import shutil
 import struct
 import subprocess
@@ -55,10 +56,10 @@ int main(int argc, char **argv) {
 
 
 class _Signer:
-    def __init__(self, *, kind=C.KIND_FACTORY, root_priv=trust.ROOT_PRIV):
+    def __init__(self, *, kind=C.KIND_FACTORY, root_priv=trust.ROOT_PRIV, epoch=0):
         self.priv = keys.generate_private_key(trust.SPEC)
         self.key_id = C.key_id_of(trust.pub_bytes(self.priv))
-        self.certificate = trust.certificate(self.priv, kind=kind, root_priv=root_priv)
+        self.certificate = trust.certificate(self.priv, kind=kind, root_priv=root_priv, epoch=epoch)
 
     def sign(self, region):
         return sign.sign_region(self.priv, region, trust.SPEC)
@@ -123,6 +124,154 @@ def test_changed_code_is_refused(check):
     sector = bytearray(_sealed())
     sector[-F.SIZE - 1] ^= 1
     assert check(bytes(sector)) == "ok"
+
+
+# The stub pin and the lock floor's epoch (lockfloor.h), on the host: the lock area is a
+# buffer the harness's port_boot_read serves, an entry of it unreadable where the mask says.
+_PIN_CONFIG_H = _CONFIG_H + """#define STUB_LOCK_FLOOR_ADDR 0x10000000
+#define STUB_BOOT_READ_PORT 1
+"""
+
+_PIN_HARNESS_C = r"""
+#include <stdio.h>
+#include <stdlib.h>
+#include <string.h>
+#include "stub.h"
+#include "port.h"
+#include "lockfloor.h"
+
+bool omv_ota_stub_ok(const uint8_t *sector, uint32_t sector_size, uint32_t min_stub, const char **why);
+
+static uint8_t area[LOCK_AREA_SIZE];
+static unsigned unreadable;             // bit i: floor entry i; bit 8 + i: pin entry i
+
+int port_boot_read(uint32_t addr, uint8_t *buf, uint32_t len) {
+    uint32_t off = addr - STUB_LOCK_FLOOR_ADDR;
+    if (off > sizeof area || len > sizeof area - off) return 2;
+    unsigned bit = off < LOCK_PIN_OFFSET ? off / LOCK_FLOOR_ENTRY
+                                         : 8 + (off - LOCK_PIN_OFFSET) / LOCK_PIN_ENTRY;
+    if (unreadable & (1U << bit)) return -1;
+    memcpy(buf, area + off, len);
+    return 0;
+}
+
+// <sector file> <lock area file> <unreadable mask>: "ok" or the check the sector fails
+int main(int argc, char **argv) {
+    static uint8_t sector[0x10000];
+    if (argc != 4) return 2;
+    FILE *f = fopen(argv[1], "rb");
+    if (!f) return 1;
+    size_t n = fread(sector, 1, sizeof sector, f);
+    fclose(f);
+    f = fopen(argv[2], "rb");
+    if (!f || fread(area, 1, sizeof area, f) != sizeof area) return 1;
+    fclose(f);
+    unreadable = (unsigned) strtoul(argv[3], NULL, 0);
+    const char *why = "unset";
+    bool ok = omv_ota_stub_ok(sector, (uint32_t) n, 1, &why);
+    printf("%s\n", ok ? "ok" : why);
+    return 0;
+}
+"""
+
+
+def _floor_entry(key, epoch):
+    """A lock floor entry (lockfloor.h)."""
+    return (b"OMVF" + struct.pack("<QQII", key, key ^ (2**64 - 1), epoch, epoch ^ (2**32 - 1))
+            + bytes(4))
+
+
+def _pin_entry(sector):
+    """The stub pin entry for ``sector``'s stub (lockfloor.h): its footer's code hash."""
+    h = sector[-F.SIZE + 32:-F.SIZE + 56]
+    return b"OMVP" + h + bytes(4) + bytes(b ^ 0xFF for b in h) + bytes(8)
+
+
+def _lock_area(floors=(), pins=()):
+    fl, pn = b"".join(floors), b"".join(pins)
+    return fl + b"\xff" * (256 - len(fl)) + pn + b"\xff" * (256 - len(pn))
+
+
+@pytest.fixture(scope="module")
+def pinned(tmp_path_factory):
+    d = tmp_path_factory.mktemp("stubpin")
+    (d / "stub_config.h").write_text(_PIN_CONFIG_H)
+    (d / "stub_keys.h").write_text(stub_mod.stub_keys_header(trust.root_keys(), PRODUCT_ID, 3))
+    (d / "harness.c").write_text(_PIN_HARNESS_C)
+    exe = d / "pinned"
+    subprocess.run(["gcc", "-O1", "-Wall", "-Werror", "-Dsection(x)=aligned(32)",
+                    "-U__ARM_ARCH_PROFILE",
+                    "-I", str(d), "-I", str(COMMON), "-I", str(LIB / "sha256"),
+                    "-I", str(LIB / "p256-m"),
+                    str(d / "harness.c"), str(COMMON / "boot_verify.c"), str(COMMON / "lockfloor.c"),
+                    str(LIB / "sha256" / "sha256.c"), str(LIB / "p256-m" / "p256-m.c"),
+                    "-o", str(exe)], check=True)
+
+    def run(sector, area, unreadable=0):
+        (d / "sector.bin").write_bytes(sector)
+        (d / "area.bin").write_bytes(area)
+        return subprocess.run([str(exe), str(d / "sector.bin"), str(d / "area.bin"), str(unreadable)],
+                              check=True, capture_output=True, text=True).stdout.strip()
+    return run
+
+
+@pytest.fixture(scope="module")
+def stubs():
+    """The camera's own stub, sealed at epoch 1 before a factory key was retired; another one a
+    retired key sealed since, at the same epoch; and one sealed at the project's epoch now, 2."""
+    return types.SimpleNamespace(
+        own=_sealed(signer=_Signer(epoch=1)),
+        rogue=_sealed(code=b"\x01\xbf" * 600, signer=_Signer(epoch=1)),
+        current=_sealed(code=b"\x02\xbf" * 600, signer=_Signer(epoch=2)))
+
+
+def test_with_no_floor_and_no_pin_any_sealed_stub_runs(pinned, stubs):
+    assert pinned(stubs.own, _lock_area()) == "ok"
+    assert pinned(stubs.rogue, _lock_area()) == "ok"
+
+
+def test_the_pinned_stub_runs_below_the_floor_and_no_other_does(pinned, stubs):
+    """The factory key that sealed the camera's stub is retired (the lock floor's epoch is 2):
+    the camera's own stub, pinned, still runs; another one that key sealed does not; one sealed
+    at the project's epoch now does."""
+    area = _lock_area(floors=[_floor_entry(5 << 24, 2)], pins=[_pin_entry(stubs.own)])
+    assert pinned(stubs.own, area) == "ok"
+    assert pinned(stubs.rogue, area) == "stub-epoch"
+    assert pinned(stubs.current, area) == "ok"
+
+
+def test_an_unpinned_stub_is_held_to_the_floors_epoch(pinned, stubs):
+    area = _lock_area(floors=[_floor_entry(5 << 24, 1), _floor_entry(6 << 24, 2)])
+    assert pinned(stubs.own, area) == "stub-epoch"
+    assert pinned(stubs.current, area) == "ok"
+    assert pinned(stubs.own, _lock_area(floors=[_floor_entry(5 << 24, 1)])) == "ok"   # at it: runs
+
+
+def test_the_last_pin_is_the_one_that_counts(pinned, stubs):
+    area = _lock_area(floors=[_floor_entry(5 << 24, 2)],
+                      pins=[_pin_entry(stubs.own), _pin_entry(stubs.current)])
+    assert pinned(stubs.current, area) == "ok"
+    assert pinned(stubs.own, area) == "stub-epoch"      # replaced at a desk: no way back for it
+
+
+def test_a_pin_torn_or_unreadable_pins_nothing(pinned, stubs):
+    floor = [_floor_entry(5 << 24, 2)]
+    torn = _pin_entry(stubs.own)[:32] + b"\xff" * 32
+    assert pinned(stubs.own, _lock_area(floors=floor, pins=[torn])) == "stub-epoch"
+    area = _lock_area(floors=floor, pins=[_pin_entry(stubs.own)])
+    assert pinned(stubs.own, area, unreadable=1 << 8) == "stub-epoch"
+
+
+def test_a_floor_entry_that_cannot_be_read_is_none_as_in_the_stub(pinned, stubs):
+    area = _lock_area(floors=[_floor_entry(5 << 24, 1), _floor_entry(6 << 24, 2)])
+    assert pinned(stubs.own, area, unreadable=0b10) == "ok"
+
+
+def test_the_pin_is_asked_only_of_a_stub_that_passed_everything_else(pinned, stubs):
+    sector = bytearray(stubs.own)
+    sector[100] ^= 1
+    area = _lock_area(floors=[_floor_entry(5 << 24, 2)], pins=[_pin_entry(stubs.own)])
+    assert pinned(bytes(sector), area) == "hash"
 
 
 def test_a_damaged_or_foreign_footer_is_refused(check):
@@ -412,6 +561,14 @@ def test_a_closed_bootloader_reads_nothing_back_over_dfu(tmp_path):
 
 # The i.MX RT bootloader's hooks (STUB_BOOT_SBL), on the host: the stub's sector is a buffer
 # the harness fills, the gate a flag it sets, and the flash map the RT1060's.
+def _rt_define(name):
+    """A number the RT1060's stub config defines."""
+    text = (stub_mod.STUB_DIR / "boards" / "OPENMV_RT1060" / "stub_config.h").read_text()
+    return int(re.search(r"(?m)^#define %s\s+(0x[0-9A-Fa-f]+)" % name, text).group(1), 16)
+
+
+RT_FLOOR, RT_BLOCK = _rt_define("STUB_LOCK_FLOOR_ADDR"), _rt_define("STUB_FLASH_BLOCK")
+
 _SBL_CONFIG_H = r"""
 #include <stdint.h>
 extern uint8_t host_flash[];
@@ -423,7 +580,10 @@ extern uint8_t host_flash[];
 #define STUB_FLASH_HEAD_OFFSET      0x2000
 #define STUB_XIP_BASE               0x60000000
 #define STUB_FLASH_SIZE             0x01000000
-"""
+#define STUB_FLASH_BLOCK            0x%X
+#define STUB_LOCK_FLOOR_ADDR        0x%X
+#define STUB_BOOT_READ_PORT         1
+""" % (RT_BLOCK, RT_FLOOR)
 
 _SBL_HARNESS_C = r"""
 #include <stdio.h>
@@ -435,6 +595,10 @@ uint8_t host_flash[0x4000];
 static int g_closed, g_notes;
 bool port_secure_boot(void) { return g_closed; }
 void port_boot_note(void) { g_notes++; }
+int port_boot_read(uint32_t addr, uint8_t *buf, uint32_t len) {   // the lock area: untouched
+    memset(buf, 0xFF, len);
+    return 0;
+}
 bool omv_sbl_app_ok(uint32_t applicationAddress);
 bool omv_sbl_command_allowed(const uint8_t *packet, uint32_t packetLength);
 
@@ -476,7 +640,7 @@ def sbl(tmp_path_factory):
                     "-U__ARM_ARCH_PROFILE",
                     "-I", str(d), "-I", str(COMMON), "-I", str(LIB / "sha256"),
                     "-I", str(LIB / "p256-m"),
-                    str(d / "harness.c"), str(COMMON / "boot_verify.c"),
+                    str(d / "harness.c"), str(COMMON / "boot_verify.c"), str(COMMON / "lockfloor.c"),
                     str(LIB / "sha256" / "sha256.c"), str(LIB / "p256-m" / "p256-m.c"),
                     "-o", str(exe)], check=True)
 
@@ -509,12 +673,15 @@ def test_the_rt_bootloader_runs_a_sealed_stub_whose_vectors_the_hash_covers(sbl)
 
 def test_a_bootloader_built_now_runs_no_stub_from_before_the_h7_gate(sbl):
     """Version-1 stubs sealed for the H7 Plus treat every chip as open and boot whatever DFU
-    wrote: on a chip locked since, a firmware of the holder's that reads the keys out. A
-    bootloader that checks the stub is built with STUB_VERSION as its floor (2 and up), so it
-    runs none, sealed by the project's own factory key or not."""
+    wrote: on a chip locked since, a firmware of the holder's that reads the keys out. Version-2
+    stubs keep no lock floor on the RT1062 (nor pin themselves anywhere): written back, they let
+    a release from before the lockdown install. A bootloader that checks the stub is built with
+    STUB_VERSION as its floor (3 and up), so it runs neither, sealed by the project's own factory
+    key or not."""
     code = b"\x00\xbf" * 0x1100
-    assert stub_mod.stub_version() >= 2
+    assert stub_mod.stub_version() >= 3
     assert sbl.app(_sealed(code, stub_version=1)) == "stay"
+    assert sbl.app(_sealed(code, stub_version=2)) == "stay"
     assert sbl.app(_sealed(code)) == "run"
 
 
@@ -523,6 +690,7 @@ def test_the_rt_bootloader_runs_anything_on_an_open_chip(sbl):
     assert sbl.cmd(0x09, 0x20000000, closed=False) == "allowed"     # execute
     assert sbl.cmd(0x0E, 0x06, 4, 0x10, closed=False) == "allowed"  # efuse-program-once
     assert sbl.cmd(0x03, 0x60040000, 0x10000, closed=False) == "allowed"    # read back the stub
+    assert sbl.cmd(0x02, RT_FLOOR, RT_BLOCK, closed=False) == "allowed"     # erase the lock floor
 
 
 @pytest.mark.parametrize("tag, params, verdict", [
@@ -562,6 +730,25 @@ def test_the_rt_bootloader_runs_anything_on_an_open_chip(sbl):
 ])
 def test_a_closed_rt_bootloader_answers_only_what_flashing_takes(sbl, tag, params, verdict):
     assert sbl.cmd(tag, *params) == verdict
+
+
+@pytest.mark.parametrize("tag, addr, length, verdict", [
+    (0x02, RT_FLOOR, RT_BLOCK, "refused"),                        # erase the lock floor
+    (0x04, RT_FLOOR, 0x20, "refused"),                            # program over its first entry
+    (0x04, RT_FLOOR + RT_BLOCK - 0x20, 0x20, "refused"),          # ... the sector's last bytes
+    (0x04, RT_FLOOR + 0x100, 0, "refused"),                       # an empty write that starts there
+    (0x02, RT_FLOOR - RT_BLOCK, RT_BLOCK, "allowed"),             # the sector before it
+    (0x02, RT_FLOOR - RT_BLOCK, RT_BLOCK + 1, "refused"),         # ... and one byte into it
+    (0x02, RT_FLOOR + RT_BLOCK, RT_BLOCK, "allowed"),             # the sector after it (the stub's)
+    (0x02, 0x60001000, RT_FLOOR + RT_BLOCK - 0x60001000, "refused"),   # the bootloader's region whole
+    (0x04, 0x60001000, 0xB000, "allowed"),                        # the bootloader as the host writes it
+])
+def test_a_closed_rt_bootloader_keeps_the_host_off_the_lock_floor(sbl, tag, addr, length, verdict):
+    """The RT1062 has no key area for its lock floor: the floor has a sector of its own, and
+    the closed chip's bootloader refuses any erase or write that reaches it, so a host cannot
+    take the floor down and then install an older signed release."""
+    assert RT_FLOOR % RT_BLOCK == 0
+    assert sbl.cmd(tag, addr, length) == verdict
 
 
 def test_a_short_rt_command_packet_is_refused(sbl):
@@ -719,3 +906,23 @@ def test_the_stub_makefile_gives_each_board_its_gate(board, gate, tmp_path):
         check=True, capture_output=True, text=True).stdout.strip().splitlines()[-1]
     # the M4's RAM takes three channel copies; the others, the lockdown's default
     assert out == "[%s] [%s] [%s]" % ("1" if gate else "", gate, "3" if board == "OPENMV2" else "")
+
+
+@pytest.mark.skipif(not _gnu_make_4(), reason="needs GNU make 4 to read the stub's Makefile")
+@pytest.mark.parametrize("board, entry", [
+    ("OPENMV4P", "omv_ota_boot_check tud_dfu_upload_cb NMI_Handler"),
+    ("OPENMVPT", "omv_ota_boot_check tud_dfu_upload_cb NMI_Handler"),
+    ("OPENMV_N6", "omv_ota_boot_check tud_dfu_upload_cb"),
+    ("OPENMV_RT1060", "omv_sbl_app_ok omv_sbl_command_allowed"),
+])
+def test_only_the_h7_bootloaders_check_brings_an_nmi_handler(board, entry, tmp_path):
+    """The H743's bootloader reads the lock area at the end of its own flash sector, where a
+    word a power cut tore raises an NMI, and the bootloader's own handler is ST's endless loop:
+    its check brings one (ports/stm32/secure_gate.c) that returns during the check's read. No
+    other board's bootloader gets one."""
+    out = subprocess.run(
+        ["make", "-s", "-C", str(stub_mod.STUB_DIR), "BOARD=%s" % board, "OMV_DIR=%s" % tmp_path,
+         "KEYS_DIR=%s" % tmp_path, "BUILD=%s" % (tmp_path / "build"),
+         "--eval=show-entry: ; @echo '[$(BOOT_VERIFY_ENTRY)]'", "show-entry"],
+        check=True, capture_output=True, text=True).stdout.strip().splitlines()[-1]
+    assert out == "[%s]" % entry
