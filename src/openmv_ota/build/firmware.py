@@ -464,7 +464,8 @@ def _write_wrapper_manifest(p, repo: Path, name: str,
     owned = 'freeze("%s", "%s", opt=3)\n'
     freezes = [owned % (mods.as_posix(), "boot.py"), owned % (mods.as_posix(), "_ota_config.py")]
     # Editable device modules (logger + watchdog) frozen so boot.py / the installer / the
-    # app share them; prefer the project's copy, fall back to the bundled default.
+    # app share them; prefer the project's copy (frozen as it is), fall back to the bundled
+    # default (the tool's, at opt=3).
     networked = not get_board(name).ota_runtime_drops_network
     projects = {}                                  # module -> the project's own copy, read
     tools = [("boot.py", _BOOT_PY)]                # what this tool freezes that calls into them
@@ -475,10 +476,14 @@ def _write_wrapper_manifest(p, repo: Path, name: str,
         if src.exists() or src.is_symlink():
             projects[mod] = _project_bytes(p, "device/" + mod, "device/" + mod)
             dev.joinpath(mod).write_bytes(projects[mod])
+            freezes.append('freeze("%s", "%s")\n' % (dev.as_posix(), mod))
         else:
-            shutil.copy2(_DEVICE_DIR / mod, dev / mod)
+            # No copy of the project's: the module is this tool's own, frozen at opt=3 like the
+            # rest of what it writes (the clock, the settings parser and recovery, ~720 bytes of
+            # line numbers; the OpenMV Cam H7 was 16 bytes over without them, 2026-12-18).
+            shutil.copy2(_DEVICE_DIR / mod, mods / mod)
             tools.append((mod, _DEVICE_DIR / mod))
-        freezes.append('freeze("%s", "%s")\n' % (dev.as_posix(), mod))
+            freezes.append(owned % (mods.as_posix(), mod))
     # The module boot.py makes the camera's flash key with, and keys the slot cipher's engine
     # (the AE3) or reads the booted slot into RAM (the H7 Plus, the Pure Thermal). Nowhere
     # else: the OpenMV Cam M4 and M7 overflowed FLASH_TEXT by 184 and 376 bytes carrying it

@@ -254,6 +254,10 @@ follow [Semantic Versioning](https://semver.org/spec/v2.0.0.html).
 
 ### Fixed
 
+- **The OpenMV Cam H7's OTA firmware fits again.** openmv master's firmware grew past the H7's
+  flash by 16 bytes. The clock, the network settings parser and recovery are now frozen at
+  opt=3 like the rest of the tool's own modules, without line numbers: about 720 bytes on every
+  board. A project's own copy of one of them is frozen as it is, as before.
 - **An N6 could hang on boot, off USB, until its power was cut.** Its USB start-up waited for
   the USB core's soft reset, which finishes only once the PHY's clock runs, and MicroPython
   pulsed the PHY's reset for a few bus cycles with its clock still gated, as the bootloader
