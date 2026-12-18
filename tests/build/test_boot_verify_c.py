@@ -691,6 +691,7 @@ def test_the_rt_bootloader_runs_anything_on_an_open_chip(sbl):
     assert sbl.cmd(0x0E, 0x06, 4, 0x10, closed=False) == "allowed"  # efuse-program-once
     assert sbl.cmd(0x03, 0x60040000, 0x10000, closed=False) == "allowed"    # read back the stub
     assert sbl.cmd(0x02, RT_FLOOR, RT_BLOCK, closed=False) == "allowed"     # erase the lock floor
+    assert sbl.cmd(0x04, 0x60000000, 0x200, closed=False) == "allowed"      # write an FCB
 
 
 @pytest.mark.parametrize("tag, params, verdict", [
@@ -742,6 +743,11 @@ def test_a_closed_rt_bootloader_answers_only_what_flashing_takes(sbl, tag, param
     (0x02, RT_FLOOR + RT_BLOCK, RT_BLOCK, "allowed"),             # the sector after it (the stub's)
     (0x02, 0x60001000, RT_FLOOR + RT_BLOCK - 0x60001000, "refused"),   # the bootloader's region whole
     (0x04, 0x60001000, 0xB000, "allowed"),                        # the bootloader as the host writes it
+    (0x02, 0x60000000, RT_BLOCK, "allowed"),                      # the FCB's sector, erased for a new one
+    (0x04, 0x60000000, 0x200, "refused"),                         # ... but not written by the host
+    (0x04, 0x60000000 + RT_BLOCK - 4, 4, "refused"),              # ... to its last word
+    (0x04, 0x60000000, 0xC000, "refused"),                        # ... with the bootloader behind it
+    (0x04, 0x60000000 + RT_BLOCK, 0x200, "allowed"),              # the next sector (the bootloader's)
 ])
 def test_a_closed_rt_bootloader_keeps_the_host_off_the_lock_floor(sbl, tag, addr, length, verdict):
     """The RT1062 has no key area for its lock floor: the floor has a sector of its own, and

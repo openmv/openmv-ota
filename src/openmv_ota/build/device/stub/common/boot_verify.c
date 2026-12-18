@@ -259,13 +259,22 @@ static bool sbl_hits_floor(uint32_t addr, uint32_t len) {
 }
 #endif
 
+// Whether a write reaches the flash's first sector, the FlexSPI configuration block's: the ROM
+// runs its sequences to set the flash up before it authenticates anything, and the stub erases
+// and programs the flash with its lookup table, so a block the host wrote could aim the stub's
+// erase at the lock floor. The host erases the sector and has the bootloader write the block
+// from an option word (configure-memory); it never writes one itself.
+static bool sbl_hits_fcb(uint32_t addr) {
+    return addr < STUB_XIP_BASE + STUB_FLASH_BLOCK;
+}
+
 // Whether a command may run, given the packet (tag, flags, reserved, parameter count, then
 // that many little-endian words). On a closed chip the host can only do what flashing a
 // camera takes -- erase and write the flash, ask the properties, reset, set the flash up from
 // one option word -- and nothing that reads memory, runs code, reaches RAM or a peripheral, or
 // touches a fuse: what it writes, the ROM (the bootloader), this check (the stub) and the stub
 // (the slots) still verify before anything runs. Nor does it erase or write the lock floor's
-// sector, the one part of the flash no verify covers.
+// sector, the one part of the flash no verify covers, or write the FlexSPI configuration block.
 bool omv_sbl_command_allowed(const uint8_t *packet, uint32_t length) {
     if (!port_secure_boot()) {
         return true;
@@ -303,6 +312,9 @@ bool omv_sbl_command_allowed(const uint8_t *packet, uint32_t length) {
                 return false;
             }
             #endif
+            if (packet[0] == SBL_CMD_WRITE_MEMORY && sbl_hits_fcb(p[0])) {
+                return false;
+            }
             return true;
         default:
             return false;

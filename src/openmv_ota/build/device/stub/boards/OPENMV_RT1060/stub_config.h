@@ -29,7 +29,9 @@
 // before the stub. The ROM loads and authenticates only the SBL's boot image (its boot data:
 // 48 KiB from the flash's start), the host erases only what it writes (the FCB's sector, the
 // SBL's own size, the stub and firmware from STUB_FLASH_ORIGIN), and a closed chip's bootloader
-// refuses any erase or write of this sector (boot_verify.c), so only the stub writes it.
+// refuses any erase or write of this sector (boot_verify.c), so only the stub writes it. Nor
+// does it take a write of the FCB, whose lookup table the stub erases and programs with: the
+// bootloader writes that block itself, from an option word.
 #define STUB_LOCK_FLOOR_ADDR        0x6003F000
 #define STUB_CODE_ORIGIN            0x20200000      // OCRAM2: code
 #define STUB_CODE_LENGTH            0x10000

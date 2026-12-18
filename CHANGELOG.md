@@ -8,6 +8,14 @@ follow [Semantic Versioning](https://semver.org/spec/v2.0.0.html).
 
 ### Security
 
+- **A locked RT1062's lock floor could be erased through its flash configuration block.** Its
+  bootloader still took a host's write of the flash's first sector, the FlexSPI configuration
+  block, whose lookup table the stub erases and programs the flash with (and whose sequences the
+  ROM runs before it checks anything): a block whose erase named a fixed address would have had
+  the stub's next erase take the lock floor and the stub pin down, and an older signed release
+  run again. A closed chip's bootloader no longer takes that write; the host erases the sector
+  and has the bootloader write the block from an option word, as `flash bootloader` always did.
+  A camera has it once `flash bootloader` has written the new bootloader.
 - **A holder of an AE3 could swap its flash key for one they know.** The AE3's Secure Enclave
   writes an MRAM image over its UART before it checks the image's signature, and its flash key
   sits in MRAM: a key written in by someone who knows it would have put the next app the camera
