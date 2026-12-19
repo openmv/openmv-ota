@@ -292,9 +292,10 @@ def test_a_board_without_a_network_freezes_no_network_recovery(make_project, mon
 
 
 def test_what_the_tool_writes_is_frozen_without_line_numbers(make_project, monkeypatch):
-    """boot.py, the generated config, the installer and the keys' package are frozen at opt=3 (no
-    line numbers: the M4 and the H7 ran out of FLASH_TEXT carrying them); the project's editable
-    device modules are its own code and are frozen as they are."""
+    """boot.py, the generated config, the installer, the keys' package and the device modules
+    the project has no copy of are frozen at opt=3 (no line numbers: the M4 and the H7 ran out
+    of FLASH_TEXT carrying them); the project's own copies are its code and are frozen as they
+    are."""
     import re
     monkeypatch.setattr(fw, "_run_make", _fake_make(["bin/firmware.bin"]))
     root, repo, _app = make_project(ota=True)
@@ -303,10 +304,28 @@ def test_what_the_tool_writes_is_frozen_without_line_numbers(make_project, monke
              if ln.startswith("freeze(")]
     opt = {re.search(r'"([^"]+)"(, opt=3)?\)$', ln).group(1): ln.endswith(", opt=3)")
            for ln in lines}
-    for mod in ("boot.py", "_ota_config.py", "openmv_installer.py", "openmv_se/soft.py"):
+    for mod in ("boot.py", "_ota_config.py", "openmv_installer.py", "openmv_se/soft.py",
+                "openmv_rtc.py", "openmv_netcfg.py", "openmv_recovery.py"):
         assert opt[mod], mod
-    for mod in ("openmv_log.py", "openmv_wdt.py", "openmv_rtc.py", "openmv_recovery.py"):
+    for mod in ("openmv_log.py", "openmv_wdt.py"):          # scaffolded: the project's copies
         assert opt[mod] is False, mod
+
+
+def test_a_project_copy_of_a_tool_device_module_is_frozen_as_it_is(make_project, monkeypatch):
+    """The clock, the settings parser and recovery are the tool's, at opt=3, until the project
+    keeps its own copy of one: that copy is its code, and keeps its line numbers."""
+    import re
+    monkeypatch.setattr(fw, "_run_make", _fake_make(["bin/firmware.bin"]))
+    root, repo, _app = make_project(ota=True)
+    (root / "device" / "openmv_rtc.py").write_bytes(
+        (Path(fw.__file__).parent / "device" / "openmv_rtc.py").read_bytes())
+    r = fw.build_firmware(root, firmware=repo, keep_build_dir=True)[0]
+    lines = [ln for ln in (r.build_dir / "manifest.py").read_text().splitlines()
+             if ln.startswith("freeze(")]
+    opt = {re.search(r'"([^"]+)"(, opt=3)?\)$', ln).group(1): ln.endswith(", opt=3)")
+           for ln in lines}
+    assert opt["openmv_rtc.py"] is False
+    assert opt["openmv_recovery.py"]
 
 
 def test_nothing_frozen_at_opt_3_relies_on_an_assert():
@@ -315,7 +334,8 @@ def test_nothing_frozen_at_opt_3_relies_on_an_assert():
     import ast
     dev = Path(fw.__file__).parent / "device"
     files = [dev / "boot.py", dev / "openmv_ota" / "data" / "installer.py",
-             dev / fw._SLOT_ENGINE_MODULE, *sorted((dev / "openmv_se").rglob("*.py"))]
+             dev / fw._SLOT_ENGINE_MODULE, *sorted((dev / "openmv_se").rglob("*.py")),
+             *(dev / m for m in fw._FROZEN_DEVICE_MODULES)]      # the defaults, when the project has none
     for f in files:
         for node in ast.walk(ast.parse(f.read_text(encoding="utf-8"))):
             assert not isinstance(node, ast.Assert), "%s:%d" % (f.name, node.lineno)
@@ -947,7 +967,9 @@ def test_a_multi_core_board_freezes_the_ota_modules_into_the_main_core_only(make
     assert (r.build_dir / "hp" / "_ota_config.py").exists()
     assert (r.build_dir / "dev" / "hp" / "openmv_wdt.py").exists()
     assert (r.build_dir / "dev" / "hp" / "openmv_log.py").exists()
-    assert not (r.build_dir / "hp" / "openmv_wdt.py").exists()      # never at opt=3
+    assert not (r.build_dir / "hp" / "openmv_wdt.py").exists()      # the project's: not at opt=3
+    assert (r.build_dir / "hp" / "openmv_rtc.py").exists()          # the tool's: at opt=3
+    assert not (r.build_dir / "dev" / "hp" / "openmv_rtc.py").exists()
     assert list((r.build_dir / "he").iterdir()) == []
     assert list((r.build_dir / "dev" / "he").iterdir()) == []
 
