@@ -124,6 +124,10 @@ both public keys and its id, signed together with a fresh challenge. The tool
 verifies that signature and prints both keys; a camera whose keys fail the
 check fails the flash.
 
+A camera whose chip is closed boots no release older than one it has already
+run (its *lock floor*). Flashed one, it boots nothing and stays off USB, and
+`flash factory` fails once it has waited out the first boot, naming that cause.
+
 ## Registering cameras
 
 A camera's keys mean something to the update server only once they are

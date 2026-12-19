@@ -185,8 +185,19 @@ def test_a_camera_that_never_comes_back_fails_the_flash(monkeypatch):
     monkeypatch.setattr(fl.device, "select", lambda raw, serial: None)
     monkeypatch.setattr(fl.time, "sleep", lambda s: None)
     monkeypatch.setattr(fl.time, "monotonic", lambda: next(clock))
-    with pytest.raises(FlashError, match="did not come back"):
+    with pytest.raises(FlashError, match="did not come back") as e:
         fl.provision_keys(board="ARDUINO_NICLA_VISION")
+    assert "older" not in str(e.value)               # its chip never closes: no lock floor
+
+
+def test_a_closable_camera_that_never_comes_back_names_the_lock_floor(monkeypatch):
+    # A closed chip below its lock floor boots nothing and stays off USB: say so.
+    clock = iter(range(0, 10_000, 30))
+    monkeypatch.setattr(fl.device, "select", lambda raw, serial: None)
+    monkeypatch.setattr(fl.time, "sleep", lambda s: None)
+    monkeypatch.setattr(fl.time, "monotonic", lambda: next(clock))
+    with pytest.raises(FlashError, match="did not come back.*older than one it has already run"):
+        fl.provision_keys(board="OPENMV_N6")
 
 
 def test_open_console_is_a_serial_port(monkeypatch):

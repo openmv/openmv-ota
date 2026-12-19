@@ -924,8 +924,14 @@ def provision_keys(*, board: str, serial: str | None = None, dry_run: bool = Fal
     deadline = time.monotonic() + boot_wait
     while (cam := device.select(raw, serial)) is None:
         if time.monotonic() > deadline:
+            # A closed chip's stub boots no release older than one the camera has run (its lock
+            # floor): it refuses both slots and never brings USB up, which looks just like this.
+            from .lockdown import BOARDS as closable
+            why = ("; if its chip is closed (secure boot), a release older than one it has "
+                   "already run boots nothing there: flash a newer one" if board in closable
+                   else "")
             raise FlashError("the camera did not come back on USB after flashing; its keys were "
-                             "not checked")
+                             "not checked" + why)
         time.sleep(_IDENTITY_POLL_S)
     answer, heard = None, ""
     con = _open_ready(cam.port)
