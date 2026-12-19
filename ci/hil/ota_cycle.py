@@ -3254,6 +3254,13 @@ def dfu_reset_catch(board, argv, *, settle=2.0, timeout=900):
     Pass the CLI's ``--in-bootloader`` in ``argv`` so it does NOT try the CDC route first.
     Returns (rc, output).
 
+    A BOARD ALREADY PARKED IN DFU GETS NO PULSE. The command finds it at once and starts writing,
+    and the pulse ``settle`` seconds later resets the board under that write: dfu-util stops at a
+    fixed point (503808 bytes on the N6, 20% of its firmware; LIBUSB_ERROR_IO), and the board boots
+    a torn image. Seen by hand on the secure N6 and AE3 (2026-12-17/18: a parked board, the flash
+    started, then a power cycle), where ten runs on a board not parked all passed; the fleet's N6
+    stopped at the same byte on 2026-12-02. See ``_dfu_parked``.
+
     OPENMV BOOTLOADER ONLY. The Arduino MCUboot boards have no reset-triggered DFU window, so the
     pulse just reboots the app while ``-w`` waits for a bootloader that never appears -- a silent
     hang for the whole timeout. Refused outright below rather than left as a foot-gun; those boards
@@ -3263,10 +3270,15 @@ def dfu_reset_catch(board, argv, *, settle=2.0, timeout=900):
         raise RuntimeError(
             "dfu_reset_catch is the wrong primitive for %s: Arduino MCUboot presents no DFU window "
             "on reset, so the -w wait can only hang. Use _arduino_dfu_run." % board)
-    log("recover: %s -- dfu(-w) + nRST pulse to catch the bootloader's DFU window" % board)
+    parked = _dfu_parked()                   # before the command: once it runs, it may be writing
+    if parked:
+        log("recover: %s -- already in its DFU bootloader; flashing it as it is, no pulse" % board)
+    else:
+        log("recover: %s -- dfu(-w) + nRST pulse to catch the bootloader's DFU window" % board)
     proc = subprocess.Popen(argv, stdout=subprocess.PIPE, stderr=subprocess.STDOUT, text=True)
-    time.sleep(settle)                       # let dfu-util reach its wait loop before we reset
-    jlink_reset_pulse(board)
+    if not parked:
+        time.sleep(settle)                   # let dfu-util reach its wait loop before we reset
+        jlink_reset_pulse(board)
     try:
         out = proc.communicate(timeout=timeout)[0]
     except subprocess.TimeoutExpired:
@@ -3483,6 +3495,19 @@ def _dfu_present():
     coming."""
     rc, out = sh([CFG["dfu"], "-l"], check=False, timeout=20, quiet=True)
     return "Found DFU" in (out or "")
+
+
+_DFU_WINDOW_S = 1.5      # the OpenMV bootloader's DFU window after a reset (OMV_BOOT_DFU_TIMEOUT)
+
+
+def _dfu_parked():
+    """True iff the board sits in its DFU bootloader and will stay there: listed now, and still
+    listed once a reset's window would have closed. A board passing through that window is not
+    parked -- it leaves for its app unless a download starts -- so it still wants the pulse."""
+    if not _dfu_present():
+        return False
+    time.sleep(_DFU_WINDOW_S + 0.5)
+    return _dfu_present()
 
 
 def _arduino_dfu_run(board, argv, what, *, timeout):

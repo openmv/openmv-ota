@@ -330,3 +330,49 @@ def test_no_slot_secure_gets_the_cdc_back_before_its_brick():
     secure = branch.split("else:")[0]
     assert 'phase("ensure_cdc", lambda: _ensure_cdc(args.board))' in secure
     assert secure.index('phase("build_secure"') < secure.index('phase("ensure_cdc"')
+
+
+class _Cli:
+    """subprocess.Popen standing in for the flash command dfu_reset_catch starts."""
+    started = []
+
+    def __init__(self, argv, **kw):
+        self.returncode = 0
+        _Cli.started.append(argv)
+
+    def communicate(self, timeout):
+        return "Download done.", None
+
+
+def _catch(monkeypatch, parked):
+    pulses = []
+    _Cli.started = []
+    monkeypatch.setattr(ota_cycle, "_dfu_parked", lambda: parked)
+    monkeypatch.setattr(ota_cycle, "jlink_reset_pulse", lambda b: pulses.append(b) or True)
+    monkeypatch.setattr(ota_cycle.subprocess, "Popen", _Cli)
+    monkeypatch.setattr(ota_cycle.time, "sleep", lambda s: None)
+    monkeypatch.setattr(ota_cycle, "log", lambda m: None)
+    rc, out = ota_cycle.dfu_reset_catch("OPENMV_N6", ["openmv-ota", "flash", "--in-bootloader"])
+    assert (rc, out, len(_Cli.started)) == (0, "Download done.", 1)
+    return pulses
+
+
+def test_dfu_reset_catch_pulses_a_board_that_is_not_in_its_bootloader(monkeypatch):
+    assert _catch(monkeypatch, parked=False) == ["OPENMV_N6"]
+
+
+def test_dfu_reset_catch_leaves_a_parked_board_alone(monkeypatch):
+    """The command writes a parked board at once; a pulse 2 s later reset the N6 under that write
+    (dfu-util LIBUSB_ERROR_IO at 503808 bytes, every time), so a parked board gets none."""
+    assert _catch(monkeypatch, parked=True) == []
+
+
+@pytest.mark.parametrize("listed, parked", [([False], False), ([True, False], False),
+                                            ([True, True], True)])
+def test_dfu_parked_means_still_listed_after_a_reset_window(monkeypatch, listed, parked):
+    seen, slept = iter(listed), []
+    monkeypatch.setattr(ota_cycle, "_dfu_present", lambda: next(seen))
+    monkeypatch.setattr(ota_cycle.time, "sleep", slept.append)
+    assert ota_cycle._dfu_parked() is parked
+    assert next(seen, None) is None                       # asked exactly as often as listed
+    assert slept == ([] if listed == [False] else [ota_cycle._DFU_WINDOW_S + 0.5])
