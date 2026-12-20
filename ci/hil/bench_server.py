@@ -16,6 +16,7 @@ IP serves both LAN and WiFi legs. The device trusts the run's self-signed cert (
 """
 
 import os
+import select
 import shutil
 import socket
 import ssl
@@ -24,17 +25,34 @@ import tempfile
 import time
 import urllib.request
 
-REGISTRAR_PORT = 8901
 CERT_DIR = os.path.expanduser("~/.cache/hil-bench")   # cert is STABLE per node (see _ensure_cert)
+
+# Each process started here exits once the harness that started it is gone. A run killed before
+# stop() (a cancelled job) used to leave both running. The server is caught by its certificate
+# (_assert_is_our_server); the registrar was not: a leftover one held its fixed port on two fleet
+# nodes for weeks and answered for every run after it, each run's own registrar failing to bind
+# with its output thrown away.
+_EXIT_WITH_PARENT = (
+    "import os, threading, time\n"
+    "def _exit_with_parent(ppid=os.getppid()):\n"
+    "    while os.getppid() == ppid:\n"
+    "        time.sleep(1)\n"
+    "    os._exit(0)\n"
+    "threading.Thread(target=_exit_with_parent, daemon=True).start()\n"
+)
 
 # The fake registrar: mirrors the real service's contract shape -- registered for
 # every real device (the gate itself is tested by the registry's own suite), and the
 # unregistered_board_type flag for the board types the registry structurally never
 # registers. The flag matters on the bench: with it the server treats an Arduino board as the
 # hosted one does, a registered device only once claimed (`flash factory` registers it to the
-# account it checks in under).
-_FAKE_REGISTRAR = (
-    "from http.server import BaseHTTPRequestHandler, HTTPServer\n"
+# account it checks in under). It binds a port the system picks and prints it (start() reads
+# it), so no other run's registrar, leftover or not, can answer for this one. A plain TCPServer,
+# not http.server's HTTPServer, whose bind looks the address up in DNS (getfqdn): on a macOS
+# runner that held the port back for more than 10 s.
+_FAKE_REGISTRAR = _EXIT_WITH_PARENT + (
+    "from http.server import BaseHTTPRequestHandler\n"
+    "from socketserver import TCPServer\n"
     "from urllib.parse import parse_qs\n"
     "import json\n"
     "NEVER = {'ARDUINO_PORTENTA_H7', 'ARDUINO_GIGA', 'ARDUINO_NICLA_VISION',\n"
@@ -53,12 +71,14 @@ _FAKE_REGISTRAR = (
     "        self.wfile.write(b)\n"
     "    def log_message(self, *a):\n"
     "        pass\n"
-    "HTTPServer(('127.0.0.1', %d), H).serve_forever()\n" % REGISTRAR_PORT
+    "srv = TCPServer(('127.0.0.1', 0), H)\n"
+    "print(srv.server_address[1], flush=True)\n"
+    "srv.serve_forever()\n"
 )
 
 # The ASGI launcher -- mirrors the bench's run_server.py, but every path/port/cert comes from
 # the environment the harness sets, so nothing is hard-coded to one node.
-_RUN_SERVER = (
+_RUN_SERVER = _EXIT_WITH_PARENT + (
     "import os\n"
     "from openmv_ota.server.cli import _settings, _store, _bootstrap, _seed_admin_token\n"
     "from openmv_ota.server.app import create_app\n"
@@ -164,6 +184,21 @@ def _assert_is_our_server(url, ca):
             % (url, url.rsplit(":", 1)[1]))
 
 
+def _registrar_port(reg, log_path, timeout=10):
+    """The port the registrar bound: the first line it prints. One that prints none did not
+    start; raise with what it wrote to its log."""
+    ready, _, _ = select.select([reg.stdout], [], [], timeout)
+    line = reg.stdout.readline() if ready else ""
+    if line.strip().isdigit():
+        return int(line)
+    reg.kill()
+    reg.wait()
+    with open(log_path) as fh:
+        said = fh.read().strip()
+    raise RuntimeError("the bench's fake registrar did not start: %s"
+                       % (said or "no port within %g s" % timeout))
+
+
 def start(python, port=8443, token="bench-admin-token-1", log=print,  # noqa: S107 - per-run bench
           offer_downgrades=False):
     """Bring up the per-run server + registrar. Returns a handle for ``stop()``; also carries
@@ -180,13 +215,22 @@ def start(python, port=8443, token="bench-admin-token-1", log=print,  # noqa: S1
     store = os.path.join(d, "artifacts")
     os.makedirs(store, exist_ok=True)
     url = "https://%s:%d" % (ip, port)
+    rlog = os.path.join(d, "registrar.log")
+    with open(rlog, "w") as fh:
+        reg = subprocess.Popen([python, "-c", _FAKE_REGISTRAR], stdout=subprocess.PIPE,
+                               stderr=fh, text=True)
+    try:
+        reg_port = _registrar_port(reg, rlog)
+    except Exception:
+        stop({"procs": [reg], "dir": d})
+        raise
     env = dict(
         os.environ,
         OPENMV_OTA_BASE_URL=url,
         OPENMV_OTA_DATABASE_URL="sqlite:///%s/ota.db" % d,
         OPENMV_OTA_STORAGE_BACKEND="local",
         OPENMV_OTA_STORAGE_LOCATION=store,
-        OPENMV_OTA_SWD_IDS_VERIFY_URL="http://127.0.0.1:%d/verify" % REGISTRAR_PORT,
+        OPENMV_OTA_SWD_IDS_VERIFY_URL="http://127.0.0.1:%d/verify" % reg_port,
         OPENMV_OTA_SWD_IDS_VERIFY_TOKEN="benchtoken",  # noqa: S106 - the bench's stub registrar
         OPENMV_OTA_ADMIN_BOOTSTRAP_TOKEN=token,
         OPENMV_OTA_POLL_AFTER_S="5",
@@ -201,10 +245,8 @@ def start(python, port=8443, token="bench-admin-token-1", log=print,  # noqa: S1
         **({"OPENMV_OTA_TEST_OFFER_DOWNGRADES": "1"} if offer_downgrades else {}),
         PORT=str(port), SRV_CERT=cert, SRV_KEY=key)
     slog = open(os.path.join(d, "server.log"), "w")
-    reg = subprocess.Popen([python, "-c", _FAKE_REGISTRAR],
-                           stdout=subprocess.DEVNULL, stderr=subprocess.DEVNULL)
     srv = subprocess.Popen([python, "-c", _RUN_SERVER], env=env, stdout=slog, stderr=slog)
-    log("bench-server: %s  (store %s)" % (url, store))
+    log("bench-server: %s  (store %s, registrar :%d)" % (url, store, reg_port))
     try:
         _wait_ready(url, cert, timeout=60)
     except Exception:
