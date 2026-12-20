@@ -156,15 +156,11 @@ budget for now; these are the free/cheap passes to run first, in order.
     N6 stub now clears the derived key when it locks the engine, which wants a debugger's
     read of an open N6's RAM after boot to show no copy is left (the stack the stub ran on
     included).
-  - Round 9 (device, host): a signed image that ships
-    a module named as a firmware one (`openmv_se`, `logging`) is imported ahead of it. The
-    connect and the TLS handshake block: a peer that drips its handshake holds the
-    installer, and every check-in, for as long as each wait stays under the socket timeout,
-    or until the watchdog's minute where one is armed (nothing in Python can end a blocking
-    handshake, and the WINC cannot do a non-blocking one). The N6 stub's flash
-    reads and writes have no range checks of their own, a failed re-map leaves the part in
-    octal mode, and the prescaler rounds down; the H7 stub retries a dead QSPI part on
-    every call.
+  - Round 9 (device, host): a signed image that ships a module named as a firmware one
+    (`openmv_se`, `logging`) is imported ahead of it. The connect and the TLS handshake block: a
+    peer that drips its handshake holds the installer, and every check-in, for as long as each
+    wait stays under the socket timeout, or until the watchdog's minute where one is armed
+    (nothing in Python can end a blocking handshake, and the WINC cannot do a non-blocking one).
   - Round 7 (server): "is it news" checks are read-then-write, so a burst can audit a few rows
     instead of one; an unsigned check-in naming a registered camera with a sealed release
     pending is one keykeeper call.

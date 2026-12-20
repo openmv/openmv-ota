@@ -91,6 +91,13 @@ static int xspi_flash_read_id(uint8_t *);
 
 static int xspi_flash_init_once(void);
 
+// The kernel clock's divider for the part: rounded up, so the part never runs above the clock
+// asked for (its rating), and at most the 8-bit field's 256. 0 for no kernel clock.
+static uint32_t xspi_divider(uint32_t kclk) {
+    uint32_t d = kclk / OMV_BOOT_XSPI_FREQUENCY + ((kclk % OMV_BOOT_XSPI_FREQUENCY) != 0);
+    return (d > 256) ? 256 : d;
+}
+
 int xspi_flash_init(void) {
     if (xspi.Instance != NULL) {
         return 0;
@@ -129,7 +136,12 @@ static int xspi_flash_init_once(void) {
     xspi.Init.FreeRunningClock = HAL_XSPI_FREERUNCLK_DISABLE;
     xspi.Init.WrapSize = HAL_XSPI_WRAP_NOT_SUPPORTED;
     xspi.Init.ClockMode = HAL_XSPI_CLOCK_MODE_0;
-    xspi.Init.ClockPrescaler = (xspi_kclk / OMV_BOOT_XSPI_FREQUENCY) - 1;
+    uint32_t divider = xspi_divider(xspi_kclk);
+    if (divider == 0) {
+        xspi.Instance = NULL;                   // no kernel clock: nothing set up to undo
+        return -1;
+    }
+    xspi.Init.ClockPrescaler = divider - 1;
     xspi.Init.SampleShifting = HAL_XSPI_SAMPLE_SHIFT_NONE;
     xspi.Init.DelayHoldQuarterCycle = HAL_XSPI_DHQC_DISABLE;
     xspi.Init.ChipSelectBoundary = HAL_XSPI_BONDARYOF_NONE;
@@ -532,7 +544,7 @@ int spi_flash_memory_map(bool dtr) {
     }
 
     if (dtr && spi_flash_write_cr2(0x0, 0x02) != 0) {
-        return -1;
+        goto failed;
     }
 
     // Initialize the write command
@@ -541,7 +553,7 @@ int spi_flash_memory_map(bool dtr) {
     command.OperationType = HAL_XSPI_OPTYPE_WRITE_CFG;
     command.DQSMode = HAL_XSPI_DQS_DISABLE;
     if (HAL_XSPI_Command(&xspi, &command, XSPI_COMMAND_TIMEOUT) != HAL_OK) {
-        return -1;
+        goto failed;
     }
 
     // Initialize the read command
@@ -550,16 +562,27 @@ int spi_flash_memory_map(bool dtr) {
     command.OperationType = HAL_XSPI_OPTYPE_READ_CFG;
     command.DQSMode = (dtr) ? HAL_XSPI_DQS_ENABLE : HAL_XSPI_DQS_DISABLE;
     if (HAL_XSPI_Command(&xspi, &command, XSPI_COMMAND_TIMEOUT) != HAL_OK) {
-        return -1;
+        goto failed;
     }
 
     XSPI_MemoryMappedTypeDef s_mem_mapped_cfg = {
         .TimeOutActivation = HAL_XSPI_TIMEOUT_COUNTER_DISABLE
     };
     if (HAL_XSPI_MemoryMapped(&xspi, &s_mem_mapped_cfg) != HAL_OK) {
-        return -1;
+        goto failed;
     }
     return 0;
+
+failed:
+    // The CR2 write is the part's switch to octal DTR, and the part may have taken it even
+    // where the write reported a failure. Indirect mode's 1-line commands don't reach a part
+    // in octal mode, so put it back in SPI mode as leaving the map does: every later read and
+    // write still works, and the map can be tried again. A part that never switched sees no
+    // whole command in that octal sequence on its one input line.
+    if (dtr) {
+        (void) spi_flash_memory_unmap();
+    }
+    return -1;
 }
 
 #if 0
