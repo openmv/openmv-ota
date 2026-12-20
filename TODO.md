@@ -107,9 +107,8 @@ budget for now; these are the free/cheap passes to run first, in order.
   - Round 22 (host): a bench board that fails three
     different releases in a row (`corrupt_sha` dispatched alone, again and again) holds the next
     one for 10 minutes; the regression order puts an install after every corrupt leg, and no
-    scenario covers that hold (`watchdog_hold` covers the one after a single fallback). The `corrupt_sha` and `reinstall` legs now
-    expect `install.fallback` in place of `install.retry`, and `corrupt` no longer expects a
-    retry; all three forbid one, unproven on the fleet. A board build's record binds the inputs
+    scenario covers that hold (`watchdog_hold` covers the one after a single fallback).
+    A board build's record binds the inputs
     `build firmware` fed it, but `build romfs` cannot recompute them, so a project changed since
     (keys, frozen modules) packs the firmware built before the change. A camera's relay token
     lives 24 h and the camera reconnects with the grant from its latest check-in, so one whose
@@ -152,9 +151,9 @@ budget for now; these are the free/cheap passes to run first, in order.
   - Round 12 (device), each needs a bench: the STM32 stub reads the four places of
     the flash key in one call, so a word torn in the first (power cut while it was
     programmed) fails the read of all four; the RT1062 fuse key's plausibility is checked
-    on the words drawn, not on the fuses, before the lock; the N6 and RT1062 stubs now clear
-    the derived key when they lock the engine, which wants a debugger's read of an open
-    board's RAM after boot to show no copy is left (the stack the stub ran on included).
+    on the words drawn, not on the fuses, before the lock; the N6 stub now clears the
+    derived key when it locks the engine, which wants a debugger's read of an open N6's
+    RAM after boot to show no copy is left (the stack the stub ran on included).
   - Round 9 (device, host): a signed image that ships
     a module named as a firmware one (`openmv_se`, `logging`) is imported ahead of it. The
     connect and the TLS handshake block: a peer that drips its handshake holds the
