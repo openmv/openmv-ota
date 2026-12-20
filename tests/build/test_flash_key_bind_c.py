@@ -77,6 +77,7 @@ static int load(const char *path) {
 // bound <area> <blank> <key hex> [unreadable word offsets...] -> 1 or 0
 // input <key hex>                                             -> the binding's input, hex
 // read <area>                                                 -> the flash key, hex, or none
+// load <area> [unreadable byte offsets...]                     -> the same, a place at a time
 int main(int argc, char **argv) {
     if (argc >= 4 && !strcmp(argv[1], "word6")) {
         if (load(argv[2])) return 1;
@@ -107,6 +108,13 @@ int main(int argc, char **argv) {
         if (load(argv[2])) return 1;
         uint8_t key[16];
         if (flash_key_read(area, key)) show(key, 16); else printf("none\n");
+        return 0;
+    }
+    if (argc >= 3 && !strcmp(argv[1], "load")) {
+        if (load(argv[2])) return 1;
+        for (int i = 3; i < argc; i++) bad[nbad++] = strtol(argv[i], NULL, 0);
+        uint8_t key[16];
+        if (flash_key_load(rd, key)) show(key, 16); else printf("none\n");
         return 0;
     }
     return 2;
@@ -142,7 +150,11 @@ def _build(d):
         (d / "area.bin").write_bytes(bytes(flash))
         return run("read", d / "area.bin")
 
-    run.word6, run.bound, run.read = word6, bound, read
+    def load_key(flash, bad=()):
+        (d / "area.bin").write_bytes(bytes(flash))
+        return run("load", d / "area.bin", *bad)
+
+    run.word6, run.bound, run.read, run.load = word6, bound, read, load_key
     return run
 
 
@@ -187,6 +199,31 @@ def test_the_binding_is_the_hosts(kb):
     assert slot_crypt.flash_key_binding(K) == hashlib.sha256(bytes.fromhex(hexed)).digest()
     assert kb.read(_area(key=K)) == [K.hex()]                           # the place still reads
     assert kb.read(_area()) == ["none"]
+
+
+def test_a_place_that_cannot_be_read_costs_only_itself(kb):
+    """On the H7 a flash word a power cut tore while boot.py made the key fails its ECC: that
+    place never counts, and the key boot.py then made in the next one is the key. Read in one
+    call, the one bad word took the whole area with it, and the camera never had a key."""
+    flash = bytearray(_area())
+    flash[32:64] = b"\x5a" * 32                                         # the key word, torn
+    flash[64:128] = _place(K)
+    assert kb.load(flash, bad=[32]) == [K.hex()]
+    assert kb.load(flash, bad=[0]) == [K.hex()]                         # its commit word, torn
+    assert kb.load(_area(key=OTHER), bad=[100]) == [OTHER.hex()]        # a bad place after it
+    assert kb.load(_area(key=K)) == kb.read(_area(key=K)) == [K.hex()]  # the same key either way
+    assert kb.load(flash, bad=[32, 64]) == ["none"]                     # the key's place, torn too
+    assert kb.load(_area(key=K), bad=[0, 64, 128, 192]) == ["none"]
+
+
+def test_the_h7s_stub_and_firmware_read_the_key_a_place_at_a_time():
+    """Both find the H7's key through flash_key_load, never in one read of the whole area."""
+    port = (stub_mod.STUB_DIR / "ports" / "stm32" / "port.c").read_text()
+    crypt = (stub_mod.STUB_DIR.parent / "flash_crypt.c").read_text()
+    assert "flash_key_load(key_area_read, crypt_flash_key)" in port
+    assert crypt.count("flash_key_load(flash_crypt_area_read, key)") == 2   # the key, its binding
+    for src in (port, crypt):
+        assert "sizeof(area)) == 0 && flash_key_read" not in src
 
 
 def test_a_key_the_newest_record_binds_is_used_and_one_it_does_not_is_not(kb):
@@ -309,6 +346,7 @@ def test_every_line_of_the_flash_key_runs(tmp_path, monkeypatch):
     """The cases above, in one process tree, under gcov: each of flash_key.c's lines runs."""
     run = _build(tmp_path)
     test_the_binding_is_the_hosts(run)
+    test_a_place_that_cannot_be_read_costs_only_itself(run)
     test_a_key_the_newest_record_binds_is_used_and_one_it_does_not_is_not(run)
     test_a_key_no_record_binds_is_used(run)
     test_a_damaged_or_unreadable_newest_record_is_no_keys_and_binds_nothing(run)

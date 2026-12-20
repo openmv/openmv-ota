@@ -262,6 +262,13 @@ follow [Semantic Versioning](https://semver.org/spec/v2.0.0.html).
 
 ### Fixed
 
+- **An H7 camera whose flash key was cut off while it was made never got one.** On the H7 Plus
+  and the Pure Thermal a power cut while boot.py wrote the key tore a flash word, which fails
+  its ECC. The stub and the firmware read all four places of the key area in one call, so that
+  one word read as no key, and boot.py's next try stopped on the same word: the camera ran its
+  slots in the clear from then on. A place that cannot be read now counts as one never written,
+  as the design always had it: boot.py makes the key in the next place, and the stub and
+  `flash_crypt` find it there.
 - **`flash factory` says why a locked camera may not come back.** A closed chip boots no
   release older than one it has already run, so a factory flash of one leaves it off USB, and
   the flash ended only with "the camera did not come back on USB". On a board whose chip can

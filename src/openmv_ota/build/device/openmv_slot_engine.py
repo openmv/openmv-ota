@@ -68,12 +68,18 @@ def booted_tweak(ob, parse):
 def make_flash_key(store, random):
     """Make the camera's flash key in the first blank place of the key area (``store`` is
     ``key_store``): the key word first, the word that commits it last, so a power cut leaves a
-    place that never counts and the next call uses the one after it. True if a key was
-    written; False if no place is blank."""
+    place that never counts and the next call uses the one after it. On the H7 a flash word
+    the cut tore cannot be read at all (``key_store.read`` raises EIO): that place is passed
+    over too, as the stub's ``flash_key_load`` passes it over. True if a key was written;
+    False if no place is blank."""
     blank = bytes([store.BLANK]) * _FLASH_KEY_PLACE
     for i in range(_FLASH_KEY_PLACES):
         off = i * _FLASH_KEY_PLACE
-        if bytes(store.read(off, _FLASH_KEY_PLACE)) != blank:
+        try:
+            there = bytes(store.read(off, _FLASH_KEY_PLACE))
+        except OSError:
+            continue
+        if there != blank:
             continue
         key = bytes(random(16))
         store.write(off + 32, key + bytes(b ^ 0xFF for b in key))

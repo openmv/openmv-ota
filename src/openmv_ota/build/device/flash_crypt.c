@@ -102,13 +102,12 @@ static bool flash_crypt_key_bound(const uint8_t key[16]) {
 // The binding of the camera's flash key, for a new key record's word 6 (key_store.bind): 0, or
 // -13 while the camera has made no flash key.
 int omv_flash_key_binding(uint8_t out[32]) {
-    uint8_t area[FLASH_KEY_AREA], key[16], in[32];
-    int r = (flash_crypt_area_read(0, area, sizeof(area)) == 0 && flash_key_read(area, key)) ? 0 : -13;
+    uint8_t key[16], in[32];
+    int r = flash_key_load(flash_crypt_area_read, key) ? 0 : -13;
     if (r == 0) {
         flash_key_bind_input(key, in);
         flash_crypt_sha256(in, sizeof(in), out);
     }
-    memset(area, 0, sizeof(area));
     memset(key, 0, sizeof(key));
     memset(in, 0, sizeof(in));
     return r;
@@ -148,20 +147,15 @@ static const uint8_t flash_crypt_label[16] = { 'o', 'm', 'v', '-', 'f', 'l', 'a'
 
 // The camera's own key, out of the key area in the chip's internal flash (the stub's
 // flash_key.h): -13 until the firmware has made it (boot.py does, on the first boot). The
-// area is read the way key_store reads it, so a flash word a power cut tore is "no key"
-// and not a bus fault.
+// area is read the way key_store reads it, a place at a time, so a flash word a power cut
+// tore is not a bus fault and costs only the place it is in.
 #ifndef OMV_KEY_AREA_ADDR
 #error "flash_crypt: OMV_KEY_AREA_ADDR not defined (openmv-ota build firmware defines it)"
 #endif
-int omv_key_store_copy(uint8_t *dst, uintptr_t addr, size_t len);    // key_store.c
-
 void omv_key_store_wipe(void *p, size_t n);                          // key_store.c
 
 static int omv_flash_crypt_derive(uint8_t key[16]) {
-    uint8_t area[FLASH_KEY_AREA];
-    int r = (omv_key_store_copy(area, OMV_KEY_AREA_ADDR, sizeof(area)) == 0 && flash_key_read(area, key)) ? 0 : -13;
-    omv_key_store_wipe(area, sizeof(area));
-    return r;
+    return flash_key_load(flash_crypt_area_read, key) ? 0 : -13;
 }
 
 #elif defined(FLASH_CRYPT_BEE)

@@ -26,6 +26,18 @@ bool flash_key_read(const uint8_t *area, uint8_t key[16]) {
     return false;
 }
 
+bool flash_key_load(flash_key_read_t read, uint8_t key[16]) {
+    uint8_t area[FLASH_KEY_AREA];
+    for (uint32_t off = 0; off < FLASH_KEY_AREA; off += FLASH_KEY_PLACE) {
+        if (read(off, area + off, FLASH_KEY_PLACE) != 0) {
+            memset(area + off, 0, FLASH_KEY_PLACE);     // no commit word: passed over
+        }
+    }
+    bool found = flash_key_read(area, key);
+    memset(area, 0, sizeof(area));
+    return found;
+}
+
 static const uint8_t flash_key_bind_label[16] = {
     'o', 'm', 'v', '-', 'f', 'l', 'a', 's', 'h', '-', 'b', 'i', 'n', 'd', '-', '1'
 };

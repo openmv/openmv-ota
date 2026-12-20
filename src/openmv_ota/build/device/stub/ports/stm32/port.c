@@ -501,13 +501,15 @@ static mce_stream_t crypt_stream;
 static uint32_t crypt_start = 0, crypt_end = 0;             // [start, end): empty when equal
 static uint8_t crypt_chunk[256] __attribute__((aligned(4)));
 
+static int key_area_read(uint32_t off, uint8_t *dst, uint32_t len) {
+    return port_flash_read(STUB_KEY_AREA + off, dst, len);
+}
+
 int port_crypt_init(void) {
     // A camera that has not made its key yet (its first boot) is not an error: its slots
     // run as flashed until it has. The key area is internal flash: a word a power cut tore
-    // reads as a fault, and then there is no key either.
-    uint8_t area[FLASH_KEY_AREA];
-    crypt_keyed = port_flash_read(STUB_KEY_AREA, area, sizeof(area)) == 0 && flash_key_read(area, crypt_flash_key);
-    memset(area, 0, sizeof(area));
+    // reads as a fault, which costs only the place it is in (flash_key_load).
+    crypt_keyed = flash_key_load(key_area_read, crypt_flash_key);
     return 0;
 }
 
