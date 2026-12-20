@@ -51,6 +51,12 @@ bool flash_key_read(const uint8_t *area, uint8_t key[16]);
 typedef int (*flash_key_read_t)(uint32_t off, uint8_t *dst, uint32_t len);
 typedef void (*flash_key_sha256_t)(const uint8_t *msg, uint32_t len, uint8_t out[32]);
 
+// The flash key as flash_key_read finds it, out of the key area as ``read`` gives it, a place
+// at a time: a place it cannot read (an H7 flash word a power cut tore while boot.py made the
+// key) never counts, as a place whose commit word was never written does not, and the key in
+// the place after it is found.
+bool flash_key_load(flash_key_read_t read, uint8_t key[16]);
+
 // What a binding is the SHA-256 of: the label "omv-flash-bind-1", then the key.
 void flash_key_bind_input(const uint8_t key[16], uint8_t out[32]);
 

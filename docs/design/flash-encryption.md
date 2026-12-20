@@ -652,8 +652,9 @@ deciphers the QSPI part as it is read, so the booted slot is deciphered once, in
   the bootloader's sector in the chip's flash. The reader is one file shared by both boards
   (`lib/aes/flash_key.c`), and a key record binds the key as on the AE3: nothing but the
   firmware writes this key area, but the rule is one for every board that keeps its own key. Internal flash keeps an ECC per 32-byte word and a word a power cut
-  tore reads as a bus fault: the stub and the module both read the key area the way that
-  turns that into "no key".
+  tore reads as a bus fault: the stub and the module both read the key area a place at a time
+  (`flash_key_load`), the way that turns that word into a place that never counts, and boot.py
+  passes it over and makes the key in the next one.
 - **The stub.** It reads the QSPI part through the controller and runs the stream both ways
   over the one range a slot is selected on, as the AE3's stub does with its cipher. The first
   boot is the AE3's: no key, so the slot boots as flashed; boot.py makes the key and resets;

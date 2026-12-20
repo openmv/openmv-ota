@@ -148,12 +148,14 @@ budget for now; these are the free/cheap passes to run first, in order.
     challenge from 4.7, now the floor).
   - Round 14 (host): `flash register --token` sends the
     token it is given to the server the project names (only the saved one is held back).
-  - Round 12 (device), each needs a bench: the STM32 stub reads the four places of
-    the flash key in one call, so a word torn in the first (power cut while it was
-    programmed) fails the read of all four; the RT1062 fuse key's plausibility is checked
-    on the words drawn, not on the fuses, before the lock; the N6 stub now clears the
-    derived key when it locks the engine, which wants a debugger's read of an open N6's
-    RAM after boot to show no copy is left (the stack the stub ran on included).
+  - Round 12 (device), each needs a bench: the H7's stub and firmware read the flash key a
+    place at a time, so a place a power cut tore is passed over, which wants a torn key word
+    on an H7 Plus off the fleet (program it twice, as key_store's ECC check was reproduced) to
+    show boot.py makes the key in the next place and the stub boots under it; the RT1062 fuse
+    key's plausibility is checked on the words drawn, not on the fuses, before the lock; the
+    N6 stub now clears the derived key when it locks the engine, which wants a debugger's
+    read of an open N6's RAM after boot to show no copy is left (the stack the stub ran on
+    included).
   - Round 9 (device, host): a signed image that ships
     a module named as a firmware one (`openmv_se`, `logging`) is imported ahead of it. The
     connect and the TLS handshake block: a peer that drips its handshake holds the

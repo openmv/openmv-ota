@@ -167,6 +167,19 @@ class _Store:
         self.writes.append(off)
 
 
+class _Torn(_Store):
+    """An H7's key area: a read that touches a torn flash word fails its ECC (EIO)."""
+
+    def __init__(self, torn):
+        super().__init__()
+        self.torn = set(torn)
+
+    def read(self, off, n):
+        if self.torn.intersection(range(off, off + n)):
+            raise OSError(5)
+        return super().read(off, n)
+
+
 def test_boot_py_makes_the_key_the_stub_reads():
     store = _Store()
     key = os.urandom(16)
@@ -179,6 +192,12 @@ def test_boot_py_makes_the_key_the_stub_reads():
     store.area[32:48] = os.urandom(16)
     assert engine.make_flash_key(store, lambda n: key[:n]) is True
     assert store.writes == [96, 64] and slot_crypt.flash_key(bytes(store.area[:256])) == key
+    # ...and on the H7 one whose torn word cannot be read at all (key_store.read raises EIO)
+    store = _Torn(range(32, 64))
+    store.area[32:48] = os.urandom(16)
+    assert engine.make_flash_key(store, lambda n: key[:n]) is True
+    assert store.writes == [96, 64]
+    assert slot_crypt.flash_key(bytes(64) + bytes(store.area[64:256])) == key   # as flash_key_load reads it
     # nowhere left
     store = _Store()
     for off in range(0, 256, 64):
