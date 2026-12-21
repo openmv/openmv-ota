@@ -2175,6 +2175,34 @@ def test_the_stub_wdt_module_goes_in_on_a_stub_board_only(tmp_path):
     assert fw._install_stub_wdt_module(repo, "OPENMV_N6") is None   # not clobbered
 
 
+def test_the_lockdown_module_goes_in_where_the_lockdown_links_only(tmp_path):
+    """``lockdown`` (the lockdown's answer, for the frozen Python) goes into the firmware's
+    modules/ only where the firmware links the lockdown it calls; an existing file is kept."""
+    from openmv_ota.build import firmware as fw
+    repo = tmp_path / "fw"
+    assert fw._install_lockdown_module(repo, False) is None
+    dst = fw._install_lockdown_module(repo, True)
+    assert dst == repo / "modules" / "lockdown_mod.c"
+    src = dst.read_text()
+    assert "MP_REGISTER_MODULE(MP_QSTR_lockdown" in src
+    assert "omv_ota_lockdown_closed()" in src
+    assert fw._install_lockdown_module(repo, True) is None   # not clobbered
+
+
+def test_the_lockdown_object_keeps_the_answer_its_module_asks_for():
+    """The lockdown object keeps only the symbols it names global (the stub Makefile's
+    LOCKDOWN_ENTRY), so the answer the module calls has to be one of them, or the firmware's
+    link finds no such function."""
+    from openmv_ota.build import firmware as fw
+    from openmv_ota.build import stub as stub_mod
+    mk = (stub_mod.STUB_DIR / "Makefile").read_text()
+    entry = mk.split("LOCKDOWN_ENTRY :=", 1)[1].split("\nifeq", 1)[0]
+    assert "omv_ota_lockdown_closed" in entry.split()
+    src = (stub_mod.STUB_DIR / "common" / "lockdown.c").read_text()
+    assert "\nbool omv_ota_lockdown_closed(void) {" in src
+    assert "bool omv_ota_lockdown_closed(void);" in fw._LOCKDOWN_C.read_text()
+
+
 def test_a_project_with_a_rom_key_table_gets_a_signed_bootloader(make_project, monkeypatch):
     """`project keys rom create` gives the N6 a boot ROM key table: the build then puts a
     bootloader signed with ROM key 0 where the tree's unsigned one would go. Without a table the

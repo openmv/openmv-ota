@@ -8,6 +8,11 @@ follow [Semantic Versioning](https://semver.org/spec/v2.0.0.html).
 
 ### Security
 
+- **A file on a locked camera's SD card or USB drive turned its log on.** A `.hilcov_uart` file
+  there (the test bench's switch) sent every log line, at debug level, out the UART it named,
+  which the app may use for something else. A locked camera now takes that file only from its
+  signed image; the firmware tells its Python it is locked through a new built-in module,
+  `lockdown` (`lockdown.closed()`), on the boards whose firmware links the lockdown.
 - **A locked RT1062's lock floor could be erased through its flash configuration block.** Its
   bootloader still took a host's write of the flash's first sector, the FlexSPI configuration
   block, whose lookup table the stub erases and programs the flash with (and whose sequences the

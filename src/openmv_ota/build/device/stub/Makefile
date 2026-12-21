@@ -122,12 +122,14 @@ boot_verify: $(BUILD)/boot_verify.o
 # FIRMWARE, not the bootloader: on a locked chip it refuses the REPL and the IDE protocol's channel
 # writes/ioctls/exec, deciding "locked" with the port's secure boot read -- the one this stub uses,
 # so the two never disagree. One relocatable object, every symbol local but the four wrappers the
-# firmware's --wrap flags name (LOCKDOWN_ENTRY), so nothing in it collides with the firmware. It
+# firmware's --wrap flags name and the answer its `lockdown` module asks (LOCKDOWN_ENTRY), so
+# nothing in it collides with the firmware. It
 # applies where the port can read its fuses (STUB_SECURE_BOOT_FUSES, put in CFLAGS by port.mk), or
 # when LOCKDOWN_FORCE=1 ([ota].lockdown) forces the locked behaviour on an open bench chip -- which
 # needs no port read at all. Elsewhere the target makes nothing, and `build firmware` adds nothing.
 LOCKDOWN_ENTRY := __wrap_pyexec_friendly_repl __wrap_pyexec_raw_repl \
-                  __wrap_omv_protocol_register_channel __wrap_omv_protocol_init_default
+                  __wrap_omv_protocol_register_channel __wrap_omv_protocol_init_default \
+                  omv_ota_lockdown_closed
 ifeq ($(LOCKDOWN_FORCE), 1)
 LOCKDOWN_SRC := common/lockdown.c
 LOCKDOWN_APPLIES := 1
