@@ -79,15 +79,12 @@ budget for now; these are the free/cheap passes to run first, in order.
     to is the `device.product_mismatch` audit event, and that is where this stands.
   - Assigning a cohort by product declares its label account-wide: a label has no product,
     so a whole-account token lists it (limited tokens no longer do).
-  - Recovery on a stub board sends no stub version, so it could never take a release with
-    `min_stub` set. Nothing sets `min_stub` today.
   - One sequential webhook worker over a global queue: a tenant with many endpoints that
     answer just inside the timeout delays every other account's deliveries.
   - A desk key's expiry comes from the request that stores it, so a `manage` token can
     extend one (not un-revoke it).
   - An anonymous client naming an account can push real boards out of that account's
     capped unclaimed list with made-up ids.
-  - Stub: a failed install runs one boot on the RAM copy of an erased record.
   - Round 6 (server): a device pin on an
     id that is learned-bound to another account hides the camera from its owner until it
     registers; a learned binding from an unsigned check-in takes any account string.
@@ -95,15 +92,8 @@ budget for now; these are the free/cheap passes to run first, in order.
     `tools/alif/toolkit/*.py`, and a committed `openmv-ota.local.toml` picks the SDK home
     whose `dfu-util` runs; the SDK archive's `.sha256` comes from the same host as the
     archive.
-  - Round 6 (device): a `.hilcov_uart` file on a volume turns on debug logging.
-  - Round 7 (device, host): the firmware's frozen `_boot.py` runs before `boot.py` with the
-    partition's first ROMFS mounted and on the import path. The installer no longer leaves
-    an unverified one there, but a signed image that is retired or below the rollback floor
-    and ships its own `os.py` still runs that file early; closing it needs an OTA-owned
-    `_boot` prelude. On the WINC the download's receive blocks, so neither the 30-second
-    timeout nor the rate floor counts there (with a watchdog armed, a receive held past 30 s
-    bites it; without one, nothing ends it). `certs/ca.pem` as a link to the system
-    bundle, or `[ota].ca` outside the project, is refused.
+  - Round 7 (host): `certs/ca.pem` as a link to the system bundle, or `[ota].ca` outside the
+    project, is refused.
   - Round 22 (host): a bench board that fails three
     different releases in a row (`corrupt_sha` dispatched alone, again and again) holds the next
     one for 10 minutes; the regression order puts an install after every corrupt leg, and no
@@ -151,16 +141,10 @@ budget for now; these are the free/cheap passes to run first, in order.
   - Round 12 (device), each needs a bench: the H7's stub and firmware read the flash key a
     place at a time, so a place a power cut tore is passed over, which wants a torn key word
     on an H7 Plus off the fleet (program it twice, as key_store's ECC check was reproduced) to
-    show boot.py makes the key in the next place and the stub boots under it; the RT1062 fuse
-    key's plausibility is checked on the words drawn, not on the fuses, before the lock; the
+    show boot.py makes the key in the next place and the stub boots under it; the
     N6 stub now clears the derived key when it locks the engine, which wants a debugger's
     read of an open N6's RAM after boot to show no copy is left (the stack the stub ran on
     included).
-  - Round 9 (device, host): a signed image that ships a module named as a firmware one
-    (`openmv_se`, `logging`) is imported ahead of it. The connect and the TLS handshake block: a
-    peer that drips its handshake holds the installer, and every check-in, for as long as each
-    wait stays under the socket timeout, or until the watchdog's minute where one is armed
-    (nothing in Python can end a blocking handshake, and the WINC cannot do a non-blocking one).
   - Round 7 (server): "is it news" checks are read-then-write, so a burst can audit a few rows
     instead of one; an unsigned check-in naming a registered camera with a sealed release
     pending is one keykeeper call.
