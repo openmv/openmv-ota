@@ -697,6 +697,22 @@ def _record(slot, components, *, stub_version=7, reason=1, raw=None):
     return out + b"\xff" * (4096 - len(out))              # the rest of the record sector
 
 
+def test_recovery_takes_the_stub_version_and_reason_from_the_record():
+    """What boot.py hands recovery as ``cfg.last_stub``, before recovery runs: the parsed
+    record's stub and why it installed (``parse_record``'s [0] and [2]), or None where there is
+    no record (no stub, or one an install erased)."""
+    import inspect
+    src = inspect.getsource(B._main)
+    branch = src[src.index("except OtaReject"):src.index("openmv_recovery.run(cfg)")]
+    assert "cfg.last_stub = ob.record and (ob.record[0], ob.record[2])" in branch
+    ob = B.OtaBoot(*[None] * 9, record=_record(1, [(0x70090000, 200, b"\x11" * 32)],
+                                                stub_version=3, reason=4))
+    assert (ob.record and (ob.record[0], ob.record[2])) == (3, 4)
+    for none in (None, b"\xff" * 4096):
+        ob = B.OtaBoot(*[None] * 9, record=none)
+        assert (ob.record and (ob.record[0], ob.record[2])) is None
+
+
 def test_parse_record_mirrors_the_host_and_ignores_anything_else():
     from openmv_ota.ota import install_record as R
     good = _record(1, [(0x70090000, 200, b"\x11" * 32)])

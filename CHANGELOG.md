@@ -267,6 +267,11 @@ follow [Semantic Versioning](https://semver.org/spec/v2.0.0.html).
 
 ### Fixed
 
+- **A camera in recovery could never take a release that needs a newer stub.** Recovery's
+  check-in sent no stub version, and its install had none to give, so a release with
+  `min_stub` set was neither offered nor taken there. boot.py now hands recovery the stub
+  version (and its reason) from the stub's install record, and recovery sends it as the
+  app's check-in does. A camera whose record is gone still sends none.
 - **An RT1062 said nothing when the key in its fuses did not look random.** The stub tests the
   random words it draws before it burns them, but a fuse takes only 1 bits, so a power cut in
   an earlier burn leaves its bits under them. Before the read lock hides the fuses, the stub
