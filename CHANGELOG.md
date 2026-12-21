@@ -269,6 +269,18 @@ follow [Semantic Versioning](https://semver.org/spec/v2.0.0.html).
   slots in the clear from then on. A place that cannot be read now counts as one never written,
   as the design always had it: boot.py makes the key in the next place, and the stub and
   `flash_crypt` find it there.
+- **An N6 whose stub failed to map its flash back could not reach the flash at all.** After an
+  install the stub switches the flash to octal mode and maps it, and a map that failed after
+  the switch left the flash where the stub's programming commands do not reach it: the stub
+  could neither read it nor run the firmware from it. A failed map now takes the flash back to
+  SPI mode, and the stub tries the map twice more. The N6 stub's reads, writes and erases now
+  also stay inside the flash (an address past its end wrapped round onto the bootloader), and
+  its flash clock's divider rounds up (it rounded down: a kernel clock that was not a multiple
+  of the one asked for would have run the flash above it).
+- **An H7 with a dead QSPI flash took seconds over every read of it.** The H7 Plus's and the
+  Pure Thermal's stub retried the flash's reset on every read and write, each try waiting out
+  a one-second status poll: about four seconds a call, a few calls before it booted from the
+  install record. A flash that fails its reset now fails at once for the rest of the boot.
 - **`flash factory` says why a locked camera may not come back.** A closed chip boots no
   release older than one it has already run, so a factory flash of one leaves it off USB, and
   the flash ended only with "the camera did not come back on USB". On a board whose chip can

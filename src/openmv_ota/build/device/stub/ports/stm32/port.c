@@ -291,7 +291,17 @@ void port_led_blink(uint32_t interval_ms) {
 
 #if defined(STM32N6)
 
+// Inside the XSPI part, without wrapping. The part ignores the address bits above its size,
+// so an offset past its end lands at its start, on the bootloader.
+static bool in_xip(uint32_t addr, uint32_t size) {
+    return addr >= STUB_XIP_BASE && addr - STUB_XIP_BASE <= OMV_BOOT_XSPI_FLASH_SIZE &&
+           size <= OMV_BOOT_XSPI_FLASH_SIZE - (addr - STUB_XIP_BASE);
+}
+
 int port_flash_read(uint32_t addr, uint8_t *buf, uint32_t size) {
+    if (!in_xip(addr, size)) {
+        return -1;
+    }
     if (!prog_mode) {
         memcpy(buf, (const void *) addr, size);     // through the cipher engine, where it is on
         return 0;
@@ -339,7 +349,7 @@ void port_crypt_lock(void) {
 }
 
 int port_flash_read_stored(uint32_t addr, uint8_t *buf, uint32_t size) {
-    if (!prog_mode) {
+    if (!prog_mode || !in_xip(addr, size)) {
         return -1;
     }
     return spi_flash_read(addr - STUB_XIP_BASE, buf, size);
@@ -378,7 +388,16 @@ int port_flash_prog_end(void) {
     if (!prog_mode) {
         return 0;
     }
-    if (spi_flash_memory_map(true) != 0) {
+    // A failed map puts the part back in SPI mode (xspi.c), so it is tried again: the
+    // firmware the stub jumps to runs from the map.
+    int ret = -1;
+    for (int i = 0; i < 3 && ret != 0; i++) {
+        ret = spi_flash_memory_map(true);
+        if (ret != 0) {
+            log_kv("xspi map", ret);
+        }
+    }
+    if (ret != 0) {
         return -1;
     }
     prog_mode = false;
@@ -388,14 +407,14 @@ int port_flash_prog_end(void) {
 }
 
 int port_flash_erase(uint32_t addr) {
-    if (!prog_mode || (addr % STUB_FLASH_BLOCK) != 0) {
+    if (!prog_mode || (addr % STUB_FLASH_BLOCK) != 0 || !in_xip(addr, STUB_FLASH_BLOCK)) {
         return -1;
     }
     return spi_flash_erase_block(addr - STUB_XIP_BASE);
 }
 
 int port_flash_write(uint32_t addr, const uint8_t *buf, uint32_t size) {
-    if (!prog_mode || (addr % 16) != 0 || (size % 16) != 0) {
+    if (!prog_mode || (addr % 16) != 0 || (size % 16) != 0 || !in_xip(addr, size)) {
         return -1;
     }
     #ifdef STUB_CRYPT_START

@@ -318,10 +318,26 @@ static int chip_reset(void) {
     return (poll_status(SR_WIP, 0, QSPI_CMD_TIMEOUT) == 0) ? 0 : 5;
 }
 
+static int qspi_flash_init_once(void);
+
+// A part that failed init stays failed for this boot. The init already retried its reset
+// with backoff, and each try waits out the status poll's second on a part that never goes
+// idle: a dead part cost every later read and write of the boot about four seconds, and the
+// stub reads each slot's status and trailer before it falls back to the record.
 int qspi_flash_init(void) {
+    static bool failed = false;
     if (inited) {
         return 0;
     }
+    if (failed) {
+        return -1;
+    }
+    int ret = qspi_flash_init_once();
+    failed = ret != 0;
+    return ret;
+}
+
+static int qspi_flash_init_once(void) {
     inherited_qspisel = __HAL_RCC_GET_QSPI_SOURCE();
     snapshot_inherited();
     kernel_clock_release();
