@@ -267,6 +267,12 @@ follow [Semantic Versioning](https://semver.org/spec/v2.0.0.html).
 
 ### Fixed
 
+- **An RT1062 said nothing when the key in its fuses did not look random.** The stub tests the
+  random words it draws before it burns them, but a fuse takes only 1 bits, so a power cut in
+  an earlier burn leaves its bits under them. Before the read lock hides the fuses, the stub
+  now tests the key they hold too; one that fails is still the camera's key (a fuse is
+  forever), and the stub says so in its log and as the boot journal's new event,
+  `fuse-key-suspect` (bit 11).
 - **An H7 camera whose flash key was cut off while it was made never got one.** On the H7 Plus
   and the Pure Thermal a power cut while boot.py wrote the key tore a flash word, which fails
   its ECC. The stub and the firmware read all four places of the key area in one call, so that

@@ -104,3 +104,26 @@ def test_random_words_are_a_key(run):
     # the edges of the count: 32 and 96 ones pass, 31 and 97 do not
     assert run(["P 000000ff 0000ff00 00ff0000 ff000000", "P 0000007f 0000ff00 00ff0000 ff000000",
                 "P ffffff00 ffff00ff ff00ffff 00ffffff", "P ffffff80 ffff00ff ff00ffff 00ffffff"]) == [1, 0, 1, 0]
+
+
+def _body(src, signature):
+    start = src.index(signature)
+    return src[start:src.index("\n}\n", start)]
+
+
+def test_the_key_the_fuses_hold_is_checked_before_the_read_lock_hides_it():
+    """A fuse takes only 1 bits, so after a cut burn the key is the drawn words OR what the cut
+    left: the test the drawn words passed is run again on what the fuses read back, while the
+    read lock still lets software see them, and on both ways in (the words just burnt, or a cut
+    between the locks). A key that fails it is said in the log and the journal, and used."""
+    src = (_PORT / "fuse_key.c").read_text()
+    ready = _body(src, "int fuse_key_ready(void) {")
+    assert ready.index("check_burnt_key();") < ready.index("burn_lock(FUSE_READ_LOCK)")
+    assert ready.index("burn_lock(FUSE_WRITE_LOCK)") < ready.index("check_burnt_key();")
+    check = _body(src, "static void check_burnt_key(void) {")
+    for shadow in ("SW_GP20", "SW_GP21", "SW_GP22", "SW_GP23"):
+        assert "OCOTP->" + shadow in check
+    assert "fuse_key_plausible(words)" in check
+    assert "journal_event(EVENT_FUSE_KEY_SUSPECT)" in check
+    assert "return" not in check                     # it reports; the key is used all the same
+    assert check.index("memset(words, 0") > check.index("fuse_key_plausible(words)")

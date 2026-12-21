@@ -28,6 +28,7 @@
 #include "fsl_trng.h"
 #include "system_MIMXRT1062.h"
 #include "fuse_key.h"
+#include "journal.h"
 
 #ifdef STUB_CRYPT_START
 
@@ -159,6 +160,20 @@ static int burn_words(void) {
     return rc;
 }
 
+// The key the fuses hold, while the read lock still lets software see it. The words drawn were
+// checked, but a fuse takes only 1 bits, so a power cut in an earlier burn leaves its bits under
+// the ones drawn now. What is there is the camera's key whatever it looks like (a fuse is
+// forever, and a camera with none runs its flash in the clear): a key that does not look random
+// is used, and said, once, in the log and the boot journal.
+static void check_burnt_key(void) {
+    uint32_t words[4] = { OCOTP->SW_GP20, OCOTP->SW_GP21, OCOTP->SW_GP22, OCOTP->SW_GP23 };
+    if (!fuse_key_plausible(words)) {
+        log_line("fuse key: the burnt key does not look random");
+        journal_event(EVENT_FUSE_KEY_SUSPECT);
+    }
+    memset(words, 0, sizeof(words));
+}
+
 #ifdef STUB_FUSE_KEY_SELFTEST
 // A bench build (EXTRA_CFLAGS=-DSTUB_FUSE_KEY_SELFTEST), for a chip whose key is already
 // burnt: run everything the first boot runs short of programming a fuse -- two draws from
@@ -195,6 +210,7 @@ int fuse_key_ready(void) {
         log_line("fuse key: failed");
         return -1;
     }
+    check_burnt_key();
     if (burn_lock(FUSE_READ_LOCK) != 0 || fuse_key_next(OCOTP->LOCK) != FUSE_KEY_DONE) {
         log_line("fuse key: failed");
         return -1;

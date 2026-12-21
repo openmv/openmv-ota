@@ -373,12 +373,13 @@ Causes: 0 ok, 1 read, 2 magic (an empty slot), 3 crc, 4 framing, 5 version, 6 si
 7 board, 8 components, 9 comp-bounds, 10 comp-window, 11 comp-overlap, 12 cert,
 13 cert-alg, 14 cert-sig, 15 root, 16 sig, 17 epoch, 18 min-stub, 19 rollback, 20 status,
 21 trial-failed, 22 body, 23 convert, 24 erased, 25 attempt-mark, 26 blob, 27 install,
-28 install-verify.
+28 install-verify, 29 lock-floor.
 
 Event bits: 0 area-encrypted, 1 slot-converted, 2 clear-slot-erased, 3 area-scrubbed,
 4 flash-reset-retry, 5 stray-fault (reserved: no stub sets it), 6 scrub-failed,
 7 map-restore-failed, 8 journal-restarted, 9 journal-full, 10 unsigned-refused (secure boot:
-no verified slot, so the installed firmware was not booted).
+no verified slot, so the installed firmware was not booted), 11 fuse-key-suspect (the RT1062's
+key, as burnt into its fuses, does not look random; the camera uses it all the same).
 
 - **The numbers are permanent.** A reason, a cause or an event bit is given once and never
   moved or reused; a new one takes the next free number. Nothing is keyed on the stub's

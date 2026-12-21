@@ -96,6 +96,7 @@ EVENTS = {
     8: "journal-restarted",    # the sequence number was lost; this entry is new whatever it says
     9: "journal-full",         # the last entry that fitted: later boots were not recorded
     10: "unsigned-refused",    # secure boot: no verified slot, so the installed firmware was not booted
+    11: "fuse-key-suspect",    # the RT1062's key, as burnt into its fuses, does not look random
 }
 
 
