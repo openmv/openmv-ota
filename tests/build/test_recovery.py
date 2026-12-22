@@ -217,7 +217,19 @@ def test_checkin_request_is_the_runtime_post_from_the_firmware_constants():
     assert "Content-Length: %d" % len(body) in lines
     assert json.loads(body) == {
         "device_id": "ABC123", "product_id": 42, "account_id": "acct_x", "board": "OPENMV4",
-        "payload_version": 0, "orders_by_seq": False, "fallback_reason": "recovery"}
+        "payload_version": 0, "orders_by_seq": False, "fallback_reason": "recovery", "stub": None}
+
+
+def test_checkin_request_names_the_stub_the_record_holds():
+    """Recovery follows no slot, but the stub boot.py found in its install record still bounds
+    the releases the camera can take: a release with ``min_stub`` is offered only on it."""
+    import json
+
+    class Cfg(_Cfg):
+        last_stub = (3, 4)
+
+    sent = json.loads(_split(rec.checkin_request(Cfg, "h", 443, "X", "stm32", UID))[1])
+    assert sent["stub"] == {"version": 3, "reason": 4}
 
 
 def test_checkin_request_names_a_non_default_port_and_orders_a_stock_lineage_by_seq():

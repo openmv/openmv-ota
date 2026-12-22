@@ -152,3 +152,38 @@ def test_releasing_the_repl_is_a_no_op_where_there_is_nothing_to_release(monkeyp
     monkeypatch.delitem(sys.modules, "pyb", raising=False)
     monkeypatch.setattr(sys, "path", [p for p in sys.path])
     _mod._release_repl(1)                       # no pyb at all (mimxrt/alif): must not raise
+
+
+def _volumes_searched(monkeypatch, closed):
+    """The paths the default lookup opens, in order (none of them exists on the host)."""
+    seen = []
+
+    def fake_open(path, *a, **k):
+        seen.append(path)
+        raise OSError(2, path)
+    monkeypatch.setattr(_mod, "open", fake_open, raising=False)
+    assert _mod._bench_uart(closed=closed) is None
+    return seen
+
+
+def test_an_open_camera_searches_every_volume_for_the_bench_file(monkeypatch):
+    assert _volumes_searched(monkeypatch, False) == [v + "/.hilcov_uart" for v in _mod._BENCH_VOLUMES]
+
+
+def test_a_locked_camera_takes_the_bench_file_only_from_its_signed_image(monkeypatch):
+    """Whoever holds a locked camera can write its card or its USB drive; a file there must not
+    turn the DEBUG log on out a UART. The signed image is the one place the bench can still put it."""
+    assert _volumes_searched(monkeypatch, True) == ["/rom/.hilcov_uart"]
+
+
+def test_the_lookup_asks_the_firmwares_lockdown_module_whether_the_camera_is_locked(monkeypatch):
+    """Unasked, the lookup takes the answer from the firmware's ``lockdown`` module; a firmware
+    without one has no lockdown, so every volume is searched."""
+    import sys
+    import types
+    monkeypatch.delitem(sys.modules, "lockdown", raising=False)
+    assert _volumes_searched(monkeypatch, None) == [v + "/.hilcov_uart" for v in _mod._BENCH_VOLUMES]
+    for locked, want in ((True, ["/rom/.hilcov_uart"]),
+                         (False, [v + "/.hilcov_uart" for v in _mod._BENCH_VOLUMES])):
+        monkeypatch.setitem(sys.modules, "lockdown", types.SimpleNamespace(closed=lambda locked=locked: locked))
+        assert _volumes_searched(monkeypatch, None) == want

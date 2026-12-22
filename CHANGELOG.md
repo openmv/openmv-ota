@@ -8,6 +8,11 @@ follow [Semantic Versioning](https://semver.org/spec/v2.0.0.html).
 
 ### Security
 
+- **A file on a locked camera's SD card or USB drive turned its log on.** A `.hilcov_uart` file
+  there (the test bench's switch) sent every log line, at debug level, out the UART it named,
+  which the app may use for something else. A locked camera now takes that file only from its
+  signed image; the firmware tells its Python it is locked through a new built-in module,
+  `lockdown` (`lockdown.closed()`), on the boards whose firmware links the lockdown.
 - **A locked RT1062's lock floor could be erased through its flash configuration block.** Its
   bootloader still took a host's write of the flash's first sector, the FlexSPI configuration
   block, whose lookup table the stub erases and programs the flash with (and whose sequences the
@@ -262,6 +267,17 @@ follow [Semantic Versioning](https://semver.org/spec/v2.0.0.html).
 
 ### Fixed
 
+- **A camera in recovery could never take a release that needs a newer stub.** Recovery's
+  check-in sent no stub version, and its install had none to give, so a release with
+  `min_stub` set was neither offered nor taken there. boot.py now hands recovery the stub
+  version (and its reason) from the stub's install record, and recovery sends it as the
+  app's check-in does. A camera whose record is gone still sends none.
+- **An RT1062 said nothing when the key in its fuses did not look random.** The stub tests the
+  random words it draws before it burns them, but a fuse takes only 1 bits, so a power cut in
+  an earlier burn leaves its bits under them. Before the read lock hides the fuses, the stub
+  now tests the key they hold too; one that fails is still the camera's key (a fuse is
+  forever), and the stub says so in its log and as the boot journal's new event,
+  `fuse-key-suspect` (bit 11).
 - **An H7 camera whose flash key was cut off while it was made never got one.** On the H7 Plus
   and the Pure Thermal a power cut while boot.py wrote the key tore a flash word, which fails
   its ECC. The stub and the firmware read all four places of the key area in one call, so that

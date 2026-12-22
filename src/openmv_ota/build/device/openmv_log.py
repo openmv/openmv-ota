@@ -120,7 +120,7 @@ _BENCH_VOLUMES = ("/sdcard", "/flash",   # SD first: when a card is present it i
 #                                          the file can never be delivered any other way.
 
 
-def _bench_uart(paths=None):
+def _bench_uart(paths=None, closed=None):
     """A HIL bench opt-in: this file (bench-written) names a UART to stream the log to --
     the P4/P5 side-channel -- so the harness can watch boot/install/confirm (and the
     HILCOV coverage markers) across every reboot, without the USB REPL (opening which
@@ -130,9 +130,20 @@ def _bench_uart(paths=None):
     USB-MSC and **what MSC exposes varies by board**: with an SD card inserted it is the card
     (mounted /sdcard), without one it is internal flash (/flash). A single hardcoded path would
     silently find nothing on an SD-equipped board -- no coverage UART, so every marker vanishes and
-    the run looks like a dead board rather than a misplaced file."""
+    the run looks like a dead board rather than a misplaced file.
+
+    A LOCKED camera (``closed``, else the lockdown's own answer: ``lockdown.closed()``, the
+    chip's fuses) looks only in its signed image (/rom). Whoever holds a camera can write a card
+    or the USB drive, and the file turns the log on at DEBUG, out a UART the app may be using for
+    something else. A firmware without the module has no lockdown, and nothing on it is locked."""
     if paths is None:
-        paths = [v + "/.hilcov_uart" for v in _BENCH_VOLUMES]
+        if closed is None:
+            try:
+                import lockdown             # the firmware's own (lockdown_mod.c), not a file
+                closed = lockdown.closed()
+            except ImportError:
+                closed = False
+        paths = [v + "/.hilcov_uart" for v in (("/rom",) if closed else _BENCH_VOLUMES)]
     elif isinstance(paths, str):
         paths = [paths]                     # a single path stays valid; iterating a str would
         #                                     walk it CHARACTER by character and open("/") instead

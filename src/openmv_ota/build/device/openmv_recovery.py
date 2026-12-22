@@ -116,7 +116,9 @@ _ANSWER_COST = 12 * 1024  # the heap it may take parsed (openmv_ota._ANSWER_COST
 def checkin_request(cfg, host, port, board_id, platform, uid, sign=None):
     """The check-in POST, head and body, from the firmware's own constants. There is no image,
     so nothing is installed: payload version 0 (any release is newer), no slots, and
-    ``fallback_reason`` says why, which puts a recovering camera on the fleet view.
+    ``fallback_reason`` says why, which puts a recovering camera on the fleet view. ``stub`` is
+    the boot stub boot.py found in its install record (``cfg.last_stub``), as the runtime's
+    check-in sends it: a release that needs a newer stub (``min_stub``) is offered only on it.
 
     ``sign(body)`` gives the body's ``X-OMV-Signature`` value, or None. Only a signed check-in is
     the camera itself to the server (a fleet row -- the recovery on the fleet view); an unsigned
@@ -131,7 +133,9 @@ def checkin_request(cfg, host, port, board_id, platform, uid, sign=None):
     if not board_id and platform == "alif" and uid and len(uid) <= 12:
         board_id = (bytes(uid) + bytes(12 - len(uid))).hex().upper()
     pid = getattr(cfg, "PRODUCT_ID", 0)
-    body = json.dumps({"device_id": board_id or "", "product_id": pid,
+    last = getattr(cfg, "last_stub", None)
+    body = json.dumps({"stub": {"version": int(last[0]), "reason": int(last[1])} if last else None,
+                       "device_id": board_id or "", "product_id": pid,
                        "account_id": getattr(cfg, "ACCOUNT_ID", ""),
                        "board": getattr(cfg, "BOARD", None), "payload_version": 0,
                        "orders_by_seq": pid == 0, "fallback_reason": "recovery"}).encode()

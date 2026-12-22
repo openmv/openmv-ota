@@ -977,6 +977,9 @@ def _main(cfg):  # pragma: no cover  (hardware / QEMU only)
             import openmv_recovery  # hil-residual: frozen module, present in every OTA firmware; the ImportError arm below is for a build without it
         except ImportError:  # hil-residual: firmware built without the recovery modules
             raise e from None  # hil-residual: bare re-raise; boot.no_slot above is the witness
+        # Recovery follows no slot, but the stub's version still bounds the releases it may
+        # take (`min_stub`): without it, none that sets one.
+        cfg.last_stub = ob.record and (ob.record[0], ob.record[2])  # hil-residual: the no_slot scenario's path, as the import above
         openmv_recovery.run(cfg)  # hil-residual: recovery never returns (installs + reboots, or retries forever)
         raise  # hil-residual: unreachable unless recovery declined (no SERVER_URL stamped)
     if ob.stub is not None:  # hil-residual: boards with a boot stub only

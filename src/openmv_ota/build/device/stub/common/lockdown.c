@@ -56,6 +56,11 @@ static inline bool omv_lockdown_active(void) {
 #endif
 }
 
+// For the firmware's `lockdown` module (lockdown_mod.c), so Python asks the same question.
+bool omv_ota_lockdown_closed(void) {
+    return omv_lockdown_active();
+}
+
 static void omv_lockdown_reset(void) {
 #if defined(OMV_BOARD_RESET)
     OMV_BOARD_RESET();

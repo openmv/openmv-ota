@@ -459,7 +459,10 @@ ciphertext.
   write lock (LOCK bit 21) and then the read lock (bit 23). Fuses only go from 0 to 1, so
   the order is the design: a power cut in the words leaves SW_GP2 unlocked with some bits
   set, and the next boot burns fresh random words on top and carries on; a cut between the
-  locks leaves the words final and the next boot burns the read lock. Until both locks are
+  locks leaves the words final and the next boot burns the read lock. Before the read lock
+  it holds the words the fuses now have (the bits of a cut burn under the ones drawn) to the
+  same test: a key that fails it is still the camera's key, since a fuse is forever, and the
+  stub says so once, in its log and as the journal's `fuse-key-suspect` event. Until both locks are
   in, the stub has no key and boots nothing. The programming sequence and its timing are
   NXP's (`fsl_ocotp.c`), worked out for the clock the stub runs on; no other fuse is written.
 - **What the fuses did on the bench** (the fleet's board, an open chip, 2026-11-16; burnt by
