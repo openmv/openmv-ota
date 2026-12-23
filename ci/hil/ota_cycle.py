@@ -2423,18 +2423,40 @@ def flash_golden_in_bootloader(board):
         flash_golden(board)
 
 
+def _vendor_device(dev, project):
+    """Refresh the project's device/ modules from the checkout: the ones `project new` gives a
+    project (the log and the watchdog), and no others.
+
+    Every other module the firmware freezes is the tool's own, and the build takes it from the
+    package (this checkout) at opt=3, with no line numbers. A copy of one in device/ is frozen
+    as the project's code instead, line numbers and all: the fleet once copied every module
+    there, and its firmware carried ~720 bytes of recovery, the settings parser and the clock
+    that no customer's does. The OpenMV Cam H7, with ~700 bytes spare in a customer's
+    firmware, overflowed in the fleet's (2026-12-22). Copies earlier runs left are removed."""
+    from openmv_ota.project.project import _DEVICE_MODULES
+    out = os.path.join(project, "device")
+    os.makedirs(out, exist_ok=True)
+    for name in sorted(os.listdir(dev)):
+        if name.endswith(".py") and name not in _DEVICE_MODULES \
+                and os.path.exists(os.path.join(out, name)):
+            log("prepare: device/%s is the tool's, not the project's: removed" % name)
+            os.remove(os.path.join(out, name))
+    for name in _DEVICE_MODULES:
+        shutil.copyfile(os.path.join(dev, name), os.path.join(out, name))
+
+
 def prepare(board, checkout, network, app="confirm"):
     log("prepare: refresh vendored runtime + bench app")
     # The venv already has this checkout editable-installed (ci/hil/provision.sh); no pip here.
     dev = checkout + "/src/openmv_ota/build/device"
     # The project VENDORS its own copies -- the build reads those, not the package: the
-    # romfs app lib (openmv_ota/openmv_cloud) AND the frozen survival modules in device/
-    # (openmv_log/openmv_wdt/openmv_rtc). Refresh both so the run tests the checkout.
+    # romfs app lib (openmv_ota/openmv_cloud) AND the frozen device modules it owns
+    # (openmv_log/openmv_wdt). Refresh both so the run tests the checkout.
     sh("cp -rf %s/openmv_ota/. %s/app/lib/openmv_ota/" % (dev, CFG["project"]))
     sh("cp -rf %s/openmv_cloud/. %s/app/lib/openmv_cloud/ 2>/dev/null || true" % (dev, CFG["project"]))
     sh("mkdir -p %s/app/lib/openmv_backup && cp -rf %s/openmv_backup/. %s/app/lib/openmv_backup/"
        % (CFG["project"], dev, CFG["project"]))
-    sh("mkdir -p %s/device && cp -f %s/*.py %s/device/" % (CFG["project"], dev, CFG["project"]))
+    _vendor_device(dev, CFG["project"])
     _enable_stub_uart(CFG["project"], board)     # a boot-stub board logs its stub on the marker UART
     if app in ("wdt", "wdt_bite", "wdt_recover"):
         # Turn the opt-in watchdog ON for this run: flip ENABLED in the project's frozen copy so the
@@ -4672,7 +4694,7 @@ def file_prepare(board, checkout):
     sh("cp -rf %s/openmv_cloud/. %s/app/lib/openmv_cloud/ 2>/dev/null || true" % (dev, CFG["project"]))
     sh("mkdir -p %s/app/lib/openmv_backup && cp -rf %s/openmv_backup/. %s/app/lib/openmv_backup/"
        % (CFG["project"], dev, CFG["project"]))
-    sh("mkdir -p %s/device && cp -f %s/*.py %s/device/" % (CFG["project"], dev, CFG["project"]))
+    _vendor_device(dev, CFG["project"])
     # ENABLED=True with UART=None -> the log goes to sys.stdout (the USB REPL), so the install's
     # own account ("install: installed + armed", "install: reject bad signature") arrives inside
     # the mpremote exec output this cycle scores. Fail LOUD if the sed didn't take, exactly like
