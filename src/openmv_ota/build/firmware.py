@@ -1204,13 +1204,22 @@ def _project_bytes(p, rel: str, what: str) -> bytes:
     return resolved.read_bytes()
 
 
+_PEM_CERT = re.compile(rb"-----BEGIN CERTIFICATE-----\r?\n.*?-----END CERTIFICATE-----", re.S)
+
+
 def _pem_bundle(p, rel: str, what: str) -> bytes:
-    """A project file that is a PEM certificate bundle, read (see :func:`_project_bytes`)."""
-    pem = _project_bytes(p, rel, what)
-    if b"-----BEGIN CERTIFICATE-----" not in pem:
+    """A project file that is a PEM certificate bundle, read (see :func:`_project_bytes`): its
+    certificates, and nothing around them.
+
+    mbedtls reads a bundle's ``BEGIN CERTIFICATE`` blocks and passes over the rest, so a
+    bundle's text (its header, each root's name and fingerprint) would be frozen into the
+    firmware for nothing: 1.9 KB of the hosted cloud's roots, which the OpenMV Cam H7 Plus's
+    OTA firmware overflowed by 796 bytes with (2026-12-29), and ~58 KB of the public bundle."""
+    certs = _PEM_CERT.findall(_project_bytes(p, rel, what))
+    if not certs:
         raise BuildError("%s (%r) does not look like a PEM certificate bundle" % (what, rel),
                          exit_code=1)
-    return pem
+    return b"\n".join(certs) + b"\n"
 
 
 def _recovery_ca(p, t) -> bytes:

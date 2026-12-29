@@ -267,6 +267,12 @@ follow [Semantic Versioning](https://semver.org/spec/v2.0.0.html).
 
 ### Fixed
 
+- **The OpenMV Cam H7 Plus's OTA firmware did not fit on openmv master.** It overflowed its
+  flash by 796 bytes with the hosted cloud's roots (the Getting started flow). The firmware
+  froze a CA bundle's file as it was, and mbedtls reads only its certificates: the bundle's
+  header and each root's name and fingerprint went in for nothing. `build firmware` now freezes
+  the certificates alone, 1.9 KB less with the hosted cloud's roots and about 58 KB less with
+  the public bundle (the N6, AE3 and RT1062). What the camera trusts is unchanged.
 - **A camera in recovery could never take a release that needs a newer stub.** Recovery's
   check-in sent no stub version, and its install had none to give, so a release with
   `min_stub` set was neither offered nor taken there. boot.py now hands recovery the stub
