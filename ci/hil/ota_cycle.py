@@ -943,7 +943,8 @@ SCENARIOS["watchdog"] = dict(
     # the boot after it ({net_kept}). That write, made in the check-in, bit the N6 every boot.
     # The keeping (`wifi: kept`) is the golden's provisioning boot, before the scored window
     # opens; the window's first boot writes it (`boot.net_saved`), and boot writes only what was
-    # kept, so that one marker witnesses both. Measured: #195's AE3 leg kept at 21:53:57, in
+    # kept, so that one marker witnesses both. (The golden verify's reset can make that boot come
+    # before the window: net_saved_before_window.) Measured: #195's AE3 leg kept at 21:53:57, in
     # setup, and was failed for `wifi.kept` missing from the window.
     expect=SCENARIOS["delta"]["expect"] + ["wdt.armed", "{net_kept}"],
     forbid=SCENARIOS["delta"]["forbid"] + ["app.wdt_reset"],
@@ -1616,6 +1617,23 @@ def link_retries_only(cap):
     tries = [line for line in (cap.raw if cap is not None else []) if _ATTEMPT in line]
     return bool(tries) and all(
         len(_LINK_ATTEMPT.findall(line)) == line.count(_ATTEMPT) for line in tries)
+
+
+_NET_KEPT = "wifi: kept the network for recovery"
+_NET_SAVED = "boot: saved the network for recovery"
+
+
+def net_saved_before_window(cap):
+    """True when a boot before the scored window wrote the network the provisioning boot kept.
+
+    `boot.net_saved` witnesses that a boot writes what an armed app kept, and the window's first
+    boot is usually that boot. But the golden verify can reset the camera first: on the Portenta
+    H7 its reset read as a watchdog bite, that boot did the write, and the window, with nothing
+    left to write, failed the `watchdog` leg (#253's fleet run). A write after the keep is the
+    same witness wherever it lands."""
+    setup = cap.setup if cap is not None else []
+    kept = [i for i, line in enumerate(setup) if _NET_KEPT in line]
+    return bool(kept) and any(_NET_SAVED in line for line in setup[kept[-1] + 1:])
 
 
 def _log_contention(cap):
@@ -5297,6 +5315,10 @@ def main():
                 "harness's own reset (a stale WRSR on mimxrt), so it is not scored")
         missing = sorted(expect - marks)
         forbidden = sorted(forbid & marks)
+        if "boot.net_saved" in missing and net_saved_before_window(cap):
+            missing.remove("boot.net_saved")
+            log("note: a boot before the window (the golden verify's reset) wrote the network the "
+                "provisioning boot kept -- the write boot.net_saved witnesses, so it is scored")
         if "install.retry" in forbidden and link_retries_only(cap):
             forbidden.remove("install.retry")
             log("note: the install was retried because the link dropped, not because of the image "
