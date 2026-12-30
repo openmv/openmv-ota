@@ -6,6 +6,8 @@ follow [Semantic Versioning](https://semver.org/spec/v2.0.0.html).
 
 ## [Unreleased]
 
+## [1.0.15] - 2026-12-29
+
 ### Security
 
 - **A file on a locked camera's SD card or USB drive turned its log on.** A `.hilcov_uart` file
