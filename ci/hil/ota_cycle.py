@@ -943,7 +943,8 @@ SCENARIOS["watchdog"] = dict(
     # the boot after it ({net_kept}). That write, made in the check-in, bit the N6 every boot.
     # The keeping (`wifi: kept`) is the golden's provisioning boot, before the scored window
     # opens; the window's first boot writes it (`boot.net_saved`), and boot writes only what was
-    # kept, so that one marker witnesses both. Measured: #195's AE3 leg kept at 21:53:57, in
+    # kept, so that one marker witnesses both. (The golden verify's reset can make that boot come
+    # before the window: net_saved_before_window.) Measured: #195's AE3 leg kept at 21:53:57, in
     # setup, and was failed for `wifi.kept` missing from the window.
     expect=SCENARIOS["delta"]["expect"] + ["wdt.armed", "{net_kept}"],
     forbid=SCENARIOS["delta"]["forbid"] + ["app.wdt_reset"],
@@ -1616,6 +1617,23 @@ def link_retries_only(cap):
     tries = [line for line in (cap.raw if cap is not None else []) if _ATTEMPT in line]
     return bool(tries) and all(
         len(_LINK_ATTEMPT.findall(line)) == line.count(_ATTEMPT) for line in tries)
+
+
+_NET_KEPT = "wifi: kept the network for recovery"
+_NET_SAVED = "boot: saved the network for recovery"
+
+
+def net_saved_before_window(cap):
+    """True when a boot before the scored window wrote the network the provisioning boot kept.
+
+    `boot.net_saved` witnesses that a boot writes what an armed app kept, and the window's first
+    boot is usually that boot. But the golden verify can reset the camera first: on the Portenta
+    H7 its reset read as a watchdog bite, that boot did the write, and the window, with nothing
+    left to write, failed the `watchdog` leg (#253's fleet run). A write after the keep is the
+    same witness wherever it lands."""
+    setup = cap.setup if cap is not None else []
+    kept = [i for i, line in enumerate(setup) if _NET_KEPT in line]
+    return bool(kept) and any(_NET_SAVED in line for line in setup[kept[-1] + 1:])
 
 
 def _log_contention(cap):
@@ -2423,18 +2441,40 @@ def flash_golden_in_bootloader(board):
         flash_golden(board)
 
 
+def _vendor_device(dev, project):
+    """Refresh the project's device/ modules from the checkout: the ones `project new` gives a
+    project (the log and the watchdog), and no others.
+
+    Every other module the firmware freezes is the tool's own, and the build takes it from the
+    package (this checkout) at opt=3, with no line numbers. A copy of one in device/ is frozen
+    as the project's code instead, line numbers and all: the fleet once copied every module
+    there, and its firmware carried ~720 bytes of recovery, the settings parser and the clock
+    that no customer's does. The OpenMV Cam H7, with ~700 bytes spare in a customer's
+    firmware, overflowed in the fleet's (2026-12-22). Copies earlier runs left are removed."""
+    from openmv_ota.project.project import _DEVICE_MODULES
+    out = os.path.join(project, "device")
+    os.makedirs(out, exist_ok=True)
+    for name in sorted(os.listdir(dev)):
+        if name.endswith(".py") and name not in _DEVICE_MODULES \
+                and os.path.exists(os.path.join(out, name)):
+            log("prepare: device/%s is the tool's, not the project's: removed" % name)
+            os.remove(os.path.join(out, name))
+    for name in _DEVICE_MODULES:
+        shutil.copyfile(os.path.join(dev, name), os.path.join(out, name))
+
+
 def prepare(board, checkout, network, app="confirm"):
     log("prepare: refresh vendored runtime + bench app")
     # The venv already has this checkout editable-installed (ci/hil/provision.sh); no pip here.
     dev = checkout + "/src/openmv_ota/build/device"
     # The project VENDORS its own copies -- the build reads those, not the package: the
-    # romfs app lib (openmv_ota/openmv_cloud) AND the frozen survival modules in device/
-    # (openmv_log/openmv_wdt/openmv_rtc). Refresh both so the run tests the checkout.
+    # romfs app lib (openmv_ota/openmv_cloud) AND the frozen device modules it owns
+    # (openmv_log/openmv_wdt). Refresh both so the run tests the checkout.
     sh("cp -rf %s/openmv_ota/. %s/app/lib/openmv_ota/" % (dev, CFG["project"]))
     sh("cp -rf %s/openmv_cloud/. %s/app/lib/openmv_cloud/ 2>/dev/null || true" % (dev, CFG["project"]))
     sh("mkdir -p %s/app/lib/openmv_backup && cp -rf %s/openmv_backup/. %s/app/lib/openmv_backup/"
        % (CFG["project"], dev, CFG["project"]))
-    sh("mkdir -p %s/device && cp -f %s/*.py %s/device/" % (CFG["project"], dev, CFG["project"]))
+    _vendor_device(dev, CFG["project"])
     _enable_stub_uart(CFG["project"], board)     # a boot-stub board logs its stub on the marker UART
     if app in ("wdt", "wdt_bite", "wdt_recover"):
         # Turn the opt-in watchdog ON for this run: flip ENABLED in the project's frozen copy so the
@@ -4672,7 +4712,7 @@ def file_prepare(board, checkout):
     sh("cp -rf %s/openmv_cloud/. %s/app/lib/openmv_cloud/ 2>/dev/null || true" % (dev, CFG["project"]))
     sh("mkdir -p %s/app/lib/openmv_backup && cp -rf %s/openmv_backup/. %s/app/lib/openmv_backup/"
        % (CFG["project"], dev, CFG["project"]))
-    sh("mkdir -p %s/device && cp -f %s/*.py %s/device/" % (CFG["project"], dev, CFG["project"]))
+    _vendor_device(dev, CFG["project"])
     # ENABLED=True with UART=None -> the log goes to sys.stdout (the USB REPL), so the install's
     # own account ("install: installed + armed", "install: reject bad signature") arrives inside
     # the mpremote exec output this cycle scores. Fail LOUD if the sed didn't take, exactly like
@@ -5275,6 +5315,10 @@ def main():
                 "harness's own reset (a stale WRSR on mimxrt), so it is not scored")
         missing = sorted(expect - marks)
         forbidden = sorted(forbid & marks)
+        if "boot.net_saved" in missing and net_saved_before_window(cap):
+            missing.remove("boot.net_saved")
+            log("note: a boot before the window (the golden verify's reset) wrote the network the "
+                "provisioning boot kept -- the write boot.net_saved witnesses, so it is scored")
         if "install.retry" in forbidden and link_retries_only(cap):
             forbidden.remove("install.retry")
             log("note: the install was retried because the link dropped, not because of the image "

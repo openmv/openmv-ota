@@ -826,7 +826,7 @@ def test_recovery_ca_empty_freezes_the_project_bundle_on_a_board_with_room(tmp_p
 
     certs = tmp_path / "certs"
     certs.mkdir()
-    (certs / "ca.pem").write_bytes(b"-----BEGIN CERTIFICATE-----\nbundle\n")
+    (certs / "ca.pem").write_bytes(b"-----BEGIN CERTIFICATE-----\nbundle\n-----END CERTIFICATE-----\n")
     big = _FakeTarget(recovery_ca_bundle=True)
     assert _recovery_ca(_FakeProj(tmp_path), big).startswith(b"-----BEGIN")
     assert _recovery_ca(_FakeProj(tmp_path, ca="   "), big).startswith(b"-----BEGIN")
@@ -859,9 +859,36 @@ def test_recovery_ca_is_read_at_BUILD_time_not_looked_up_on_device(tmp_path):
     from openmv_ota.build.firmware import _recovery_ca
 
     (tmp_path / "certs").mkdir()
-    (tmp_path / "certs" / "root.pem").write_bytes(b"-----BEGIN CERTIFICATE-----\nxx\n")
+    (tmp_path / "certs" / "root.pem").write_bytes(b"-----BEGIN CERTIFICATE-----\nxx\n-----END CERTIFICATE-----\n")
     got = _recovery_ca(_FakeProj(tmp_path, ca="certs/root.pem"), _FakeTarget())
     assert got.startswith(b"-----BEGIN")
+
+
+def test_the_firmware_freezes_a_bundles_certificates_and_not_its_text(tmp_path):
+    """mbedtls reads only the BEGIN CERTIFICATE blocks, so the text around them is not frozen:
+    the hosted cloud's roots carry 1.9 KB of names and fingerprints, and the OpenMV Cam H7 Plus
+    overflowed by 796 bytes with them (2026-12-29). The certificates go in as written, and a
+    file whose certificate never ends is no bundle."""
+    from openmv_ota.build.errors import BuildError
+    from openmv_ota.build.firmware import CLOUD_ROOTS, _recovery_ca
+
+    (tmp_path / "certs").mkdir()
+    pem = tmp_path / "certs" / "root.pem"
+    a = b"-----BEGIN CERTIFICATE-----\r\nMIIa\r\nAQAB\r\n-----END CERTIFICATE-----"
+    b = b"-----BEGIN CERTIFICATE-----\nMIIb\n-----END CERTIFICATE-----"
+    pem.write_bytes(b"# Anchors for the hosted OpenMV Cloud\n\n# CN=A\n# sha256 00\n" + a
+                    + b"\n\n# CN=B\nGTS Root R1\n===========\n" + b + b"\ntrailing text\n")
+    proj = _FakeProj(tmp_path, ca="certs/root.pem")
+    assert _recovery_ca(proj, _FakeTarget()) == a + b"\n" + b + b"\n"
+
+    pem.write_bytes(CLOUD_ROOTS.read_bytes())
+    got = _recovery_ca(proj, _FakeTarget())
+    assert got.count(b"-----BEGIN CERTIFICATE-----") == 11 and b"#" not in got
+    assert len(CLOUD_ROOTS.read_bytes()) - len(got) > 1900
+
+    pem.write_bytes(b"-----BEGIN CERTIFICATE-----\nMIIa\n")
+    with pytest.raises(BuildError, match="does not look like a PEM certificate bundle"):
+        _recovery_ca(proj, _FakeTarget())
 
 
 def test_an_unreadable_ca_fails_the_build_loudly(tmp_path):
@@ -894,7 +921,7 @@ def test_an_unverified_board_with_an_explicit_ca_verifies_and_stamps_true(tmp_pa
     from openmv_ota.build.firmware import _recovery_ca, _tls_verify_stamp
 
     (tmp_path / "certs").mkdir()
-    (tmp_path / "certs" / "root.pem").write_bytes(b"-----BEGIN CERTIFICATE-----\nxx\n")
+    (tmp_path / "certs" / "root.pem").write_bytes(b"-----BEGIN CERTIFICATE-----\nxx\n-----END CERTIFICATE-----\n")
     p = _FakeProj(tmp_path, ca="certs/root.pem")
     legacy = _FakeTarget(name="OPENMV4", tls_verify=False)
     assert _recovery_ca(p, legacy).startswith(b"-----BEGIN")
@@ -938,7 +965,10 @@ def test_build_firmware_freezes_the_configured_trust_store_once(make_project, mo
     assert not (r.build_dir / "openmv_ca.py").exists()
     ns = {}
     exec((r.build_dir / "_ota_config.py").read_text(), ns)
-    assert ns["CA_PEM"] == pem and b"GTS Root R4" in pem
+    # its certificates, every one, and none of the file's text (each root's name, for one)
+    certs = re.findall(rb"-----BEGIN CERTIFICATE-----\n.*?-----END CERTIFICATE-----", pem, re.S)
+    assert len(certs) == 11 and b"GTS Root R4" in pem
+    assert ns["CA_PEM"] == b"\n".join(certs) + b"\n"
     assert ns["TLS_VERIFY"] is True                  # a verifying board always stamps True
 
 
